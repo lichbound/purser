@@ -6,7 +6,11 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 ## Continue here
 
-**Latest handoff (2026-10-03):** read [review 56](reviews/56-handoff-review-2026-10-03.md) first. It recommends freezing new proposal notes, adding git, and drafting a one-page decision sheet for Matt before any further design work.
+> **Handoff — replace this block each session; don't append.**
+>
+> - **Last session (2026-10-03):** wrote [review 56](reviews/56-handoff-review-2026-10-03.md), put the folder under git, and drafted the [decision sheet](design/57-decision-sheet.md).
+> - **Waiting on Matt:** mark the 12 decisions and 3 batches in note 57; run note 44's reader cards with someone unfamiliar with the project.
+> - **Next session:** if note 57 is marked, record the outcomes in note 07 and update the status labels. If not, don't add new proposal notes; review 56 explains why.
 
 The expanded packet has a short reading path:
 
@@ -71,6 +75,7 @@ The numbered notes retain their original identities. Their folders group them by
 | [11-worked-example.md](design/11-worked-example.md) | Two cases traced step by step, and the ten gaps they exposed |
 | [12-apps.md](design/12-apps.md) | What an ordinary app may reach: picking is granting, everything else is a delegation |
 | [13-threat-model.md](design/13-threat-model.md) | Promises, trusted components, and gaps G1 to G14, including retained copies, stale recovery forks, and mixed manual/task authority |
+| [57-decision-sheet.md](design/57-decision-sheet.md) | The 12 decisions and 3 batch dispositions awaiting Matt |
 
 ### Authority, delegation, and sessions
 
