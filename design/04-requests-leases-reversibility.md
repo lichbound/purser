@@ -1,5 +1,7 @@
 # 04. Requests, leases, and reversibility
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## The starting rule
 
 **Decided:** The user makes requests. The owner or operator must grant them, subject to the owner-only boundary below.

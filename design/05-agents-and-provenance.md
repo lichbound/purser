@@ -1,5 +1,7 @@
 # 05. Agents and provenance
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (D3). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## Why this is the centre of the design
 
 **Proposed refinement — 2026-10-02.** The central research question is whether delegated authority can remain explicit and enforceable across processes and services. Existing platforms have capability and sandbox mechanisms; the opportunity is a consistent contract joining those mechanisms to expiry, revocation, human approval, and provenance. Incumbents being unable to follow is not an established premise. See [the concept assessment](../reviews/21-concept-assessment.md).

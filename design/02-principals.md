@@ -1,5 +1,7 @@
 # 02. Principals
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 A principal is anything the system will attribute an action to.
 
 ## The problem with existing models

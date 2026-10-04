@@ -1,5 +1,7 @@
 # 42. Access classes and composing permissions
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Recommends a mechanical interpretation of the narrow/broad distinction in [note 12](../design/12-apps.md). It also clarifies how [note 18](18-policy-evaluation-contract.md) checks several resource authorities without merging them into ambient rights.
 
 The recommendation: classify the authorization route and resource relationship, then apply every consequence. Do not use "small," "safe," or the app's description as the boundary. A small unattended read of someone else's file can still need broad approval; a deliberately picked large folder can grant substantial session access.

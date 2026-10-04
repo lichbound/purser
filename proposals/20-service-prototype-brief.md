@@ -1,5 +1,7 @@
 # 20. Service prototype brief
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted as the first claim's test brief (D2); see note 58. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. **Proposed.** This is a conceptual experiment brief, as requested by the next-work sequence in note 07. It does not start an implementation or choose a kernel.
 
 The experiment asks whether authority can survive a shared-service handoff without being forged, broadened, or retained after revocation. Success requires prevention at the effect boundary and attributable outcomes. A convincing log of an unauthorized write is a failure.

@@ -1,5 +1,7 @@
 # 09. File system audit
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## The idea
 
 **Raised by Matt** (2026-10-02). Every action is tied to a session or a grant, so the file system can carry a robust audit record.

@@ -1,5 +1,7 @@
 # 46. Object identity, versions, and rooted scopes
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Clarifies the object handles in [note 19](19-capabilities-and-service-commits.md) and resource predicates in [note 42](42-access-classes-and-composition.md). This chooses conceptual meanings for review, not a filesystem implementation.
 
 The recommendation is to distinguish a selected object, a selected immutable version, and a live rooted folder scope. They behave differently when contents or names change. A generic "file access" label conceals those differences.

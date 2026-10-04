@@ -1,5 +1,7 @@
 # 06. Substrate: layer on Linux, or start from scratch
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Deferred until a build decision (Batch C); note 58 describes the test environment. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Status: Proposed.** Matt has not decided. The project is conceptual for now, so this note records the trade-off for later.
 
 [Note 48](../reviews/48-enforcement-foundation-comparison.md) extends this comparison with source-backed host and capability primitives. It keeps an isolated existing-host experiment, a capability foundation, and a new kernel as distinct conceptual directions; no mechanism or build has been selected.

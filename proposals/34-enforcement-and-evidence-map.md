@@ -1,5 +1,7 @@
 # 34. Which component must enforce each promise?
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** A proof-obligation map for the concept. It gives logical responsibilities, not a selected process layout or a claim of formal verification. New components should earn their place by enforcing a named property.
 
 ## Logical trusted components

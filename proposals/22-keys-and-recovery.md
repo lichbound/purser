@@ -1,5 +1,7 @@
 # 22. Keys and recovery
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Recovery promise accepted (D8); mechanism details deferred. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. **Proposed design**, preserving the decided requirement that recovery restores authority and data access, and that a recovery holder is invited, visible, and revocable. This note defines key roles and recovery behavior; it does not select a cryptographic suite or supply a reviewed protocol.
 
 The recommendation is to separate authority signing from data decryption. Recovering ownership creates a new authority key and authorizes rewrapping data keys. It need not recreate the private signing key that died with the old hardware.

@@ -47,67 +47,36 @@
 | 2026-10-02 | Rules S1 to S7 for services acting for a caller (note 05). Matt wrote "s1 and s7"; read as S1 through S7. | Matt |
 | 2026-10-02 | Ownership, keys, audit/rollback deletion outside retention, retention changes, trusted time, firmware, and kiosk designation are owner-only; operators cannot be delegated approval. Registered recovery remains separate. | Matt |
 | 2026-10-02 | Holding an app lease preserves the app and data but does not extend background authority. Delegations keep their own expiry and revocation conditions; one bounded by the original lease deadline ends at that deadline even while held. | Matt |
+| 2026-10-04 | D1: build an agent authority layer on an existing OS first; a full OS remains the long-term ambition. | Matt |
+| 2026-10-04 | D2: the first claim is note 37's narrowed service claim; privacy, recovery, time, and compatibility claims are separate. | Matt |
+| 2026-10-04 | D3: software authority is enforced with capabilities, rechecked at the effect boundary. | Matt |
+| 2026-10-04 | D4: operators approve only inside an owner-signed envelope; changing approval power is owner-only. | Matt |
+| 2026-10-04 | D5: narrow versus broad is decided by grant route and reach; a new or widened broad grant needs fresh authentication bound to that grant. | Matt |
+| 2026-10-04 | D6: scope and lifetime are separate; surviving logout is set at creation; recurring work has a finite overall period. | Matt |
+| 2026-10-04 | D7: deadlines measure elapsed time including sleep and power-off; uncertain time pauses affected work. | Matt |
+| 2026-10-04 | D8: amends the 2026-10-02 recovery decision. Recovery through the system is always recorded; copied recovery material can be used outside it, unrecorded. Default to immediate offline self-recovery; old grants never revive after a restore. | Matt |
+| 2026-10-04 | D9: the first version promises current-access privacy only; the private-task compartment (note 28) is long-term research. | Matt |
+| 2026-10-04 | D10: an assistant inside an app runs in a context separate from the app's other permissions wherever its scope is promised. | Matt |
+| 2026-10-04 | D11: consent guarantees are limited to an unmodified trusted base (G8). | Matt |
+| 2026-10-04 | D12: the declaration sets policy; protected runtime state is separate; rolling back a declaration never revives revoked grants or spent budgets. | Matt |
+| 2026-10-04 | Batch A (note 57): thirteen foundation proposals accepted. | Matt |
+| 2026-10-04 | Batch B (note 57): notes 19 (details), 31, 32, 34, 38, 39, 40, 46, 49, 50, 51 adopted as **Working spec**. | Matt |
+| 2026-10-04 | Batch C (note 57): notes 06, 22 (details), 24, 25, 26, 27, 30, 35, 36, 47, 48, 52, 53, 54, 55 deferred. | Matt |
 
-## Proposed, awaiting a decision
+## Dispositions
 
-| Proposal | Note |
+On 2026-10-04 Matt resolved every pending proposal through [note 57](57-decision-sheet.md). The previous list of about 55 proposed rows is in git history.
+
+| Status | Notes |
 |---|---|
-| The owner holds break-authority, and breaking is made cheap | 01 |
-| Four principals: owner, operator, user, agent | 02 |
-| Ownership is a transferable grant | 03 |
-| One signed declaration is the single point of authority | 03 |
-| External effects are bounded by scope and provenance, not by request | 04 |
-| Agents are delegations, enforced with capabilities | 05 |
-| Irreversible and routine actions are covered by a signed rule, not a request | 04 |
-| A lease cannot change the rules about leases | 04 |
-| "Reversible" means the state lands in the versioned store | 04 |
-| The three kinds of app state are told apart by location | 04 |
-| The owner's key lives in the security chip; signing is a side effect of a confirmation | 03 |
-| Threat model: promises per adversary, and answers to gaps G1 to G7 | 13 |
-| Remaining approval-matrix rows, operator approvals inside a signed envelope, and the request execution protocol | 16 |
-| Delegation lifetimes: explicit session survival, standing-entitlement dependencies, and finite post-ratification authority; the held-lease expiry rule is accepted | 17 |
-| Policy evaluator: four outcomes, operator-envelope limits, exact fresh authentication for broad grants, and deterministic precedence | 18 |
-| Capability and service protocol: object identity, bounded transfer, live dependencies, shared quotas, commit ordering, and external uncertainty | 19 |
-| Service prototype brief: nine acceptance tests, independent observation, and vulnerable controls | 20 |
-| Separate authority and data keys, recovery epochs, tested recovery setup, and explicit limits on offline audit and delay | 22 |
-| Trusted time: elapsed deadlines, uncertainty intervals, affected-permission pauses, and no resurrection through clock or snapshot rollback | 23 |
-| Working names: Bracken with a known software collision, and Ternstead for further exploration; no naming decision made | 24 |
-| Update trust: verified candidates, separate effect approval, current authority across rollback, and explicit migration compatibility | 25 |
-| Storage: bounded allocation, protected records, pruning within existing rules, readable independent backup, and cache-classification limits | 26 |
-| Compatibility: private instances, explicit host bridges, and a ledger of authority escapes | 27 |
-| Retained output restrictions: keep a private task's output ceiling across expiry, copies, helpers, and restart; investigate G12 | 28 |
-| Everyday workflows: trusted recent reactivation, bounded backup jobs, task-specific assistants, and clear review queues | 29 |
-| Trusted input and lock: exact effect binding, protected surfaces, device onboarding, remote origin, and honest key-exposure claims | 30 |
-| Adversarial paper traces: nine sequences and falsifiers; check scope before soliciting authentication and share policy budgets across grant issuance | 31 |
-| Action vocabulary: resource-specific operations, actual effects, destination precision, and versioned service semantics | 32 |
-| Authority state: one logical derivation, separate durable runtime facts, currentness across recovery, and explicit offline-fork limits | 33 |
-| Enforcement map: logical trusted responsibilities, invariant evidence, route closure, and distinct assurance labels | 34 |
-| Program identity and app storage: per-user/task domains, verified launch context, mutable scripts, and nested resource trust | 35 |
-| Audit and undo: publication contributors, anchored history, visible audit delivery, and conflicts with later edits | 36 |
-| Complete service transaction: concrete authority/resource inventory, interruption points, partial outcomes, and tested-claim limits | 38 |
-| Authority transitions: explicit pending removal, monotonic grant invalidation, post-ratification issuance, and distinct preparation/execution origin | 39 |
-| Crash accounting: durable attempt intent, conservative uncertain effects, evidence for reservation release, and deadlines at actual handoff | 40 |
-| Authority contexts: separate task/tool permissions, protected task origin, explicit transfers, and limits on inferring human intent | 41 |
-| Access classification: domain/route predicates, explicit recursive picks, all-resource composition, and context-wide grant-combination checks | 42 |
-| Workflow review: three reader cards, real responses rather than invented usability scores, and an exact-release interaction recommendation | 44 |
-| Recurring work: finite overall authorization, per-occurrence cardinality, shared pools, bounded catch-up, and distinct stop/cancel semantics | 45 |
-| Object scopes: stable identity versus version, live-root membership, explicit alias creation, and save-new conflict handling | 46 |
-| Ownership handoff: recipient binding, data disposition, fresh recovery, local epoch change, inherited-base trust, and outside-account limits | 47 |
-| Effect normalization: reject ambiguity, bind actual parameters and recipient/version identities, and keep approval/execution interpretation consistent | 49 |
-| Remote work: scope local revocation, distinguish remote cancellation/status, bound control routes, and avoid unsupported global cascade claims | 50 |
-| Policy integration: protected facts, invariant-aware validation, stable outer issuance, and error semantics beyond a generic engine's Allow result | 51 |
-| Private-output interface: compatible local viewing, capture/clipboard/accessibility routing, exact release, and separate live-sharing questions | 52 |
-| Principal graphs: separate operator grants, immutable bounded ancestry, cascading loss, and common-agent-ancestor exclusion for ratifiers | 53 |
-| Sessions/resume: distinct session contexts, interface consent subjects, verified suspend/hibernate continuity, and checks before restored effects | 54 |
-| Private backup/restore: compatible archival routes, authenticated restriction/content association, coverage, quarantine, and outside-secret limits | 55 |
-| Prototype on Linux and log every workaround | 06 |
-| No separate authorization step at login; authentication activates existing grants | 08 |
-| Session properties (how and how recently the user authenticated) feed the deterministic check | 08 |
-| Attribution is stamped on each file version, not kept in a separate log | 09 |
-| Writes always attributed; reads recorded when access is granted | 09 |
-| The audit record is append-only, tamper-evident, and can be copied off the machine | 09 |
-| A user can always see what is recorded about them and who read it | 09 |
+| **Decided** | D1–D12 and Batch A, in the log above |
+| **Working spec**: adopted for the prototype, expected to change | 19 (beyond D3), 31, 32, 34, 38, 39, 40, 46, 49, 50, 51 |
+| **Deferred**: no further work until pulled back in | 06, 22 (beyond D8), 24, 25, 26, 27, 30, 35, 36, 47, 48, 52, 53, 54, 55 |
+| Exercises, not decisions | 29, 44 |
+
 ## The next questions
+
+**Superseded 2026-10-04:** note 57 resolved this backlog, and [note 58](58-test-plan.md) gives the testing path. The list below is kept as history.
 
 The expanded pass is synthesized in [note 37](../reviews/37-research-focus-2026-10-03.md). It recommends a bounded service claim and names which stronger guarantees need separate mechanisms. The detailed backlog below remains useful for reviewing individual proposals.
 

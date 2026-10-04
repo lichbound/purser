@@ -1,5 +1,7 @@
 # 23. Trusted time without a whole-machine lockout
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D7). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** A contract for expiry, session age, waiting periods, and rollback. It refines G6 in [the threat model](../design/13-threat-model.md) and the uncertainty rule in [the evaluator](18-policy-evaluation-contract.md). No clock implementation has been chosen.
 
 ## Three different things called time

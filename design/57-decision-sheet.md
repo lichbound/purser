@@ -2,7 +2,7 @@
 
 **For Matt.** Note 07 has about 55 rows waiting on you. This sheet reduces them to **12 decisions**, plus **three batches** that cover every other row. Each item has a recommendation. Mark each one Accept, Reject, Defer, or Change, with a word or two if you like. A session will update note 07 and the affected notes from your marks.
 
-Nothing here is decided until you mark it.
+**Outcome (2026-10-04):** Matt accepted every recommendation: D1–D12, Batch A, Batch B as working spec, and Batch C deferred. Note 07 records the decisions.
 
 ## How the batches work
 
@@ -24,7 +24,7 @@ The new part is how authority is handed to software, carried through services, a
 
 If accepted, compatibility, firmware, and update-chain work move to the deferred batch. If rejected, nothing changes, but the scale estimate in note 14 still applies.
 
-Notes: 01, 06, 14, 21, 37. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 01, 06, 14, 21, 37. ☑ **Accepted 2026-10-04**
 
 ### D2. What is the first claim to prove?
 
@@ -38,13 +38,13 @@ even across queues, restarts, and revocation.
 
 This is one claim that can be tested. The privacy, recovery, trusted-time, and compatibility claims are explicitly separate.
 
-Notes: 20, 34, 37, 38. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 20, 34, 37, 38. ☑ **Accepted 2026-10-04**
 
 ### D3. How is software authority enforced?
 
 **Recommendation: capabilities, rechecked where the effect happens.** A program holds unforgeable handles to specific things. The handle carries its expiry and what it depends on. It is checked again at the moment of the write or send, not just when the request is accepted. A log of a delegation without that check doesn't count as enforcement.
 
-Notes: 05, 19. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 05, 19. ☑ **Accepted 2026-10-04**
 
 ### D4. What can an operator approve?
 
@@ -52,7 +52,7 @@ Notes: 05, 19. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 Without this, an operator could widen policy just by approving an exception. This is a managed-machine feature. It doesn't exist on a personal machine unless you invite an operator, so it passes the collapse rule.
 
-Notes: 16, 18. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 16, 18. ☑ **Accepted 2026-10-04**
 
 ### D5. What counts as "broad" access, and how is it approved?
 
@@ -64,7 +64,7 @@ Notes: 16, 18. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 This fits your decision that granting scope to an agent stays visible. The cost is one confirmation per new broad grant, never per use.
 
-Notes: 18 (G3), 42. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 18 (G3), 42. ☑ **Accepted 2026-10-04**
 
 ### D6. How long does delegated authority last?
 
@@ -76,7 +76,7 @@ Notes: 18 (G3), 42. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 This stops a stream of short grants from adding up to a permanent one. The cost: a long-running job needs renewing now and then.
 
-Notes: 17, 45. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 17, 45. ☑ **Accepted 2026-10-04**
 
 ### D7. What does a deadline measure?
 
@@ -84,7 +84,7 @@ Notes: 17, 45. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 Otherwise, turning the machine off would keep an expired grant alive forever.
 
-Notes: 23. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 23. ☑ **Accepted 2026-10-04**
 
 ### D8. What does recovery promise?
 
@@ -97,7 +97,7 @@ The other recovery recommendations:
 - Default to immediate offline self-recovery.
 - After a restore, old grants never wake up. Recovery starts a fresh authority period, and you choose what continues.
 
-Notes: 22, 33, 47 (G9, G10, G13). ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 22, 33, 47 (G9, G10, G13). ☑ **Accepted 2026-10-04**
 
 ### D9. What privacy can the first version promise?
 
@@ -107,7 +107,7 @@ The stronger "private task compartment" in note 28 stays a long-term research go
 
 The alternative is to make the compartment part of the first claim. That means a much larger experiment and a narrower supported workflow.
 
-Notes: 28, 52, 55. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 28, 52, 55. ☑ **Accepted 2026-10-04**
 
 ### D10. Must an assistant inside an app be separated from the app?
 
@@ -115,7 +115,7 @@ Notes: 28, 52, 55. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 This forces assistants into their own execution context, and that is part of what D2 tests.
 
-Notes: 41. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 41. ☑ **Accepted 2026-10-04**
 
 ### D11. What happens if the owner replaces the system itself?
 
@@ -123,7 +123,7 @@ Notes: 41. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 
 Protecting users from an owner who controls the hardware would need an independent trust anchor. That is out of scope for a hobby project.
 
-Notes: 13. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 13. ☑ **Accepted 2026-10-04**
 
 ### D12. What does "the declaration is the single point of authority" mean?
 
@@ -133,7 +133,7 @@ Notes: 13. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
 - Runtime facts are kept separately but are protected and must be current. These are live grants, budgets already spent, revocations, and expiries.
 - Rolling back to an old declaration never brings back a revoked grant or a spent budget.
 
-Notes: 03, 33. ☐ Accept ☐ Reject ☐ Defer ☐ Change: ____
+Notes: 03, 33. ☑ **Accepted 2026-10-04**
 
 ---
 
@@ -157,7 +157,7 @@ The design has treated these as settled since the first session. Accepting them 
 | The audit record is append-only, tamper-evident, and exportable; a user can see what's recorded about them and who read it | 09 |
 | Threat model and its answers to G1–G7, as a working document | 13 |
 
-☐ Accept batch ☐ Accept except: ____ ☐ Reject batch
+☑ **Batch accepted 2026-10-04**
 
 ## Batch B — Working spec for the prototype (recommend: adopt as working spec, not decisions)
 
@@ -176,7 +176,7 @@ Proposed new status label: **Working spec**, meaning adopted for testing and exp
 | 50 | Local stop versus remote cancellation |
 | 51 | Policy-rule inputs and error handling |
 
-☐ Adopt as working spec ☐ Decide individually instead ☐ Defer
+☑ **Adopted as working spec 2026-10-04**
 
 ## Batch C — Deferred (recommend: park, no further work)
 
@@ -198,7 +198,7 @@ Not needed for the first claim. Each stays readable. None gets new sessions unti
 | 06, 48 | Linux prototype and choosing a foundation | Revisit when you decide to build |
 | 24 | Name | Wait until there's something to name |
 
-☐ Defer batch ☐ Defer except: ____
+☑ **Batch deferred 2026-10-04**
 
 ## Not decisions
 

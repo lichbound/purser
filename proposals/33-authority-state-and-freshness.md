@@ -1,5 +1,7 @@
 # 33. One authority model, several kinds of state
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D12, D8). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** Refines the declaration in [note 03](../design/03-authority-and-declaration.md) and the current-state inputs in [note 18](18-policy-evaluation-contract.md). The recommendation is one logical authority model, with separate durable state for policy, live grants, consumption, and recorded effects.
 
 ## A signed declaration is not the whole runtime

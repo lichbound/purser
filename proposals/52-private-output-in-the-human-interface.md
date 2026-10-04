@@ -1,5 +1,7 @@
 # 52. Private task output in the human interface
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Develops the stronger G12 domain in [note 28](28-retained-output-restrictions.md) through display, capture, clipboard, and accessible text. It is outside the baseline claim of the first service experiment. No compositor, viewer, or transfer enforcement has been implemented.
 
 The recommendation: private output may be shown to the authorized person through a compatible viewer, while machine-readable copies retain their restrictions. Seeing the result must not silently give every capture or clipboard receiver a free output route.

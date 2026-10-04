@@ -1,5 +1,7 @@
 # 40. Crashes, uncertain effects, and budget consumption
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Tightens the commit protocol in [note 19](19-capabilities-and-service-commits.md), the authority ledger in [note 33](33-authority-state-and-freshness.md), and the complete task in [note 38](38-complete-service-transaction.md). This is a recovery contract, not a selected journal implementation or a demonstrated durability guarantee.
 
 The central recommendation: an uncertain external effect keeps its allowance reserved. Recovery may sacrifice availability to avoid silently authorizing a duplicate. A lost reply is not evidence that nothing happened.

@@ -1,5 +1,7 @@
 # 01. Premise
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A); D1 sets the first target as an authority layer on an existing OS. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## Starting point
 
 **Decided:** This is a hobby project to design something new, not a remix of existing systems.

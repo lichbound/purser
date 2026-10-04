@@ -1,5 +1,7 @@
 # 16. Authority matrix
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D4). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. This note proposes an answer to threat-model gap G1: which requests an operator may approve, and which need the owner. It covers all eight group A actions from [note 04](../design/04-requests-leases-reversibility.md), plus the related requests introduced in [note 12](../design/12-apps.md).
 
 **Status: partly Decided.** Matt accepted the owner-only boundary below on 2026-10-02. All other new approval conditions and mechanisms remain **Proposed**. The accepted boundary narrows the earlier owner-or-operator request rule.

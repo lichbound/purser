@@ -1,5 +1,7 @@
 # 17. Delegation lifetimes
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D6). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. This note develops the session-lifetime rule in [note 07](../design/07-open-questions.md) into concrete cases, including held leases. **Status: partly Decided.** Matt accepted the held-lease recommendation on 2026-10-02; other new rules remain **Proposed**.
 
 The distinction is between the lifetime of a person's session, the lifetime of installed state, and the lifetime of a delegation. Keeping an app installed to preserve the person's work should not silently keep an autonomous grant alive.

@@ -1,5 +1,7 @@
 # 31. Adversarial paper traces
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** These are analytical traces of the proposed contracts, not executed tests. Each names a bypass, the necessary boundary, and the observation that would falsify the intended result.
 
 ## P1. A revoked task wakes up inside a service

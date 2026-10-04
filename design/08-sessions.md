@@ -1,5 +1,7 @@
 # 08. Sessions
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## What a session is
 
 **Decided** (2026-10-02). A user's rights are tied to an authenticated session. Outside one, the user's grants are not live.

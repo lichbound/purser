@@ -1,5 +1,7 @@
 # 18. Policy evaluation contract
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D4, D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. **Proposed**, built on the decided authority boundary in [note 16](16-authority-matrix.md), the held-lease rule in [note 17](17-delegation-lifetimes.md), and service rules S1 to S7 in [note 05](../design/05-agents-and-provenance.md).
 
 This is the common contract for deciding whether an action may run. The recommendation is four outcomes, with authority and lease effects recorded separately. An agent's write on a managed machine can both use a delegation and create a lease; those are not competing answers.

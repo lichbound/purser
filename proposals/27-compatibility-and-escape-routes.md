@@ -1,5 +1,7 @@
 # 27. Compatibility without quiet host authority
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** Develops the compatibility tier in [notes 01](../design/01-premise.md), [06](../design/06-substrate.md), and [12](../design/12-apps.md). No guest OS, virtualization mechanism, or Linux distribution is selected.
 
 ## The compatibility promise

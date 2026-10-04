@@ -1,5 +1,7 @@
 # 03. Authority and the declaration
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted (Batch A, D12). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 ## Ownership is a transferable grant
 
 **Proposed.** Ownership is a grant that can be handed over and handed back. It is not a fact about the hardware.
@@ -99,7 +101,7 @@ On a personal machine the owner sets up their own recovery at first setup: a rec
 
 **Decided** (2026-10-02). Rules for the recovery path, since whoever holds it can become the owner:
 
-- Using it replaces the owner's key, which is group A, item 1 (note 04). It is always recorded.
+- Using it replaces the owner's key, which is group A, item 1 (note 04). Recovery through the system is always recorded; copied recovery material can be used outside it, unrecorded (D8, amended 2026-10-04).
 - It restores access to data as well as authority.
 - It can carry a waiting period, so the current owner can object before it takes effect.
 

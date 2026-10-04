@@ -1,5 +1,7 @@
 # 24. Names to try on
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — started 2026-10-02; broader screen 2026-10-03.** Matt invited name ideas. Fourth OS remains the working title; no rename is implied by this shortlist.
 
 ## My shortlist

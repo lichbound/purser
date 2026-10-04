@@ -1,5 +1,7 @@
 # 13. Threat model
 
+> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Accepted as a working document (Batch A, D11). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Second item in the design packet suggested by the assessment (note 10). It states what the design promises against each kind of adversary, using only what is in notes 02 to 12, and lists the gaps that writing it exposed.
 
 Threat promises and possible answers in this note are **Proposed**, except for the explicitly marked G1 authority decision below. Newer packets develop enforcement requirements and tests; they do not demonstrate these promises. The gap table preserves earlier possible answers, with current refinements below.

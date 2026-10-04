@@ -1,5 +1,7 @@
 # 19. Capabilities and service commits
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Core accepted (D3); details are Working spec. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 Drafted 2026-10-02. **Proposed.** This note gives the evaluator in [note 18](18-policy-evaluation-contract.md) a resource and service-call protocol. It develops the decided picking model in note 12 and service rules S1 to S7 in note 05.
 
 The recommendation is to carry object handles and live authority dependencies through every handoff, then recheck at the effect boundary. A logged delegation ID without enforcement is insufficient.

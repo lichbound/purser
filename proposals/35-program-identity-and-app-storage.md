@@ -1,5 +1,7 @@
 # 35. Program identity and an app's own storage
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-02.** Makes "a program starts with its own storage" in [note 12](../design/12-apps.md) precise. It also develops identity continuity from [note 25](25-updates-and-rollback.md), without selecting a signing or launch protocol.
 
 ## Own storage needs a context

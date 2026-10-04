@@ -1,5 +1,7 @@
 # 50. Local authority and remote work
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Clarifies the location of the revocation/commit guarantees in [note 19](19-capabilities-and-service-commits.md), remote-service limits in [note 13](../design/13-threat-model.md), and ordinary task wording in [note 29](29-everyday-workflows.md).
 
 The recommendation is to describe the local enforced boundary first. A remote job already dispatched is an external effect. Local grant revocation cannot, by itself, prove that the remote party stopped, deleted its copy, or recalled another effect.

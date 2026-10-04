@@ -1,5 +1,7 @@
 # 51. Policy rules, trusted facts, and evaluation errors
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Clarifies what an owner-signed rule may do within [note 18](18-policy-evaluation-contract.md), issuance in [note 33](33-authority-state-and-freshness.md), and finite recurrence in [note 45](45-recurring-work-and-renewal.md). No policy language or engine has been chosen.
 
 The recommendation is a bounded rule vocabulary with protected inputs, explicit issuance/effect templates, and denial of an attempt whose required evaluation cannot be established. A valid signature proves the approved policy bytes; it does not prove that every input is truthful or that an engine's error behavior matches this design.

@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-03):** wrote [review 56](reviews/56-handoff-review-2026-10-03.md), put the folder under git, and drafted the [decision sheet](design/57-decision-sheet.md).
-> - **Waiting on Matt:** mark the 12 decisions and 3 batches in note 57; run note 44's reader cards with someone unfamiliar with the project.
-> - **Next session:** if note 57 is marked, record the outcomes in note 07 and update the status labels. If not, don't add new proposal notes; review 56 explains why.
+> - **Last session (2026-10-04):** recorded Matt's acceptance of every recommendation in the [decision sheet](design/57-decision-sheet.md) (notes 07 and 03, plus status headers on 43 notes), and wrote the [test plan](design/58-test-plan.md).
+> - **Waiting on Matt:** run note 44's reader cards; decide whether to start building (note 58, phase 0), including WSL2 versus a VM.
+> - **Next session:** if Matt says build, start note 58 phase 0 in `prototype/`. Otherwise, write the distilled spec from review 56. Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 
@@ -23,7 +23,7 @@ For a first look, read [the short concept walkthrough](reviews/43-concept-walkth
 5. [Decision log and open questions](design/07-open-questions.md): accepted choices and the proposed boundaries still needing a decision or evidence.
 6. [Name shortlist](proposals/24-name-shortlist.md): Bracken and Ternstead, with the broader collision screen; Fourth OS remains the working title.
 
-Matt accepted owner-only approval for ownership, keys, exceptional audit/rollback deletion, retention changes, trusted time, firmware, and kiosk designation. He also accepted preserving an app and its data through a held lease without extending background authority. Other new choices remain **Proposed**. No prototype has been built or tested.
+On 2026-10-04 Matt resolved every pending proposal through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its state. No prototype has been built or tested.
 
 ## The idea in one paragraph
 
@@ -44,8 +44,10 @@ Design choices use three status labels:
 | **Decided** | Matt has said yes to this. |
 | **Proposed** | Suggested during design work. Not yet accepted or rejected. |
 | **Open** | A question nobody has answered yet. |
+| **Working spec** | Adopted as the spec the prototype will test; expected to change with results. |
+| **Deferred** | Parked; no further work until pulled back in. |
 
-Most of the content is still **Proposed**. Treat it as a draft to argue with.
+Each note's status header, added 2026-10-04, takes precedence over older inline labels.
 
 Decision status is separate from evidence. [Note 34](proposals/34-enforcement-and-evidence-map.md) distinguishes specified, modeled, and enforced claims. This project currently supplies paper specifications; accepting a choice does not prove its implementation.
 
@@ -75,7 +77,8 @@ The numbered notes retain their original identities. Their folders group them by
 | [11-worked-example.md](design/11-worked-example.md) | Two cases traced step by step, and the ten gaps they exposed |
 | [12-apps.md](design/12-apps.md) | What an ordinary app may reach: picking is granting, everything else is a delegation |
 | [13-threat-model.md](design/13-threat-model.md) | Promises, trusted components, and gaps G1 to G14, including retained copies, stale recovery forks, and mixed manual/task authority |
-| [57-decision-sheet.md](design/57-decision-sheet.md) | The 12 decisions and 3 batch dispositions awaiting Matt |
+| [57-decision-sheet.md](design/57-decision-sheet.md) | The 12 decisions and 3 batch dispositions, all accepted 2026-10-04 |
+| [58-test-plan.md](design/58-test-plan.md) | How to test the first claim: environment, architecture, phases, and the reader-card exercise |
 
 ### Authority, delegation, and sessions
 
@@ -177,6 +180,7 @@ Review 15 is no longer present in the project. Its existing response is retained
 - Final consistency pass tightens repeated-issuance budget evidence, preserves protected user-data staging before publication, and separates network endpoints, authenticated services, and service recipients. These remain paper contracts.
 - Research focus and collected questions updated to distinguish paper progress from remaining evidence. The broader naming screen records known collisions and adds Ternstead as a candidate.
 - Notes grouped into design, proposals, and reviews; the root README is the entry point.
+- 2026-10-04: Matt accepted every recommendation in note 57. Test plan written in note 58.
 - To pick up:
   - Follow the five uncertainty-reducing questions in note 37.
   - Keep the accepted owner-only and held-data rules; all later recommendations remain proposed.

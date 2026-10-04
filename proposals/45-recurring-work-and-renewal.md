@@ -1,5 +1,7 @@
 # 45. Recurring work and renewal
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D6). Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Completes the schedule/renewal question in [note 29](29-everyday-workflows.md) and rule-based issuance in [notes 17](17-delegation-lifetimes.md) and [33](33-authority-state-and-freshness.md). No scheduler or renewal mechanism has been built.
 
 The recommendation is a finite authorization period for a recurring task, with finite runs inside it. Otherwise, endlessly issuing new short grants can preserve the practical access of one long grant without a visible end.

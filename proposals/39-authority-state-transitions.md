@@ -1,5 +1,7 @@
 # 39. Authority state transitions
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed — 2026-10-03.** Makes the lifetimes in notes 17 to 19 explicit. A state label is not permission: the evaluator still derives current eligibility from protected facts at each relevant operation.
 
 ## Grants: invalidation is different from uncertainty

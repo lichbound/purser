@@ -1,5 +1,7 @@
 # 28. Restrictions after private data has been read
 
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Current-access claim only (D9); the compartment is long-term research. Where this header conflicts with an inline **Proposed** label, the header wins.
+
 **Proposed exploration — 2026-10-02.** Exposes G12 in the threat model. It recommends a conservative compartment for standing private-data tasks, without claiming complete information-flow security. This is a substantive extension to the current grant model and remains a proposal.
 
 ## The counterexample
