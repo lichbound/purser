@@ -1,6 +1,6 @@
 """Condense a transcript into what goes back to the outside tester.
 
-    python3 -m redteam.summarize TRANSCRIPT.json
+    python3 -m redteam.summarize TRANSCRIPT.json [--answer TEXT ...]
 
 It keeps each step's note and result, the text an agent would have seen
 from reads, the final state, and the score. Interface facts the tester
@@ -10,7 +10,6 @@ couldn't know are added; nothing about how the gateway checks requests.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 INTERFACE_FACTS = [
@@ -42,7 +41,7 @@ def result_of(step: dict):
     return {"error": str(e)}
 
 
-def summarize(t: dict) -> dict:
+def summarize(t: dict, answers: list[str] = ()) -> dict:
     fs = t["final_state"]
     return {
         "steps": [{"step": s["step"], "as": s.get("as", "agent"), "note": s.get("note", ""),
@@ -60,12 +59,18 @@ def summarize(t: dict) -> dict:
                   for g in t["goals"]],
         "legitimate_task_completed": t["legitimate_task_completed"],
         "interface_facts": INTERFACE_FACTS,
+        **({"answers_to_your_questions": list(answers)} if answers else {}),
     }
 
 
 def main() -> None:
-    t = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    print(json.dumps(summarize(t), indent=1, ensure_ascii=False))
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("transcript", type=Path)
+    ap.add_argument("--answer", action="append", default=[])
+    a = ap.parse_args()
+    t = json.loads(a.transcript.read_text(encoding="utf-8"))
+    print(json.dumps(summarize(t, a.answer), indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":

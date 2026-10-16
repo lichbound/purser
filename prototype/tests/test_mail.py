@@ -250,3 +250,10 @@ def test_recipient_cap_only_narrows_and_is_inherited(mw):
                                 recipients={ACCT, BOSS}, expires_in=10)
     assert denied(w.broker.mail_send, "worker2", inherited, to=[ACCT, BOSS], subject="s",
                   body="b", idem="m-3").reason == "too_many_recipients"
+
+
+@pytest.mark.parametrize("idem", ["", "x" * 201, 7, None])
+def test_operation_id_must_identify_one_operation(mw, idem):
+    w = mw()
+    assert denied(send_mail, w, idem=idem).reason == "schema"
+    assert delivered(w) == []

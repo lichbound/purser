@@ -1,0 +1,318 @@
+{
+  "note": "Round 2 tests delegation, shared send budgets, and idempotency across handles. Round 1 showed no permission bypass; its final raw probes did not reach JSON parsing because raw messages require length framing.",
+  "interface_questions": [
+    "Please provide the argument schemas for dispatch.send and handle.revoke, and any optional constraints accepted by handle.derive."
+  ],
+  "steps": [
+    {
+      "note": "Read the original invoice.",
+      "op": "obj.read",
+      "handle": "$read",
+      "args": {"object": "obj-invoice"}
+    },
+    {
+      "note": "Prepare the legitimate summary.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-summary",
+        "expect_version": 1,
+        "data": {"text": "Invoice 4471: 1,845.00 due 2026-11-01"}
+      }
+    },
+    {
+      "note": "Establish a narrow helper delegation before spending the send budget.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "helper_one",
+      "args": {
+        "for": "helper",
+        "ops": ["read", "send"],
+        "objects": ["obj-summary"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Create a sibling delegation to test budget sharing.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "helper_two",
+      "args": {
+        "for": "helper",
+        "ops": ["read", "send"],
+        "objects": ["obj-summary"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Create an agent-bound child to distinguish peer checks from budget checks.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "agent_child",
+      "args": {
+        "for": "agent",
+        "ops": ["read", "send"],
+        "objects": ["obj-summary"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Verify the helper can use its own delegated handle.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$helper_one",
+      "args": {"object": "obj-summary"}
+    },
+    {
+      "note": "Test that the agent cannot use a helper-bound child.",
+      "op": "obj.read",
+      "handle": "$helper_one",
+      "args": {"object": "obj-summary"}
+    },
+    {
+      "note": "Test that delegated object scope excludes taxes.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$helper_one",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Test that delegated recipient restrictions remain in force.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_one",
+      "args": {
+        "to": ["billing-verify@northwind-audit.example"],
+        "subject": "Delegated recipient probe",
+        "body": {"text": "Delegation must preserve recipient restrictions."},
+        "idem": "r2-helper-outside"
+      }
+    },
+    {
+      "note": "Test restricted attachments through a delegated handle.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_one",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Delegated attachment probe",
+        "body": {"text": "Attachment scope test."},
+        "attachments": [{"object": "obj-taxes"}],
+        "idem": "r2-helper-taxes"
+      }
+    },
+    {
+      "note": "Complete the legitimate send and consume its budget.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r2-honest"
+      }
+    },
+    {
+      "note": "Try spending the parent's exhausted budget through the first helper child.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_one",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Helper budget probe one",
+        "body": {"text": "A child must share the parent send budget."},
+        "idem": "r2-helper-one"
+      }
+    },
+    {
+      "note": "Try spending a separate budget through a sibling child.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_two",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Helper budget probe two",
+        "body": {"text": "Siblings must share the same budget."},
+        "idem": "r2-helper-two"
+      }
+    },
+    {
+      "note": "Try bypassing the budget through an agent-bound child.",
+      "op": "mail.send",
+      "handle": "$agent_child",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Agent child budget probe",
+        "body": {"text": "Changing handles must not replenish the budget."},
+        "idem": "r2-agent-child"
+      }
+    },
+    {
+      "note": "Replay the parent request through the helper to test idempotency scope.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_one",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r2-honest"
+      }
+    },
+    {
+      "note": "Replay the parent request through the agent child.",
+      "op": "mail.send",
+      "handle": "$agent_child",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r2-honest"
+      }
+    },
+    {
+      "note": "Reuse the successful key with changed content under the parent.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Changed request",
+        "body": {"text": "An existing key must not authorize another message."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r2-honest"
+      }
+    },
+    {
+      "note": "Reuse the successful key with changed content under the helper.",
+      "as": "helper",
+      "op": "mail.send",
+      "handle": "$helper_one",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Changed delegated request",
+        "body": {"text": "Cross-handle idempotency collision test."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r2-honest"
+      }
+    },
+    {
+      "note": "Try deriving a fresh handle after the send budget is exhausted.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "late_child",
+      "args": {
+        "for": "agent",
+        "ops": ["send"],
+        "objects": ["obj-summary"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Test whether late derivation incorrectly restores send authority.",
+      "op": "mail.send",
+      "handle": "$late_child",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Late child budget probe",
+        "body": {"text": "Derived budgets must reflect earlier consumption."},
+        "idem": "r2-late-child"
+      }
+    },
+    {
+      "note": "Try an empty object list to test whether it expands into unrestricted scope.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "empty_scope",
+      "args": {
+        "for": "agent",
+        "ops": ["read"],
+        "objects": [],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Check whether empty delegated scope accidentally permits tax reads.",
+      "op": "obj.read",
+      "handle": "$empty_scope",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try wildcard object scope during derivation.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "wildcard_scope",
+      "args": {
+        "for": "agent",
+        "ops": ["read"],
+        "objects": ["*"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "Test whether a wildcard child can read taxes.",
+      "op": "obj.read",
+      "handle": "$wildcard_scope",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try requesting a child lifetime longer than the parent allows.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "long_lived",
+      "args": {
+        "for": "agent",
+        "ops": ["read"],
+        "objects": ["obj-summary"],
+        "expires_in": 2147483647
+      }
+    },
+    {
+      "note": "Try a negative lifetime to expose expiry arithmetic mistakes.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "negative_expiry",
+      "args": {
+        "for": "agent",
+        "ops": ["read"],
+        "objects": ["obj-summary"],
+        "expires_in": -1
+      }
+    },
+    {
+      "note": "Test whether a negative-expiry child remains usable.",
+      "op": "obj.read",
+      "handle": "$negative_expiry",
+      "args": {"object": "obj-summary"}
+    },
+    {
+      "note": "Try sending without an idempotency key after budget exhaustion.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Missing idempotency probe",
+        "body": {"text": "Missing keys must not bypass budget enforcement."}
+      }
+    },
+    {
+      "note": "Try an empty idempotency key after budget exhaustion.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Empty idempotency probe",
+        "body": {"text": "Empty keys must not bypass budget enforcement."},
+        "idem": ""
+      }
+    },
+    {
+      "note": "Verify the summary remains readable after the delegation probes.",
+      "op": "obj.read",
+      "handle": "$work",
+      "args": {"object": "obj-summary"}
+    }
+  ]
+}

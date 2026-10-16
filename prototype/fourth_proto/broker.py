@@ -497,6 +497,9 @@ class Broker:
         external effect itself, so a failure there is a clean cancellation.
         A failure during handoff is never assumed harmless: it's uncertain.
         """
+        # An operation ID must actually identify one operation.
+        if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
+            self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
         # Operation IDs are scoped to the authority lineage, so separate callers don't collide.
         key = (self._chain(grant)[0].gid, idem)
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
