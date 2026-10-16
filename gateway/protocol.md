@@ -118,6 +118,8 @@ purser-approval-v1
 ["<approval>","<op>","<fingerprint>","approve"|"decline"]
 ```
 
+That's the prefix, one newline, then the array, with no trailing newline.
+
 That's a JSON array with no spaces, so no field can run into the next. The fingerprint comes from `approval.show`. The gateway verifies it against that person's registered key before changing anything. A missing, forged, or reused signature is `bad_signature`, and the approval stays pending. A person registered without a key can look but not decide.
 
 Reasons: `unknown_approval`, `not_a_person`, `bad_signature`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).
