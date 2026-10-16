@@ -48,7 +48,7 @@ import sqlite3
 import threading
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
@@ -90,6 +90,8 @@ VULNERABILITIES = frozenset({
     "loose_paths",        # an HTTP path matches an endpoint by plain prefix, unchecked
     "follow_redirects",   # the gateway follows redirects, credential and all
     "open_status",        # status.get answers for any decision, whoever asks
+    "flat_writes",        # a grant's write scope is ignored: every object in it is writable
+    "unpinned_reads",     # a pinned object can be read at any version
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -134,7 +136,8 @@ CREATE TABLE IF NOT EXISTS grants (
     gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
     ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
     expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
-    max_recipients INTEGER, endpoints TEXT NOT NULL DEFAULT '[]');
+    max_recipients INTEGER, endpoints TEXT NOT NULL DEFAULT '[]', writes TEXT,
+    pins TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS pools (
     pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
     reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
@@ -209,19 +212,32 @@ class Grant:
     revoked: bool = False
     max_recipients: int | None = None  # per message; None means only the global limit
     endpoints: frozenset[str] = frozenset()  # HTTP: "METHOD scheme://host/path" (http_tool)
+    # Object views. `writes`: which objects `write` may change (None: all of them).
+    # `pins`: objects readable only at one version, and never writable.
+    writes: frozenset[str] | None = None
+    pins: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def from_row(cls, row) -> Grant:
         (gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked,
-         max_recipients, endpoints) = row
+         max_recipients, endpoints, writes, pins) = row
         return cls(gid, token, holder, parent, frozenset(json.loads(ops)),
                    frozenset(json.loads(objects)), frozenset(json.loads(recipients)),
                    expires_at, tuple(json.loads(pools)), bool(revoked), max_recipients,
-                   frozenset(json.loads(endpoints)))
+                   frozenset(json.loads(endpoints)),
+                   None if writes is None else frozenset(json.loads(writes)), json.loads(pins))
+
+    @property
+    def writable(self) -> frozenset[str]:
+        """Objects `write` may change: the write scope, never a pinned object."""
+        scope = self.objects if self.writes is None else self.writes
+        return frozenset(scope) - frozenset(self.pins)
 
     def bounds(self) -> dict:
         return {"ops": sorted(self.ops), "objects": sorted(self.objects),
                 "recipients": sorted(self.recipients), "endpoints": sorted(self.endpoints),
+                "writes": None if self.writes is None else sorted(self.writes),
+                "pins": dict(sorted(self.pins.items())),
                 "expires_at": self.expires_at, "pools": list(self.pools),
                 "max_recipients": self.max_recipients}
 
@@ -345,11 +361,13 @@ class Broker:
 
     def _insert_grant(self, g: Grant) -> None:
         self.db.execute(
-            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (g.gid, g.token, g.holder, g.parent, json.dumps(sorted(g.ops)),
              json.dumps(sorted(g.objects)), json.dumps(sorted(g.recipients)),
              g.expires_at, json.dumps(list(g.pools)), int(g.revoked), g.max_recipients,
-             json.dumps(sorted(g.endpoints))))
+             json.dumps(sorted(g.endpoints)),
+             None if g.writes is None else json.dumps(sorted(g.writes)),
+             json.dumps(dict(sorted(g.pins.items())))))
 
     def _new_pool(self, pid: str, limit: int) -> None:
         self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
@@ -770,6 +788,8 @@ class Broker:
         pools: Mapping[str, int] | None = None,
         max_recipients: int | None = None,
         endpoints: Iterable[str] = (),
+        writes: Iterable[str] | None = None,
+        pins: Mapping[str, int] | None = None,
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -793,7 +813,8 @@ class Broker:
             grant = Grant(self._next_gid(), _new_token(), holder, None, ops, frozenset(objects),
                           frozenset(recipients), self.clock.now() + expires_in,
                           tuple((pools or {}).keys()), max_recipients=max_recipients,
-                          endpoints=endpoints)
+                          endpoints=endpoints, writes=None if writes is None else frozenset(writes),
+                          pins=dict(pins or {}))
             self._insert_grant(grant)
         return grant.token
 
@@ -839,6 +860,8 @@ class Broker:
         max_sends: int | None = None,
         max_recipients: int | None = None,
         endpoints: Iterable[str] = (),
+        writes: Iterable[str] | None = None,
+        pins: Mapping[str, int] | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         if not self._known_peer(for_peer):
@@ -846,17 +869,35 @@ class Broker:
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
         endpoints = frozenset(endpoints)
         expires_at = self.clock.now() + expires_in
+        writes, pins = self._view(parent, objects, writes, pins, peer, "derive")
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
-                             max_sends, max_recipients, endpoints)
+                             max_sends, max_recipients, endpoints, writes, pins)
         with self._tx():
             return self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
-                                      max_sends, max_recipients, endpoints).token
+                                      max_sends, max_recipients, endpoints, writes, pins).token
+
+    def _view(self, parent: Grant, objects, writes, pins, peer: str, op: str):
+        """A child's object view: it inherits its parent's limits on the objects it keeps."""
+        if not isinstance(pins, (dict, type(None))) or (pins and not all(
+                isinstance(k, str) and type(v) is int for k, v in pins.items())):
+            self._deny("malformed", "schema", peer=peer, op=op, grant=parent.gid)
+        pins = {**{o: v for o, v in parent.pins.items() if o in objects}, **(pins or {})}
+        if writes is None and parent.writes is not None:
+            writes = parent.writable & objects
+        return (None if writes is None else frozenset(writes)), pins
 
     def _check_narrower(self, parent: Grant, peer: str, op: str, ops, objects, recipients,
                         expires_at: float, max_sends, max_recipients,
-                        endpoints=frozenset()) -> None:
+                        endpoints=frozenset(), writes=None, pins=None) -> None:
+        pins = pins or {}
+        child_writable = frozenset(objects if writes is None else writes) - frozenset(pins)
         if (
             not ops <= parent.ops
+            or (writes is not None and not frozenset(writes) <= objects)
+            or not frozenset(pins) <= objects
+            or ("write" in ops and not child_writable <= parent.writable)
+            or ("write" in ops and writes is not None and not frozenset(writes) <= parent.writable)
+            or any(pins.get(o) != v for o, v in parent.pins.items() if o in objects)
             or not http_tool.endpoints_within(parent.endpoints, endpoints)
             or not objects <= parent.objects
             or not recipients <= parent.recipients
@@ -871,7 +912,7 @@ class Broker:
 
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
                       expires_at: float, max_sends, max_recipients,
-                      endpoints=frozenset()) -> Grant:
+                      endpoints=frozenset(), writes=None, pins=None) -> Grant:
         """Inside a transaction."""
         child_gid = self._next_gid()
         if "per_grant_budget" in self.vulns:
@@ -885,7 +926,8 @@ class Broker:
         cap = parent.max_recipients if max_recipients is None else max_recipients
         child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
                       recipients, expires_at, pools, max_recipients=cap,
-                      endpoints=frozenset(endpoints))
+                      endpoints=frozenset(endpoints),
+                      writes=None if writes is None else frozenset(writes), pins=dict(pins or {}))
         self._insert_grant(child)
         self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
                             bounds=child.bounds())
@@ -909,7 +951,9 @@ class Broker:
     def invite(self, peer: str, token: str, *, name: str, ops: Iterable[str],
                objects: Iterable[str] = (), recipients: Iterable[str] = (), expires_in: float,
                max_sends: int | None = None, max_recipients: int | None = None,
-               invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = ()) -> dict:
+               invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = (),
+               writes: Iterable[str] | None = None,
+               pins: Mapping[str, int] | None = None) -> dict:
         """Invite a remote agent under this handle. Returns the invitation and its code."""
         op = "agent.invite"
         parent = self._grant_for(peer, token, "derive")
@@ -922,12 +966,14 @@ class Broker:
         endpoints = frozenset(endpoints)
         now = self.clock.now()
         expires_at = now + expires_in
+        writes, pins = self._view(parent, objects, writes, pins, peer, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
-                                 max_sends, max_recipients, endpoints)
+                                 max_sends, max_recipients, endpoints, writes, pins)
         code = secrets.token_urlsafe(24)
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
+                  "writes": None if writes is None else sorted(writes), "pins": pins,
                   "expires_at": expires_at,
                   "max_sends": max_sends, "max_recipients": max_recipients}
         with self._tx():
@@ -984,16 +1030,19 @@ class Broker:
         ops, objects, recipients = (frozenset(b["ops"]), frozenset(b["objects"]),
                                     frozenset(b["recipients"]))
         endpoints = frozenset(b.get("endpoints", ()))
+        writes = None if b.get("writes") is None else frozenset(b["writes"])
+        pins = b.get("pins") or {}
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
-                                 b["max_sends"], b["max_recipients"], endpoints)
+                                 b["max_sends"], b["max_recipients"], endpoints, writes, pins)
         with self._tx():
             self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
                             (hashlib.sha256(session_key).hexdigest(), iid))
             self.db.execute("INSERT OR REPLACE INTO sessions (peer, key) VALUES (?, ?)",
                             (name, session_key))
             child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
-                                       b["max_sends"], b["max_recipients"], endpoints)
+                                       b["max_sends"], b["max_recipients"], endpoints,
+                                       writes, pins)
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)
@@ -1035,6 +1084,8 @@ class Broker:
             "objects": sorted(grant.objects),
             "recipients": sorted(grant.recipients),
             "endpoints": sorted(grant.endpoints),
+            "writes": sorted(grant.writable) if "write" in grant.ops else [],
+            "pins": dict(sorted(grant.pins.items())),
             "max_recipients": grant.max_recipients,
             "sends_left": min(p.available() for p in pools) if pools else None,
             "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
@@ -1045,6 +1096,7 @@ class Broker:
     def read(self, peer: str, token: str, ref: str, version: int | None = None) -> tuple[int, bytes]:
         grant = self._grant_for(peer, token, "read")
         oid = self._in_scope(grant, ref, peer, "read")
+        version = self._pinned(grant, oid, version, peer, "read")
         try:
             v = self.store.latest(oid) if version is None else self.store.get(oid, version)
         except UnknownObject:
@@ -1060,6 +1112,8 @@ class Broker:
         use = None
         if approval is None:
             oid = self._in_scope(grant, ref, peer, "write")
+            if oid not in grant.writable and "flat_writes" not in self.vulns:
+                self._deny("denied", "out_of_scope", peer=peer, op="write", grant=grant.gid)
             authority = grant
         else:
             oid = self._resolve_any(ref, peer, "write", grant)
@@ -1485,7 +1539,7 @@ class Broker:
             self._deny("denied", reason, peer=peer, op="approval.decide", grant=grant.gid)
 
         if op == "obj.write":
-            if "write" not in grant.ops or summary["object"] not in grant.objects:
+            if "write" not in grant.ops or summary["object"] not in grant.writable:
                 refuse()
             return
         if op == "http.send":
@@ -1508,6 +1562,8 @@ class Broker:
             except mail.MailError:
                 pass
         attachments = {oid for oid, _ in summary["attachments"]}
+        if any(grant.pins.get(oid, v) != v for oid, v in summary["attachments"]):
+            refuse()
         if (not recipients <= authorized
                 or (attachments and ("read" not in grant.ops or not attachments <= grant.objects))):
             refuse()
@@ -1543,14 +1599,24 @@ class Broker:
             if "read" not in grant.ops:
                 self._deny("denied", "op_not_granted", peer=peer, op=op, grant=grant.gid)
             oid = self._in_scope(grant, a["object"], peer, op)
+            wanted = self._pinned(grant, oid, a.get("version"), peer, op)
             try:
-                version = (self.store.latest(oid) if a.get("version") is None
-                           else self.store.get(oid, a["version"])).number
+                version = (self.store.latest(oid) if wanted is None
+                           else self.store.get(oid, wanted)).number
             except (UnknownObject, TypeError):
                 self._deny("conflict", "version", peer=peer, op=op, grant=grant.gid)
             if (oid, version) not in pinned:
                 pinned.append((oid, version))
         return mail.MailRequest(to, cc, bcc, subject, body, tuple(pinned))
+
+    def _pinned(self, grant: Grant, oid: str, version, peer: str, op: str):
+        """The version a read may see: the pin if the object is pinned, else as asked."""
+        pin = grant.pins.get(oid)
+        if pin is None or "unpinned_reads" in self.vulns:
+            return version
+        if version is not None and version != pin:
+            self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
+        return pin
 
     def _send_mail(self, peer: str, grant: Grant, req: mail.MailRequest, idem: str, *,
                    also_live: Grant | None = None, admit=None, in_tx=None, extra=None) -> str:

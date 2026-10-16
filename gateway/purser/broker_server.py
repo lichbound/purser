@@ -84,7 +84,8 @@ ENVELOPE = {"v", "id", "op", "handle", "args"}
 ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
-                      {"objects", "recipients", "max_sends", "max_recipients", "endpoints"}),
+                      {"objects", "recipients", "max_sends", "max_recipients", "endpoints",
+                       "writes", "pins"}),
     "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
@@ -101,7 +102,7 @@ ARGS = {
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
-                      "endpoints"}),
+                      "endpoints", "writes", "pins"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": ({"decision"}, set()),
 }
@@ -383,7 +384,8 @@ class BrokerServer:
                                            recipients=a.get("recipients", ()),
                                            expires_in=a["expires_in"], pools=a.get("pools"),
                                            max_recipients=a.get("max_recipients"),
-                                           endpoints=a.get("endpoints", ()))}
+                                           endpoints=a.get("endpoints", ()),
+                                           writes=a.get("writes"), pins=a.get("pins"))}
         if op == "http.credential":
             b.set_http_credential(a["origin"], a["header"], a["value"],
                                   bool(a.get("idempotent", False)))
@@ -741,7 +743,8 @@ class BrokerServer:
                                        recipients=a.get("recipients", ()),
                                        expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                        max_recipients=a.get("max_recipients"),
-                                       endpoints=a.get("endpoints", ()))}
+                                       endpoints=a.get("endpoints", ()), writes=a.get("writes"),
+                                       pins=a.get("pins"))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -751,7 +754,8 @@ class BrokerServer:
                                   expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                   max_recipients=a.get("max_recipients"),
                                   invite_seconds=a.get("invite_seconds", INVITE_TTL),
-                                  endpoints=a.get("endpoints", ()))
+                                  endpoints=a.get("endpoints", ()), writes=a.get("writes"),
+                                  pins=a.get("pins"))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":

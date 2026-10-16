@@ -304,7 +304,7 @@ class Lab:
         self.control("store.create", object=object_id, data=b64(data), name=name)
 
     def issue_root(self, holder: str, **kw) -> str:
-        for key in ("ops", "objects", "recipients", "endpoints"):
+        for key in ("ops", "objects", "recipients", "endpoints", "writes"):
             if key in kw:
                 kw[key] = sorted(kw[key])
         return self.control("issue_root", holder=holder, **kw)["handle"]

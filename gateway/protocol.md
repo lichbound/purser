@@ -65,6 +65,18 @@ Response:
 - `decision` names the broker's journal entry for that outcome, whether allowed or denied.
 - Unknown fields are rejected, not ignored, so a smuggled field can't change meaning across versions.
 
+## Object views
+
+A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: version}`). `issue_root`, `handle.derive`, and `agent.invite` take both; `handle.describe` shows `writes` (what `obj.write` may change) and `pins`.
+
+- **Writes:** `obj.write` may change only an object in the write scope, or any object in the grant when there's no write scope, and never a pinned object. Anything else is `out_of_scope`.
+- **Reads:** a pinned object reads at its pinned version when no version is given; any other version is `out_of_scope`. Mail attachments follow the same rule.
+- **Narrowing** (`not_narrower` otherwise):
+  - a child keeps its parent's pins on every object it keeps;
+  - its write scope must lie within what the parent may write, and if it gives none, it inherits that among its objects;
+  - pins and the write scope must name the child's own objects.
+- **Approving** a write needs the object in the approver's write scope; approving mail needs any pinned attachment at its pinned version.
+
 ## Handles
 
 - A handle is an opaque string: `h_` followed by 32 random bytes, base64url without padding. It carries no readable meaning.
@@ -79,7 +91,7 @@ Response:
 | `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
 | `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
 | `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "sends_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
-| `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46) |
+| `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46). A pinned object (below) reads at its pinned version; any other version is `out_of_scope` |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
