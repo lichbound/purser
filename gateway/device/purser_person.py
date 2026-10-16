@@ -365,6 +365,9 @@ def main() -> None:
     p.add_argument("--name", default="you", help="your name, for the passkey")
     sub.add_parser("run")
     args = ap.parse_args()
+    if not ssl.HAS_TLSv1_3:
+        sys.exit(f"This Python's TLS library ({ssl.OPENSSL_VERSION}) can't do TLS 1.3, which the "
+                 "gateway requires. Use a Python from python.org or Homebrew.")
 
     if args.cmd == "pair":
         pem, fingerprint = fetch_certificate(args.gateway)

@@ -6,7 +6,7 @@
 
 **319 tests pass,** on three consecutive full runs, plus a fourth after the last assertion was added. 29 are new. **15 planted bugs were each caught.** The demo ran end to end with the software passkey: an approval, then a decline. The Windows forwarder was checked over TLS 1.3 on this PC; the certificate it passed through matched the gateway's fingerprint.
 
-**Not yet run:** a real Touch ID on the Mac. That's Matt's step ([device/README.md](../device/README.md)).
+**Run on real hardware:** Matt paired his Mac (macOS 14+, Touch ID), approved the agent's mail with Touch ID, and the mail was sent. The first attempt failed at the TLS handshake: the Mac's Python used LibreSSL without TLS 1.3. The helper now says so plainly, and [device/README.md](../device/README.md) says which Python to use.
 
 ## 1. A passkey decision
 
@@ -79,7 +79,7 @@ All 15 were caught:
 
 ## Limits
 
-- **Touch ID itself is untested here.** The browser half of the helper (`navigator.credentials`) has run only as code review until Matt runs it.
+- **Touch ID ran once, by hand.** The browser half of the helper (`navigator.credentials`) has no automated test; the software passkey covers everything after it.
 - **"On the device" depends on the browser.** A passkey made in Safari, or in Chrome using the Mac's passwords, may sync through iCloud Keychain to Matt's other Apple devices. It's end-to-end encrypted and still asks for biometrics, but it isn't bound to one piece of hardware. A security key, or a device-bound credential, would be.
 - **The display is the helper's page.** It shows the gateway's text, but malware on the Mac could change what the page shows and then ask for Touch ID. Touch ID proves the person was there, not what they saw. Trusted display (note 30) is still open.
 - **Pairing is trust on first use.** The person compares a fingerprint by eye. The code proves the device belongs to someone the operator handed it to, nothing more. Who may open a pairing window, and recovery after a lost device, remain the D8 question.

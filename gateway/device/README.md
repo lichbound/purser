@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File device\forward.ps1
 
 Windows Firewall asks once. Allow it on **Private networks** only. The script prints this PC's IP addresses.
 
-**3. On the Mac**, copy `purser_person.py` over, then:
+**3. On the Mac**, copy `purser_person.py` over. The gateway requires TLS 1.3, which the Python that ships with macOS (`/usr/bin/python3`, built on LibreSSL) can't do. Use Python from python.org or Homebrew; `python3 -c "import ssl; print(ssl.OPENSSL_VERSION)"` should say OpenSSL. Then:
 
 ```bash
 pip3 install cryptography

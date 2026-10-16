@@ -195,7 +195,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Human approval: only the delegating person approves, signing with their own key; single use; bound to the requester, the operation, and the exact effect; never widens operations or creates standing authority | Enforced for mail, plain sends, and writes ([report](gateway/reports/gateway-6-approval-beyond-mail.md)) |
-| The person's key as a passkey on their own device: user-verified, bound to the decision, the page, and the site; enrolled by a one-time, rate-limited pairing code over pinned TLS | Enforced with a software passkey ([report](gateway/reports/gateway-9-passkey.md)); a real Touch ID not yet run |
+| The person's key as a passkey on their own device: user-verified, bound to the decision, the page, and the site; enrolled by a one-time, rate-limited pairing code over pinned TLS | Enforced with a software passkey ([report](gateway/reports/gateway-9-passkey.md)); Matt approved a real mail with Touch ID on his Mac (2026-10-16) |
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Pausing on an uncertain clock | Modeled |
