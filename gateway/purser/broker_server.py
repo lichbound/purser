@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .broker import Broker, Denied
-from .clock import VirtualClock
+from .clock import ElapsedClock, VirtualClock
 from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
@@ -52,6 +52,7 @@ from .wire import FrameError, loads_strict, recv_frame, send_frame
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to misread
 PAIR_SECONDS = 300
 PAIR_ATTEMPTS = 5
+CLOCK_SAVE_SECONDS = 2.0
 
 
 def _sha256(data: bytes) -> bytes:
@@ -101,7 +102,7 @@ ARGS = {
 
 # Control ops that touch broker state directly, so they take the broker's lock.
 # (Ops that call public broker methods are locked inside the broker.)
-STATE_OPS = {"store.create", "store.bind_name", "clock.advance", "clock.certain",
+STATE_OPS = {"store.create", "store.bind_name", "clock.advance", "clock.certain", "clock.read",
              "journal", "journal.room"}
 
 
@@ -252,11 +253,12 @@ class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
                  remote: bool = False, tls: ssl.SSLContext | None = None,
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
-                 certificate_sha256: str | None = None):
+                 certificate_sha256: str | None = None, real_clock: bool = False):
         self.control = control
         self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
-        self.clock = VirtualClock()
+        # Tests drive a virtual clock; a gateway left running uses real elapsed time.
+        self.clock = ElapsedClock() if real_clock else VirtualClock()
         self.journal = Journal()
         self.broker = Broker(FileStore(root / "store"), self.receiver, self.clock,
                              self.journal, vulnerabilities=vulns, db_path=root / "broker.db")
@@ -274,6 +276,8 @@ class BrokerServer:
         self.pairing: dict | None = None  # one open pairing window at a time
         self._pairing_lock = threading.Lock()
         self.listener = None
+        if real_clock:
+            threading.Thread(target=self._clock_heartbeat, daemon=True).start()
         if remote:
             self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -379,6 +383,9 @@ class BrokerServer:
         if op == "clock.certain":
             self.clock.certain = a["certain"]
             return {}
+        if op == "clock.read":
+            return {"now": self.clock.now(), "measured": self.clock.measured(),
+                    "certain": self.clock.certain}
         if op == "pause.arm":
             if a["point"] not in POINTS:
                 raise ValueError(f"unknown point {a['point']!r}")
@@ -489,6 +496,12 @@ class BrokerServer:
                 raise EOFError from None
         sock.settimeout(PEER_READ_TIMEOUT)
         return recv_frame(sock)
+
+    def _clock_heartbeat(self) -> None:
+        """Persist the real clock every few seconds, so a restart loses almost nothing."""
+        while self.running:
+            time.sleep(CLOCK_SAVE_SECONDS)
+            self.broker.save_clock()
 
     def _open_pairing(self, person: str, authority: dict | None, seconds=PAIR_SECONDS) -> dict:
         """One pairing window at a time; a new one replaces the old code."""
@@ -758,6 +771,7 @@ def main() -> None:
     ap.add_argument("--vulns", default="")
     ap.add_argument("--ack-timeout", type=float, default=1.0)
     ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--clock", choices=("virtual", "real"), default="virtual")
     ap.add_argument("--remote-host", default="127.0.0.1")
     ap.add_argument("--remote-port", type=int, default=0)
     ap.add_argument("--tls-cert", type=Path)
@@ -775,7 +789,8 @@ def main() -> None:
     control = socket.socket(fileno=args.control_fd)
     vulns = [v for v in args.vulns.split(",") if v]
     BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls,
-                 args.remote_host, args.remote_port, fingerprint).serve_forever()
+                 args.remote_host, args.remote_port, fingerprint,
+                 args.clock == "real").serve_forever()
 
 
 if __name__ == "__main__":

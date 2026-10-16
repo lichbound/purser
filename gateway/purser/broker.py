@@ -56,7 +56,7 @@ from typing import Any, Callable, Iterable, Mapping
 from . import display, mail
 from .remote import approval_message, person_message, verify_signature
 from .webauthn import check_assertion
-from .clock import VirtualClock
+from .clock import ElapsedClock, VirtualClock
 from .journal import Journal
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
@@ -81,6 +81,8 @@ VULNERABILITIES = frozenset({
     "no_recovery_wait",   # the operator enrolls a new key at once for anyone (D20)
     "unsigned_person_action",  # a person's device action isn't checked against their keys
     "forget_revocations",  # device revocations are kept in memory only
+    "estimated_waits",    # recovery waits count estimated time, not only measured time
+    "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -143,7 +145,7 @@ CREATE TABLE IF NOT EXISTS devices (
 CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS recoveries (
     rid TEXT PRIMARY KEY, peer TEXT NOT NULL, started_at REAL NOT NULL, ready_at REAL NOT NULL,
-    status TEXT NOT NULL, closed_by TEXT);
+    lapses_at REAL NOT NULL, status TEXT NOT NULL, closed_by TEXT);
 CREATE TABLE IF NOT EXISTS person_actions (
     nonce TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
     expires_at REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -226,7 +228,7 @@ class Broker:
         self,
         store: VersionedStore,
         receiver: FakeReceiver,
-        clock: VirtualClock | None = None,
+        clock: VirtualClock | ElapsedClock | None = None,
         journal: Journal | None = None,
         vulnerabilities: Iterable[str] = (),
         db_path: str | Path = ":memory:",
@@ -294,10 +296,18 @@ class Broker:
     def _load_clock(self) -> None:
         state = self._meta("clock")
         if state is not None:
-            self.clock.restore(state["now"], state["certain"])
+            self.clock.restore(state)
+            if "trust_wall_clock" in self.vulns:
+                self.clock.certain = True
+        self._save_clock()  # a real clock needs its starting point on disk at once
 
     def _save_clock(self) -> None:
-        self._set_meta("clock", {"now": self.clock.now(), "certain": self.clock.certain})
+        self._set_meta("clock", self.clock.snapshot())
+
+    @_locked
+    def save_clock(self) -> None:
+        """Persist the clock now (a running gateway does this every few seconds)."""
+        self._save_clock()
 
     def _grant(self, gid: str) -> Grant:
         return Grant.from_row(self.db.execute("SELECT * FROM grants WHERE gid = ?", (gid,)).fetchone())
@@ -466,21 +476,26 @@ class Broker:
             self._deny("denied", "recovery_closed", peer=peer, op="enroll")
         if not self.clock.certain:
             self._deny("unavailable", "clock_uncertain", peer=peer, op="enroll")
-        now = self.clock.now()
-        if now < r["ready_at"] and "no_recovery_wait" not in self.vulns:
+        # The wait counts only measured time; the lapse counts any estimate (clock.py).
+        if self._waited() < r["ready_at"] and "no_recovery_wait" not in self.vulns:
             self._deny("denied", "recovery_waiting", peer=peer, op="enroll")
-        if now >= r["ready_at"] + RECOVERY_VALID:
+        if self.clock.now() >= r["lapses_at"]:
             self._deny("denied", "recovery_expired", peer=peer, op="enroll")
         return f"recovery:{r['rid']}"
+
+    def _waited(self) -> float:
+        """The clock that waits are counted on: measured time only (clock.py)."""
+        return self.clock.now() if "estimated_waits" in self.vulns else self.clock.measured()
 
     def _recovery(self, rid) -> dict | None:
         if not isinstance(rid, str):
             return None
-        row = self.db.execute("SELECT rid, peer, started_at, ready_at, status, closed_by "
-                              "FROM recoveries WHERE rid = ?", (rid,)).fetchone()
+        row = self.db.execute("SELECT rid, peer, started_at, ready_at, lapses_at, status, "
+                              "closed_by FROM recoveries WHERE rid = ?", (rid,)).fetchone()
         if row is None:
             return None
-        return dict(zip(("rid", "peer", "started_at", "ready_at", "status", "closed_by"), row))
+        return dict(zip(("rid", "peer", "started_at", "ready_at", "lapses_at", "status",
+                         "closed_by"), row))
 
     @_locked
     def begin_enrollment(self, peer: str) -> dict:
@@ -493,11 +508,11 @@ class Broker:
         """
         if not self._ever_enrolled(peer) or "no_recovery_wait" in self.vulns:
             return {"status": "open", "authority": None}
-        now = self.clock.now()
+        now, measured = self.clock.now(), self._waited()
         row = self.db.execute("SELECT rid FROM recoveries WHERE peer = ? AND status = 'waiting' "
                               "ORDER BY started_at DESC LIMIT 1", (peer,)).fetchone()
         r = self._recovery(row[0]) if row else None
-        if r is not None and now >= r["ready_at"] + RECOVERY_VALID:
+        if r is not None and now >= r["lapses_at"]:
             with self._tx():
                 self.db.execute("UPDATE recoveries SET status = 'expired' WHERE rid = ?",
                                 (r["rid"],))
@@ -509,15 +524,19 @@ class Broker:
                 n = self._meta("recovery_seq", 0) + 1
                 self._set_meta("recovery_seq", n)
                 rid = f"r-{n}"
-                self.db.execute("INSERT INTO recoveries VALUES (?, ?, ?, ?, 'waiting', NULL)",
-                                (rid, peer, now, now + RECOVERY_WAIT))
+                # ready_at is in measured time, lapses_at in deadline time (clock.py).
+                self.db.execute(
+                    "INSERT INTO recoveries VALUES (?, ?, ?, ?, ?, 'waiting', NULL)",
+                    (rid, peer, now, measured + RECOVERY_WAIT,
+                     now + RECOVERY_WAIT + RECOVERY_VALID))
                 self.journal.record("recovery", protected=True, peer=peer, recovery=rid,
-                                    status="started", ready_at=now + RECOVERY_WAIT)
+                                    status="started", wait=RECOVERY_WAIT)
             return {"status": "waiting", "recovery": rid, "ready_in": RECOVERY_WAIT}
         if not self.clock.certain:
             return {"status": "clock_uncertain", "recovery": r["rid"]}
-        if now < r["ready_at"]:
-            return {"status": "waiting", "recovery": r["rid"], "ready_in": r["ready_at"] - now}
+        if measured < r["ready_at"]:
+            return {"status": "waiting", "recovery": r["rid"],
+                    "ready_in": r["ready_at"] - measured}
         return {"status": "ready", "recovery": r["rid"], "authority": {"recovery": r["rid"]}}
 
     def _verify_person(self, peer: str, message: bytes, signature, passkey) -> str | None:
@@ -579,7 +598,7 @@ class Broker:
                     "Approvals it gave that haven't been used yet are voided.")
         r = self._recovery(target)
         return (f"Cancel recovery {target}? Someone asked the operator to add a device for "
-                f"{peer}; it would be ready in {max(0.0, r['ready_at'] - self.clock.now()):.0f} s.")
+                f"{peer}; it would be ready in {max(0.0, r['ready_at'] - self._waited()):.0f} s.")
 
     @_locked
     def person_act(self, peer: str, nonce: str, signature: bytes | None = None,
@@ -663,7 +682,8 @@ class Broker:
                     "status": d["status"] if self._device_active(d) or d["status"] != "active"
                     else "revoked", "current": d["device"] == current}
                    for d in self._devices(peer, active=False)]
-        recoveries = [{"recovery": rid, "ready_in": max(0.0, ready_at - now)}
+        measured = self._waited()
+        recoveries = [{"recovery": rid, "ready_in": max(0.0, ready_at - measured)}
                       for rid, ready_at in self.db.execute(
                           "SELECT rid, ready_at FROM recoveries WHERE peer = ? AND "
                           "status = 'waiting'", (peer,))]

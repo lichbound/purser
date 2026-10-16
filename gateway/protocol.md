@@ -191,7 +191,7 @@ The broker reads the result back in full: recipients, sender, subject, one body 
 
 ## Control channel (harness to broker)
 
-The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, and `--ack-timeout SECONDS`. The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
+The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, `--ack-timeout SECONDS`, and `--clock virtual|real`. Tests use the virtual clock, which moves only on `clock.advance`. A gateway left running uses `real` (see "Elapsed time" below). The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
 
 Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error"}`. Events are `{"event": "paused", "point", "peer", "target"}` and can arrive between replies.
 
@@ -203,8 +203,9 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `store.bind_name` | `{"name", "object"}` | Rebind a name, as when a path is replaced |
 | `issue_root` | `{"holder", "ops", "objects"?, "recipients"?, "expires_in", "pools"?}` | Root handle, standing in for an owner-signed rule |
 | `revoke_grant` | `{"handle"}` | Trusted revocation |
-| `clock.advance` | `{"seconds"}` | Elapsed virtual time |
-| `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not |
+| `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
+| `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |
+| `clock.read` | `{}` | `{"now", "measured", "certain"}` |
 | `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, or `send.handed` |
 | `resume` | `{}` | Release the most recent pause |
 | `pool` | `{"pool"}` | `{"limit", "reserved", "spent"}` |
@@ -224,6 +225,21 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 **While a request is paused, the broker keeps serving the control channel and every other peer, but not the paused peer.** This is how tests force an ordering such as admit, revoke, commit, or a second peer committing in the middle of the first one's request.
 
 ## Durability and recovery
+
+## Elapsed time
+
+The clock keeps two counts (D7):
+
+- **`now`** is for deadlines that end authority: grants, approvals, nonces, and when a recovery lapses. Where the sources disagree, it takes the larger estimate, so authority ends early rather than late.
+- **`measured`** is for waits that grant authority: a recovery's 72 hours. It counts only time the machine measured itself.
+
+On a real clock:
+
+- **Within one boot**, the kernel's boot-time counter (which counts suspend) measures time, including while the gateway is stopped. If the wall clock moves more than 5 seconds further than the counter between readings, as when a virtual machine is paused, the difference counts toward `now` only. A wall clock moving backwards is ignored.
+- **Across a reboot** (a different boot ID), the counter starts over, so only the wall clock knows the gap, and anyone with the machine can set it. The gap counts toward `now` (never negative) and not toward `measured`. The clock is **uncertain** until the operator confirms it with `clock.certain`. Meanwhile deadline-bound work reports `clock_uncertain`, and no recovery completes.
+- The gateway saves the clock when it opens its database and every 2 seconds after.
+
+## Persistence
 
 All broker state persists in `<root>/broker.db`: handles, revocations, pools, operation IDs, the journal, and the clock. Peers' connections don't persist. After a restart, the harness attaches each peer again under the same name, and that peer's handles still work for it and only for it.
 

@@ -16,7 +16,7 @@ The person's approval key becomes a **passkey** on their Mac. Approving asks for
 python3 device/demo_gateway.py
 ```
 
-It prints a certificate fingerprint and a one-time pairing code, valid for 5 minutes.
+It prints a certificate fingerprint and a one-time pairing code, valid for 5 minutes. The demo gateway runs on real elapsed time, so the agent's request really does lapse if it waits more than 5 minutes.
 
 **2. On the PC, in a second window** (PowerShell, from the `gateway` folder):
 

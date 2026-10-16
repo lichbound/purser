@@ -44,7 +44,7 @@ def journal(lab: Lab, kind: str) -> list[dict]:
 
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="purser-demo-"))
-    lab = Lab(root, tls=True, remote_host="0.0.0.0", remote_port=PORT)
+    lab = Lab(root, tls=True, remote_host="0.0.0.0", remote_port=PORT, clock="real")
     try:
         lab.create(INVOICE, b"Invoice 4471: 3 items, total 1,240.00", "invoice.txt")
         matt = lab.issue_root("matt", ops={"read", "send", "derive"}, objects={INVOICE},

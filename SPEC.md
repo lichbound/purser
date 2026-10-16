@@ -200,7 +200,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | The person's key as a passkey on their own device: user-verified, bound to the decision, the page, and the site; enrolled by a one-time, rate-limited pairing code over pinned TLS | Enforced with a software passkey ([report](gateway/reports/gateway-9-passkey.md)); Matt approved a real mail with Touch ID on his Mac (2026-10-16) |
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
-| Pausing on an uncertain clock | Modeled |
+| Elapsed time and pausing on an uncertain clock (D7): deadlines pass in real time and carry on through a crash; a reboot pauses deadline-bound work until the time is confirmed; estimated time ends authority but never counts toward a wait | Enforced on a real clock ([report](gateway/reports/gateway-11-real-clock.md)); a real reboot and a paused virtual machine are simulated, not run |
 | Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
 
 How the evidence was checked:
