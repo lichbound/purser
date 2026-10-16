@@ -16,6 +16,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 5. Results | **Done 2026-10-15.** See [design note 59](../design/59-service-experiment-results.md) |
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
+| Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
 
 ## Running it (WSL2, Ubuntu 24.04)
 
@@ -51,4 +52,5 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `fourth_proto/filestore.py` | File-backed store in the layout the observer reads |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
+| `redteam/` | Attack-script runner, compromised-agent scenario, outside rounds kept exactly as sent, and summaries for the tester |
 | `tests/test_recovery.py` | Model tests for durability, recovery, reconciliation, and the journal reserve |

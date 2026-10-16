@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** mail tool and recipient cap (D14/D15) done. ChatGPT red-teamed the gateway for two rounds: no goals reached, two hardening fixes; its own filter then stopped the exercise. Note 44's reader cards were piloted with two AI models ([review 60](reviews/60-reader-cards-ai-pilot-2026-10-15.md)). 179 tests pass.
-> - **Waiting on Matt:** accept review 60's wording changes; run the revised cards with one person; approve closing out the red-team work (regression tests and a report); then the tool-call front end.
-> - **Next session:** whichever of those Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** red-team work closed out ([report](prototype/reports/redteam-1.md)). Both ChatGPT rounds are regression tests; the budget question it couldn't finish is answered by the author's own follow-up. Review 60's card wording is accepted and applied to note 44.
+> - **Waiting on Matt:** run note 44's revised cards with one person; give the go-ahead for the tool-call front end (note 59's next gateway step).
+> - **Next session:** the tool-call front end, on the go-ahead. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 

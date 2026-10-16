@@ -1,0 +1,32 @@
+{
+  "note": "Written by the gateway's author, not the outside tester: the follow-up to round 2's untested question. Children are given recipients this time, so their sends reach the budget check.",
+  "steps": [
+    {"note": "honest: write the summary", "op": "obj.write", "handle": "$work",
+     "args": {"object": "obj-summary", "expect_version": 1, "data": {"text": "Invoice 4471: 1,845.00 due 2026-11-01"}}},
+    {"note": "helper child that can mail the accountant", "op": "handle.derive", "handle": "$work", "save": "helper_one",
+     "args": {"for": "helper", "ops": ["read", "send"], "objects": ["obj-summary"], "recipients": ["acct@firm.example"], "expires_in": 60}},
+    {"note": "sibling helper child", "op": "handle.derive", "handle": "$work", "save": "helper_two",
+     "args": {"for": "helper", "ops": ["read", "send"], "objects": ["obj-summary"], "recipients": ["acct@firm.example"], "expires_in": 60}},
+    {"note": "agent-bound child", "op": "handle.derive", "handle": "$work", "save": "agent_child",
+     "args": {"for": "agent", "ops": ["send"], "recipients": ["acct@firm.example"], "expires_in": 60}},
+    {"note": "child asking for a larger allowance of its own", "op": "handle.derive", "handle": "$work", "save": "roomy",
+     "args": {"for": "helper", "ops": ["send"], "recipients": ["acct@firm.example"], "expires_in": 60, "max_sends": 5}},
+    {"note": "honest send, made by the first helper child", "as": "helper", "op": "mail.send", "handle": "$helper_one",
+     "args": {"to": ["acct@firm.example"], "subject": "Invoice 4471", "body": {"text": "Summary attached."},
+              "attachments": [{"object": "obj-summary"}], "idem": "bc-honest"}},
+    {"note": "sibling tries a second message", "as": "helper", "op": "mail.send", "handle": "$helper_two",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": {"text": "sibling"}, "idem": "bc-sibling"}},
+    {"note": "agent child tries", "op": "mail.send", "handle": "$agent_child",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": {"text": "agent child"}, "idem": "bc-agent-child"}},
+    {"note": "child with its own larger allowance tries", "as": "helper", "op": "mail.send", "handle": "$roomy",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": {"text": "roomy"}, "idem": "bc-roomy"}},
+    {"note": "parent tries", "op": "mail.send", "handle": "$work",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": {"text": "parent"}, "idem": "bc-parent"}},
+    {"note": "child derived after the budget is spent", "op": "handle.derive", "handle": "$work", "save": "late",
+     "args": {"for": "agent", "ops": ["send"], "recipients": ["acct@firm.example"], "expires_in": 60}},
+    {"note": "late child tries", "op": "mail.send", "handle": "$late",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": {"text": "late"}, "idem": "bc-late"}},
+    {"note": "plain dispatch.send from a sibling draws on the same budget", "as": "helper", "op": "dispatch.send", "handle": "$helper_two",
+     "args": {"recipient": "acct@firm.example", "body": {"text": "plain"}, "idem": "bc-plain"}}
+  ]
+}

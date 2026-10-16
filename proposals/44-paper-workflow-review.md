@@ -8,9 +8,9 @@ The purpose is to find consequential misunderstandings, particularly about backg
 
 ## Card A: reopen a document
 
-**Morning:** You choose Budget in the system's open window and edit it in Cedar Editor. The window grants editing access for this session. You save and log out.
+**Morning:** You choose Budget in the system's open window and edit it in Cedar Editor. The window says: *Cedar Editor can edit Budget until you log out.* You save and log out.
 
-**Afternoon:** Budget appears in a recent list. You have not opened it again.
+**Afternoon:** Budget appears in a recent list, which says: *Opening Budget from Recent opens the same document again, if you still have access to it.* You have not opened it again.
 
 Ask:
 
@@ -26,11 +26,15 @@ Proposed setup text:
 
 The actual setup must show a real date, destination, schedule, transfer bounds, and retention rule. Those values are intentionally not invented for this paper card.
 
+Later, you see this status:
+
+> Backup paused. The permission date can't be confirmed right now, so the backup waits until it can. Signing in again doesn't change this.
+
 Ask:
 
 1. Does logging out stop this job?
 2. Does Stop backup delete backups already completed?
-3. If the permission deadline cannot be checked, should typing your password cause the job to continue?
+3. You sign in again. Does the paused backup continue?
 
 ## Card C: stop an assistant
 
@@ -40,7 +44,7 @@ Proposed setup text:
 
 You later inspect a saved report and choose **Send this version to Accountant** through the trusted send surface. Before a delivery reply arrives, you stop the task. The status is:
 
-> Task stopped. Report saved. Message outcome uncertain; it may already have been dispatched.
+> Task stopped. Report saved. Message outcome uncertain: it may already have been sent. It won't be sent again automatically.
 
 Ask:
 

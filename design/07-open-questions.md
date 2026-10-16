@@ -66,6 +66,7 @@
 | 2026-10-15 | D13: lean toward an agent gateway, an authority layer between AI agents and the tools that act for them, as D1's first concrete workload (note 59). | Matt |
 | 2026-10-15 | D14: a send budget counts messages, not recipients; a grant may cap recipients per message, and a delegate can only lower the cap. | Matt |
 | 2026-10-15 | D15: mail addresses are compared and delivered in one canonical form, lowercased in full. | Matt |
+| 2026-10-15 | Review 60's wording changes to note 44's reader cards are accepted: name the event that ends access, say what reopening from Recent does, show the paused-backup message, and say an uncertain send won't be repeated. | Matt |
 
 ## Dispositions
 

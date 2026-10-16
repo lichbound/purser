@@ -29,7 +29,7 @@ GPT-6.1 Sol: 7 of 9. Gemini: 5 of 9, plus one half.
 3. **The clock rule only shows up when it matters, so the card should show it there** (B3, both readers). The setup text is the wrong place for "a password can't confirm the date". The status message a person would actually see is the right place.
 4. **"Uncertain" needs "won't be resent" said outright** (C3, Gemini). One reader inferred it from "may already have been dispatched"; the other didn't.
 
-## Proposed wording changes (for Matt to accept)
+## Wording changes (accepted by Matt 2026-10-15, applied to note 44)
 
 **Card A.** Replace "The window grants editing access for this session" with:
 
