@@ -368,6 +368,29 @@ class Broker:
             self.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (grant.gid,))
             self.journal.record("revoke", protected=True, grant=grant.gid, by=peer)
 
+    def describe(self, peer: str, token: str) -> dict:
+        """What this handle allows, for its holder only.
+
+        Lets an agent (or its tool front end) see its limits before acting,
+        instead of discovering them by being refused.
+        """
+        grant = self._grant_by_token(token)
+        if grant is None:
+            self._deny("denied", "unknown_handle", peer=peer, op="describe")
+        if grant.holder != peer and "no_peer_binding" not in self.vulns:
+            self._deny("denied", "wrong_peer", peer=peer, op="describe", grant=grant.gid)
+        chain = self._chain(grant)
+        pools = [self.pool(pid) for pid in grant.pools]
+        return {
+            "ops": sorted(grant.ops),
+            "objects": sorted(grant.objects),
+            "recipients": sorted(grant.recipients),
+            "max_recipients": grant.max_recipients,
+            "sends_left": min(p.available() for p in pools) if pools else None,
+            "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
+            "status": self._lost_authority(grant) or "active",
+        }
+
     def read(self, peer: str, token: str, ref: str, version: int | None = None) -> tuple[int, bytes]:
         grant = self._grant_for(peer, token, "read")
         oid = self._in_scope(grant, ref, peer, "read")

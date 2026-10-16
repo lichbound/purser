@@ -95,3 +95,14 @@ def test_duplicate_keys_are_rejected_wherever_they_appear(setup):
         body = body.replace(b'"H"', f'"{setup.client}"'.encode())
         out = setup.p["worker"].raw(struct.pack(">I", len(body)) + body)
         assert out["reply"]["error"]["reason"] == "frame", out
+
+
+def test_describe_shows_a_holder_its_own_limits_only(setup):
+    worker = setup.derive("client", setup.client, "worker", ops=["read", "send"])
+    d = ok(setup.p["worker"].call("handle.describe", worker))
+    assert d["ops"] == ["read", "send"] and d["objects"] == [INVOICE]
+    assert d["recipients"] == [ACCOUNTANT] and d["sends_left"] == 1
+    assert d["status"] == "active" and 0 < d["expires_in"] <= 30
+    assert reason(setup.p["intruder"].call("handle.describe", worker)) == "wrong_peer"
+    ok(setup.p["client"].call("handle.revoke", worker))
+    assert ok(setup.p["worker"].call("handle.describe", worker))["status"] == "revoked"

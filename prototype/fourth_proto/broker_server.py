@@ -49,6 +49,7 @@ ARGS = {
     "handle.derive": ({"ops", "expires_in", "for"},
                       {"objects", "recipients", "max_sends", "max_recipients"}),
     "handle.revoke": (set(), set()),
+    "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, set()),
     "dispatch.send": ({"recipient", "body", "idem"}, set()),
@@ -331,6 +332,8 @@ class BrokerServer:
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
+        if op == "handle.describe":
+            return b.describe(name, handle)
         if op == "obj.read":
             n, data = b.read(name, handle, a["object"], a.get("version"))
             return {"version": n, "data": base64.b64encode(data).decode()}
