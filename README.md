@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** gateway step 1 done: a [mail tool](prototype/reports/gateway-1-mail.md) behind the broker. Agents send structured fields; the broker composes, checks, and delivers only to authorized recipients. Header injection is blocked (the naive control leaks). 169 tests pass.
-> - **Waiting on Matt:** the two decisions in the mail report (budget per message or per recipient; address case); the next gateway step (tool-call front end recommended); note 44's reader cards.
-> - **Next session:** the next note 59 step Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** mail tool and recipient cap (D14/D15) done. ChatGPT red-teamed the gateway for two rounds: no goals reached, two hardening fixes; its own filter then stopped the exercise. Note 44's reader cards were piloted with two AI models ([review 60](reviews/60-reader-cards-ai-pilot-2026-10-15.md)). 179 tests pass.
+> - **Waiting on Matt:** accept review 60's wording changes; run the revised cards with one person; approve closing out the red-team work (regression tests and a report); then the tool-call front end.
+> - **Next session:** whichever of those Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 
@@ -155,6 +155,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [43-concept-walkthrough.md](reviews/43-concept-walkthrough.md) | Short explanation of ordinary work, bounded tasks, managed ownership, and the evidence still needed |
 | [48-enforcement-foundation-comparison.md](reviews/48-enforcement-foundation-comparison.md) | Source-backed host/capability primitives, their limits, and the questions required before choosing a foundation |
 | [56-handoff-review-2026-10-03.md](reviews/56-handoff-review-2026-10-03.md) | Handoff review: decision debt, scope drift, missing prior art, and a freeze-decide-consolidate plan |
+| [60-reader-cards-ai-pilot-2026-10-15.md](reviews/60-reader-cards-ai-pilot-2026-10-15.md) | Note 44's cards answered by two AI models: no dangerous misreadings, three wording gaps, proposed fixes |
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](design/07-open-questions.md).
 
