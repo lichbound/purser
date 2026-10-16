@@ -47,9 +47,9 @@ This is intentionally coarse. A workspace that reads one private file may have a
 
 Keep the public browser, dependency fetcher, and private assistant in separate domains. If one program needs both modes, split its workers and define the bridge rather than granting the entire process both policies and expecting it to behave.
 
-[Note 52](../archive/proposals/52-private-output-in-the-human-interface.md) extends the route inventory to compatible display, capture, thumbnails, clipboard, accessible text, print, and export. Human-interface consent alone does not remove a private surface's output ceiling; useful presentation and exact release need explicit endpoints.
+[Note 52](52-private-output-in-the-human-interface.md) extends the route inventory to compatible display, capture, thumbnails, clipboard, accessible text, print, and export. Human-interface consent alone does not remove a private surface's output ceiling; useful presentation and exact release need explicit endpoints.
 
-[Note 55](../archive/proposals/55-private-output-backup-and-restore.md) extends it through backup and restore. Encryption by the task is not automatic release. An admitted archival route must preserve restriction/content associations and show its coverage; sufficient copied recovery secrets still permit outside use beyond this platform's enforcement.
+[Note 55](55-private-output-backup-and-restore.md) extends it through backup and restore. Encryption by the task is not automatic release. An admitted archival route must preserve restriction/content associations and show its coverage; sufficient copied recovery secrets still permit outside use beyond this platform's enforcement.
 
 ## Human-directed release
 

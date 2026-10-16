@@ -23,7 +23,7 @@ Narrow does not mean harmless. It describes which fixed preauthorization can app
 
 Treat a standing delegation as broad if it reaches a user data domain outside its admitted app/task domain, a human interface object, another program's control surface, or service-enforcement authority. Size alone does not decide it. A single independently held calendar can be broad; a large rebuildable cache in the program's own domain need not be.
 
-"Own" is the protected app/user/task relationship in [note 35](../archive/proposals/35-program-identity-and-app-storage.md), not a filename prefix or the worker saying it created a copy. Importing private data into an app store does not establish that the data has become safe for unrestricted output. G12's retained-copy limit remains; this classification does not claim semantic data tracking.
+"Own" is the protected app/user/task relationship in [note 35](35-program-identity-and-app-storage.md), not a filename prefix or the worker saying it created a copy. Importing private data into an app store does not establish that the data has become safe for unrestricted output. G12's retained-copy limit remains; this classification does not claim semantic data tracking.
 
 A named network destination can fit a narrow install rule only if that exact rule already authorizes its operations and limits. An authenticated endpoint that can execute arbitrary outside purchases is not a harmless update channel because it has one name. The actual effect vocabulary and any group A consequences still apply.
 

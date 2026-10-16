@@ -1,8 +1,8 @@
 # 26. Storage pressure, retention, and backup
 
-> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Develops the space questions in [note 04](../../design/04-requests-leases-reversibility.md) and G7 in [the threat model](../../design/13-threat-model.md). The decided protections remain: no automatic revert of new user data, held leases preserve the app and its data, unclassified storage is user data, and retention changes or exceptional history deletion require the owner.
+**Proposed — 2026-10-02.** Develops the space questions in [note 04](../design/04-requests-leases-reversibility.md) and G7 in [the threat model](../design/13-threat-model.md). The decided protections remain: no automatic revert of new user data, held leases preserve the app and its data, unclassified storage is user data, and retention changes or exceptional history deletion require the owner.
 
 ## Preservation needs admission limits
 

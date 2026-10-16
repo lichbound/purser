@@ -125,7 +125,7 @@ The last category can't be gated by request, because nearly everything touches t
 5. **Reversibility depends on the action and where its state lands, not on action type alone.** That puts pressure on granting by action type. The deterministic check has to know where state will land.
 6. **Running leased software has effects the lease can't undo.** An installed tool can be removed. What it sent or read while it ran cannot. Leased software is bounded by its grants, not by the lease.
 
-**Proposed review note — 2026-10-03:** the first paper test did not establish group A's volume for a real update profile. A7 includes boot-chain state, so [note 25](../archive/proposals/25-updates-and-rollback.md) now requires explicit component classification and recommends owner review for protected boot-path candidates. Routine update convenience cannot silently narrow the accepted reserved list.
+**Proposed review note — 2026-10-03:** the first paper test did not establish group A's volume for a real update profile. A7 includes boot-chain state, so [note 25](../proposals/25-updates-and-rollback.md) now requires explicit component classification and recommends owner review for protected boot-path candidates. Routine update convenience cannot silently narrow the accepted reserved list.
 
 ## The weak point: migration and destructive revert
 
@@ -162,7 +162,7 @@ With this split:
 - Caches are often the largest part of an app's folder, and they are not snapshotted at all.
 - Classification is mechanical. The platform gives each app three separate locations and the check looks at which one a file is in.
 
-**Proposed evidence limit:** the locations make storage treatment mechanical, but do not prove that an app classified its contents honestly. Unique work can be mislabeled as cache or settings. G11 and [note 26](../archive/proposals/26-storage-pressure-and-backup.md) state that limit and keep trusted saves in user-data storage.
+**Proposed evidence limit:** the locations make storage treatment mechanical, but do not prove that an app classified its contents honestly. Unique work can be mislabeled as cache or settings. G11 and [note 26](../proposals/26-storage-pressure-and-backup.md) state that limit and keep trusted saves in user-data storage.
 
 ### The rule for user data
 
@@ -227,7 +227,7 @@ On a personal machine none of this appears. The owner's standing rule ratifies t
 
 ### On snapshot size
 
-A snapshot on a copy-on-write file system initially shares data blocks, with a metadata cost. Its later cost depends on divergence and pinned versions. So compression is not the main lever. A migration that rewrites a 20 GB archive may require roughly another archive's worth of allocation while the prior version is retained. [Note 26](../archive/proposals/26-storage-pressure-and-backup.md) proposes conservative reservations and refusal of new allocations before preservation promises are broken.
+A snapshot on a copy-on-write file system initially shares data blocks, with a metadata cost. Its later cost depends on divergence and pinned versions. So compression is not the main lever. A migration that rewrites a 20 GB archive may require roughly another archive's worth of allocation while the prior version is retained. [Note 26](../proposals/26-storage-pressure-and-backup.md) proposes conservative reservations and refusal of new allocations before preservation promises are broken.
 
 ### The unsafe direction
 
@@ -237,7 +237,7 @@ Mislabeling has unequal costs. User data filed as cache gets destroyed. Cache fi
 
 ## Open
 
-[Note 25](../archive/proposals/25-updates-and-rollback.md) proposes update and migration transactions. [Note 26](../archive/proposals/26-storage-pressure-and-backup.md) proposes allocation and pruning rules, while acknowledging that the system cannot infer semantic cache honesty from file contents. These are recommended answers to several questions below, not accepted implementation guarantees.
+[Note 25](../proposals/25-updates-and-rollback.md) proposes update and migration transactions. [Note 26](../proposals/26-storage-pressure-and-backup.md) proposes allocation and pruning rules, while acknowledging that the system cannot infer semantic cache honesty from file contents. These are recommended answers to several questions below, not accepted implementation guarantees.
 
 - ~~What does "time-bound" mean for a human's everyday rights?~~ Answered 2026-10-02: the session is the term. See note 08.
 - What is the list of action types? Grants are written in terms of it, so it becomes part of the platform contract (note 01).

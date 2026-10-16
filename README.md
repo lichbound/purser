@@ -23,7 +23,7 @@ For a first look, read [the short concept walkthrough](archive/reviews/43-concep
 3. [Everyday workflows](proposals/29-everyday-workflows.md): documents, unattended backup, assistant tasks, and review without routine permission queues.
 4. [Enforcement map](proposals/34-enforcement-and-evidence-map.md) and [hostile paper traces](proposals/31-adversarial-paper-traces.md): who must enforce each claim and what would falsify it.
 5. [Decision log and open questions](design/07-open-questions.md): accepted choices and the proposed boundaries still needing a decision or evidence.
-6. [Name shortlist](archive/proposals/24-name-shortlist.md): Bracken and Ternstead, with the broader collision screen; Fourth OS remains the working title.
+6. [Name shortlist](proposals/24-name-shortlist.md): Bracken and Ternstead, with the broader collision screen; Fourth OS remains the working title.
 
 On 2026-10-04 Matt resolved every pending proposal through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its state. No prototype has been built or tested.
 
@@ -62,7 +62,7 @@ The numbered notes retain their original identities. Their folders group them by
 | `design/` | Architecture, worked examples, the threat model, and the decision log |
 | `proposals/` | Active design packets, with accepted parts explicitly marked |
 | `reviews/` | Current assessments and dated historical reviews |
-| `archive/` | Deferred proposals and historical reviews, moved 2026-10-15; see [the archive index](archive/README.md) |
+| `archive/` | Historical reviews, moved 2026-10-15; see [the archive index](archive/README.md) |
 
 ### Architecture and decisions
 
@@ -73,7 +73,7 @@ The numbered notes retain their original identities. Their folders group them by
 | [03-authority-and-declaration.md](design/03-authority-and-declaration.md) | Ownership as a transferable grant; the declaration as the single point of authority |
 | [04-requests-leases-reversibility.md](design/04-requests-leases-reversibility.md) | What a user can do without asking, and a first draft of the irreversible set |
 | [05-agents-and-provenance.md](design/05-agents-and-provenance.md) | Delegated authority, capabilities, and the provenance problem |
-| [06-substrate.md](archive/design/06-substrate.md) | Layer on Linux, or start from scratch |
+| [06-substrate.md](design/06-substrate.md) | Layer on Linux, or start from scratch |
 | [07-open-questions.md](design/07-open-questions.md) | Decision log, open questions, known risks |
 | [08-sessions.md](design/08-sessions.md) | Sessions as the term of a user's rights; what acts when no one is logged in |
 | [09-audit.md](design/09-audit.md) | File system audit: attribution stored with each file version |
@@ -98,8 +98,8 @@ The numbered notes retain their original identities. Their folders group them by
 | [42-access-classes-and-composition.md](proposals/42-access-classes-and-composition.md) | Mechanical narrow/broad boundaries, powerful picks, composed resource rights, and forbidden reachable combinations |
 | [45-recurring-work-and-renewal.md](proposals/45-recurring-work-and-renewal.md) | Finite schedule periods, occurrence identity, shared limits, bounded catch-up, renewal, and stop semantics |
 | [51-policy-rules-and-error-semantics.md](proposals/51-policy-rules-and-error-semantics.md) | Protected rule facts, invariant validation, stable issuance bounds, and conservative policy-error integration |
-| [53-delegation-graphs-and-ratifier-independence.md](archive/proposals/53-delegation-graphs-and-ratifier-independence.md) | Multiple operator grants, immutable ancestry, bounded graph checking, cascading loss, and proposed sibling-ratifier exclusion |
-| [54-sessions-and-resume.md](archive/proposals/54-sessions-and-resume.md) | Separate sessions, actual interface consent, suspend/hibernate continuity, resume gating, and retained-key limits |
+| [53-delegation-graphs-and-ratifier-independence.md](proposals/53-delegation-graphs-and-ratifier-independence.md) | Multiple operator grants, immutable ancestry, bounded graph checking, cascading loss, and proposed sibling-ratifier exclusion |
+| [54-sessions-and-resume.md](proposals/54-sessions-and-resume.md) | Separate sessions, actual interface consent, suspend/hibernate continuity, resume gating, and retained-key limits |
 
 ### Service effects and evidence
 
@@ -123,8 +123,8 @@ These extend the current-access claim and remain outside the baseline service ex
 | File | Covers |
 |---|---|
 | [28-retained-output-restrictions.md](proposals/28-retained-output-restrictions.md) | G12's retained-copy counterexample and a proposed persistent output boundary |
-| [52-private-output-in-the-human-interface.md](archive/proposals/52-private-output-in-the-human-interface.md) | Compatible viewing, capture/clipboard/accessibility restrictions, exact release, print, and physical-boundary limits |
-| [55-private-output-backup-and-restore.md](archive/proposals/55-private-output-backup-and-restore.md) | Compatible archival storage, authenticated restriction/content association, conservative restore, coverage, and outside-secret limits |
+| [52-private-output-in-the-human-interface.md](proposals/52-private-output-in-the-human-interface.md) | Compatible viewing, capture/clipboard/accessibility restrictions, exact release, print, and physical-boundary limits |
+| [55-private-output-backup-and-restore.md](proposals/55-private-output-backup-and-restore.md) | Compatible archival storage, authenticated restriction/content association, conservative restore, coverage, and outside-secret limits |
 
 ### Platform lifecycle and compatibility
 
@@ -132,13 +132,13 @@ These extend the current-access claim and remain outside the baseline service ex
 |---|---|
 | [22-keys-and-recovery.md](proposals/22-keys-and-recovery.md) | Separate authority/data keys, recovery routes, background exposure, and limits on offline audit and delay |
 | [23-trusted-time.md](proposals/23-trusted-time.md) | Elapsed deadlines, uncertain time, unaffected work, and anti-rollback requirements |
-| [25-updates-and-rollback.md](archive/proposals/25-updates-and-rollback.md) | Supply trust, update transactions, app identity, and rollback without reviving authority |
-| [26-storage-pressure-and-backup.md](archive/proposals/26-storage-pressure-and-backup.md) | Allocation budgets, protected reserves, cache limits, retention, and readable backup |
-| [27-compatibility-and-escape-routes.md](archive/proposals/27-compatibility-and-escape-routes.md) | Compatibility levels, bridge ledger, confined developer work, and explicit escapes |
-| [30-trusted-input-and-lock.md](archive/proposals/30-trusted-input-and-lock.md) | Exact confirmations, input-device trust, remote-control origin, and locked data exposure |
-| [35-program-identity-and-app-storage.md](archive/proposals/35-program-identity-and-app-storage.md) | App/user/task storage domains, launch identity, updates, scripts, and browser trust |
-| [36-audit-and-selective-undo.md](archive/proposals/36-audit-and-selective-undo.md) | Multi-actor versions, checkpoint limits, visible audit reads, and undo that preserves later edits |
-| [47-ownership-handoff-and-reset.md](archive/proposals/47-ownership-handoff-and-reset.md) | Exact recipient/data/trust handoff, fresh recovery, local transition, reset, and inherited-base limits |
+| [25-updates-and-rollback.md](proposals/25-updates-and-rollback.md) | Supply trust, update transactions, app identity, and rollback without reviving authority |
+| [26-storage-pressure-and-backup.md](proposals/26-storage-pressure-and-backup.md) | Allocation budgets, protected reserves, cache limits, retention, and readable backup |
+| [27-compatibility-and-escape-routes.md](proposals/27-compatibility-and-escape-routes.md) | Compatibility levels, bridge ledger, confined developer work, and explicit escapes |
+| [30-trusted-input-and-lock.md](proposals/30-trusted-input-and-lock.md) | Exact confirmations, input-device trust, remote-control origin, and locked data exposure |
+| [35-program-identity-and-app-storage.md](proposals/35-program-identity-and-app-storage.md) | App/user/task storage domains, launch identity, updates, scripts, and browser trust |
+| [36-audit-and-selective-undo.md](proposals/36-audit-and-selective-undo.md) | Multi-actor versions, checkpoint limits, visible audit reads, and undo that preserves later edits |
+| [47-ownership-handoff-and-reset.md](proposals/47-ownership-handoff-and-reset.md) | Exact recipient/data/trust handoff, fresh recovery, local transition, reset, and inherited-base limits |
 
 ### Everyday use and naming
 
@@ -146,7 +146,7 @@ These extend the current-access claim and remain outside the baseline service ex
 |---|---|
 | [29-everyday-workflows.md](proposals/29-everyday-workflows.md) | Documents, backup, assistant tasks, held apps, support, and review queues |
 | [44-paper-workflow-review.md](proposals/44-paper-workflow-review.md) | Three reader cards and a separate answer key for background authority, retained results, and uncertain sends |
-| [24-name-shortlist.md](archive/proposals/24-name-shortlist.md) | Name recommendations, tradeoffs, and broader collision checks |
+| [24-name-shortlist.md](proposals/24-name-shortlist.md) | Name recommendations, tradeoffs, and broader collision checks |
 
 ### Reviews and assessments
 
@@ -157,7 +157,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [21-concept-assessment.md](archive/reviews/21-concept-assessment.md) | Current assessment: promising systems research, prior art, proof requirements, and claim limits |
 | [37-research-focus-2026-10-03.md](archive/reviews/37-research-focus-2026-10-03.md) | Synthesis of the expanded pass: smallest useful claim, deferred scope, and evidence questions |
 | [43-concept-walkthrough.md](archive/reviews/43-concept-walkthrough.md) | Short explanation of ordinary work, bounded tasks, managed ownership, and the evidence still needed |
-| [48-enforcement-foundation-comparison.md](archive/reviews/48-enforcement-foundation-comparison.md) | Source-backed host/capability primitives, their limits, and the questions required before choosing a foundation |
+| [48-enforcement-foundation-comparison.md](reviews/48-enforcement-foundation-comparison.md) | Source-backed host/capability primitives, their limits, and the questions required before choosing a foundation |
 | [56-handoff-review-2026-10-03.md](archive/reviews/56-handoff-review-2026-10-03.md) | Handoff review: decision debt, scope drift, missing prior art, and a freeze-decide-consolidate plan |
 | [60-reader-cards-ai-pilot-2026-10-15.md](reviews/60-reader-cards-ai-pilot-2026-10-15.md) | Note 44's cards answered by two AI models: no dangerous misreadings, three wording gaps, proposed fixes |
 

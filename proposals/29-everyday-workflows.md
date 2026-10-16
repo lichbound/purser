@@ -99,7 +99,7 @@ Renewed jobs under the same disclosed finite schedule can be grouped. A new prog
 
 If the required protected notice record cannot be preserved, deny new managed-data authority before access. Notification delivery failure alone does not create extra rights or prove that the notice was read. Revocation must still work using its protected reserve.
 
-Actual audit-view delivery has its own record under [note 36](../archive/proposals/36-audit-and-selective-undo.md). Ordinary file-read grants establish possible access; the interface must not imply that it observed every file read. Notice means the access was announced through the declared route, not that the person understood or approved it.
+Actual audit-view delivery has its own record under [note 36](36-audit-and-selective-undo.md). Ordinary file-read grants establish possible access; the interface must not imply that it observed every file read. Notice means the access was announced through the declared route, not that the person understood or approved it.
 
 ### Departed-user takeover
 

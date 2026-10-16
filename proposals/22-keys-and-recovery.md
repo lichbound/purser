@@ -66,7 +66,7 @@ Revoking a recovery holder stops future authorized use of its route. If the hold
 
 Ownership transfer therefore needs a data disposition choice. A clean transfer can erase old data access and start a new key hierarchy. A transfer that carries data forward requires an explicit authorized handoff; it cannot promise that the old owner forgot what they could previously read. Key deletion and exceptional history loss remain owner-only under note 16.
 
-[Note 47](../archive/proposals/47-ownership-handoff-and-reset.md) supplies a proposed ceremony and failure cases. Fresh recovery, local epoch change, selected data access, and trust in the inherited core are separate obligations. A correct handoff record alone cannot establish that the old owner's firmware is trustworthy.
+[Note 47](47-ownership-handoff-and-reset.md) supplies a proposed ceremony and failure cases. Fresh recovery, local epoch change, selected data access, and trust in the inherited core are separate obligations. A correct handoff record alone cannot establish that the old owner's firmware is trustworthy.
 
 ## Failure cases to check
 

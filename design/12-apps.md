@@ -28,7 +28,7 @@ The system can tell these apart mechanically, because it knows whether access ca
 3. **Anything a program can reach without the person picking it is a delegation.** It has the same shape as an agent's (action type, scope, expiry), is visible and revocable, and is bound by the same never-list (note 05).
 4. **Picked access lasts for the session.** A program can ask to keep it, for "recent files" and the like. Kept access is listed, revocable, and lapses if unused.
 
-**Proposed precision:** "own storage" is scoped to the app identity and user/data context, not every user's data for an installed package. Background access remains a separate valid grant. [Note 35](../archive/proposals/35-program-identity-and-app-storage.md) develops storage domains, identity continuity, scripts, and nested resources such as browser sites.
+**Proposed precision:** "own storage" is scoped to the app identity and user/data context, not every user's data for an installed package. Background access remains a separate valid grant. [Note 35](../proposals/35-program-identity-and-app-storage.md) develops storage domains, identity continuity, scripts, and nested resources such as browser sites.
 
 ## What this unifies
 
@@ -176,4 +176,4 @@ This revises note 04, which called a kiosk just the far end of the owner's dial.
 - What exactly are the trusted system surfaces, and what protects them from imitation?
 - Scripts: a script run from a terminal inherits the terminal's scope. Is that enough?
 
-Further proposals: [note 27](../archive/proposals/27-compatibility-and-escape-routes.md) specifies compatibility bridges; [note 28](../proposals/28-retained-output-restrictions.md) examines private copies in an app's own storage; [note 29](../proposals/29-everyday-workflows.md) recommends human reactivation of recent objects; and [note 30](../archive/proposals/30-trusted-input-and-lock.md) requires synthetic input to retain its origin. A picked-access record establishes how access was authorized, not that a human reviewed every effect subsequently produced by the tool.
+Further proposals: [note 27](../proposals/27-compatibility-and-escape-routes.md) specifies compatibility bridges; [note 28](../proposals/28-retained-output-restrictions.md) examines private copies in an app's own storage; [note 29](../proposals/29-everyday-workflows.md) recommends human reactivation of recent objects; and [note 30](../proposals/30-trusted-input-and-lock.md) requires synthetic input to retain its origin. A picked-access record establishes how access was authorized, not that a human reviewed every effect subsequently produced by the tool.

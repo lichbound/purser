@@ -4,7 +4,7 @@
 
 Fourth OS aims to make ordinary work feel ordinary while making software's independent authority explicit. Opening a document grants the chosen editor access to that document. Asking software to keep working for you creates a visible task with defined data, actions, destinations, and an end. Published changes and dispatches record their authority, even when work passes through a service. Read-access records establish what was permitted; they need not log every actual read.
 
-The working name remains Fourth OS. **Bracken** is an aesthetic favorite with a known software collision; **Ternstead** is a new candidate to explore. [The shortlist](../proposals/24-name-shortlist.md) records the broader search and its limits.
+The working name remains Fourth OS. **Bracken** is an aesthetic favorite with a known software collision; **Ternstead** is a new candidate to explore. [The shortlist](../../proposals/24-name-shortlist.md) records the broader search and its limits.
 
 ## A normal morning
 

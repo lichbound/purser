@@ -74,7 +74,7 @@ For versioned local data, the trusted resource manager must recover a consistent
 
 The implementation must define which failures it tolerates. A journal assuming reliable flush ordering cannot claim durability under a device that violates that assumption. Permanent media loss can exceed the recoverable failure model. These limits belong in the evidence claim, not a hidden fallback to unrecorded writes.
 
-Task-wide atomicity is not implied. In note 38, the report can publish locally before the mail send is denied or uncertain. Recovery retains the report and the real send status; it does not rewind independent user edits or call the whole task undone. Selective undo remains a new authorized action under [note 36](../archive/proposals/36-audit-and-selective-undo.md).
+Task-wide atomicity is not implied. In note 38, the report can publish locally before the mail send is denied or uncertain. Recovery retains the report and the real send status; it does not rewind independent user edits or call the whole task undone. Selective undo remains a new authorized action under [note 36](36-audit-and-selective-undo.md).
 
 ## Journal pressure and recovery itself
 

@@ -40,7 +40,7 @@ The original framing below separates vendor product governance from owner contro
 2. **A small, versioned platform contract with published sunset dates.** Apps declare which contract version they target. Prior art: the Linux kernel's "don't break userspace" rule, extended above the syscall line.
 3. **Compatibility as a permanent tier, not an amnesty.** Old contracts keep running as sandboxed compat runtimes instead of living in the core. Prior art: Rosetta, Proton.
 
-The one-reboot description is an aspiration for compatible base changes, not a general recovery guarantee. [Note 25](../archive/proposals/25-updates-and-rollback.md) separates code rollback from data migration, current authority state, and recovery after a malicious core. [Note 26](../archive/proposals/26-storage-pressure-and-backup.md) makes its storage assumptions explicit.
+The one-reboot description is an aspiration for compatible base changes, not a general recovery guarantee. [Note 25](../proposals/25-updates-and-rollback.md) separates code rollback from data migration, current authority state, and recovery after a malicious core. [Note 26](../proposals/26-storage-pressure-and-backup.md) makes its storage assumptions explicit.
 
 ## Why a fourth option could exist at all
 

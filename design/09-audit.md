@@ -72,7 +72,7 @@ The second costs little and seems right. The third is a real limit on the owner 
 
 ## Open
 
-[Note 36](../archive/proposals/36-audit-and-selective-undo.md) proposes publication attribution, remembered checkpoint heads, audit-view delivery records, and conflict-aware grouped undo. It distinguishes permission to read from actual delivered audit queries, and keeps later human edits when reversing an agent's work. These are contracts, not tested storage behavior.
+[Note 36](../proposals/36-audit-and-selective-undo.md) proposes publication attribution, remembered checkpoint heads, audit-view delivery records, and conflict-aware grouped undo. It distinguishes permission to read from actual delivered audit queries, and keeps later human edits when reversing an agent's work. These are contracts, not tested storage behavior.
 
 - Who can read the audit record, and what can a user see about themselves?
 - Is any part of a user's space outside the owner's view?

@@ -54,7 +54,7 @@ Prior art for the pieces:
 - **Rollback is an ordinary operation.** The declaration is versioned and the base is atomic, so reverting a change is reverting a commit.
 - **Authority is auditable in one place.** Every change to what the machine may be has a signer.
 
-**Proposed refinement:** a declaration's history is reviewable, but effective authority cannot simply be reverted to an old signed version. Current revocations, consumed budgets, completed approvals, and authority epochs survive a base rollback. A desired policy reversal is evaluated as a new authorized change. See [note 23](../proposals/23-trusted-time.md) and [note 25](../archive/proposals/25-updates-and-rollback.md).
+**Proposed refinement:** a declaration's history is reviewable, but effective authority cannot simply be reverted to an old signed version. Current revocations, consumed budgets, completed approvals, and authority epochs survive a base rollback. A desired policy reversal is evaluated as a new authorized change. See [note 23](../proposals/23-trusted-time.md) and [note 25](../proposals/25-updates-and-rollback.md).
 
 [Note 33](../proposals/33-authority-state-and-freshness.md) recommends one logical authority model with separately protected runtime facts: derived grants, leases, counters, and currentness evidence. The declaration specifies permitted transitions; it is not a snapshot that rewinds all of them. It also distinguishes a restored local instance from proof of globally current ownership after offline recovery.
 
@@ -71,7 +71,7 @@ Prior art for the pieces:
 
 So on a personal machine the owner signs at setup and on changes requiring owner approval, and the signature is a side effect of that exact confirmation. An open session is not standing permission for software to request arbitrary owner signatures. How often protected changes arise depends on the actual update profile; note 25 leaves that frequency open.
 
-[Note 30](../archive/proposals/30-trusted-input-and-lock.md) develops the protected presentation, input origin, and exact-effect binding required here. A chip holding a key does not alone establish that the person saw and approved the effect.
+[Note 30](../proposals/30-trusted-input-and-lock.md) develops the protected presentation, input origin, and exact-effect binding required here. A chip holding a key does not alone establish that the person saw and approved the effect.
 
 Prior art: passkeys, and platform sign-in keys held in a security chip.
 
@@ -111,7 +111,7 @@ A related trap: an "ownership reset" for locked-out owners is also the path a th
 
 [Note 22](../proposals/22-keys-and-recovery.md) recommends separate authority-signing and data-protection keys. Recovery replaces a lost chip-bound authority key and restores access to the data-key hierarchy; it need not copy that private signing key out of its chip.
 
-[Note 47](../archive/proposals/47-ownership-handoff-and-reset.md) now proposes an ownership handoff with exact recipient, data disposition, fresh recovery, and a separate decision about the inherited enforcement base. It distinguishes local transfer from outside-account ownership and cannot make copied old secrets unknown.
+[Note 47](../proposals/47-ownership-handoff-and-reset.md) now proposes an ownership handoff with exact recipient, data disposition, fresh recovery, and a separate decision about the inherited enforcement base. It distinguishes local transfer from outside-account ownership and cannot make copied old secrets unknown.
 
 The decided audit and waiting-period requirements apply to the canonical recovery ceremony. The proposal identifies a limit still requiring resolution: someone with sufficient copied recovery material may decrypt copied ciphertext outside that ceremony. The machine cannot record every such offline use. Likewise, a delay requires an indispensable gate; it cannot be enforced against someone who already holds all the material needed to bypass it. G10 in note 13 records this tension rather than claiming the accepted goal is automatically satisfied.
 

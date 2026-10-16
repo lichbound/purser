@@ -90,7 +90,7 @@ Note 04 covers the problems with applying that rule to everything, and the propo
 
 ## Open
 
-[Note 53](../archive/proposals/53-delegation-graphs-and-ratifier-independence.md) proposes multiple independent operator grants, bounded immutable delegation graphs, and a common-agent-ancestor test for ratifier independence. Those answers remain proposed; supplier trust remains separate from runtime role assignment.
+[Note 53](../proposals/53-delegation-graphs-and-ratifier-independence.md) proposes multiple independent operator grants, bounded immutable delegation graphs, and a common-agent-ancestor test for ratifier independence. Those answers remain proposed; supplier trust remains separate from runtime role assignment.
 
 - Operator approval outside a pre-approved envelope: the recommended answer is no, as specified in [note 18](../proposals/18-policy-evaluation-contract.md). It remains proposed.
 - Can there be more than one operator on a machine, and how do their grants interact?
