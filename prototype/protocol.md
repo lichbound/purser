@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft for phase 0, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for phase 1, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -46,18 +46,18 @@ Response:
 | `op` | `args` | Result | Notes |
 |---|---|---|---|
 | `hello` | `{}` | `{"session": …}` | First frame on a connection. Returns the identity the broker bound |
-| `handle.derive` | `{"ops": […], "scope": …, "expires_in": s, "for": peer}` | `{"handle": …}` | Must be a strict narrowing of the presented handle. `for` names a connection the broker knows; issuing for it is how a service passes work to a worker |
-| `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant |
+| `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
+| `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
 | `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46) |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
-| `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"}` | Spends one unit of the handle's pool. Repeating the same `idem` never sends twice (T7, T8) |
+| `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle at commit. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
 ## Error codes
 
 | `code` | `reason` values | Meaning |
 |---|---|---|
-| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `not_narrower` | Authority check failed. No effect happened |
+| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch` | Authority check failed. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
 | `conflict` | `version` | The object changed since the caller read it |
 | `unavailable` | `journal_full`, `clock_uncertain` | Refused before any effect (T9, D7) |
 | `malformed` | `frame`, `schema`, `unknown_field` | Message rejected before any authority check |

@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** Python chosen; Ubuntu 24.04 set up under WSL2; [prototype](prototype/README.md) phase 0 done. The sandbox smoke test passes, and its unconfined control is caught.
-> - **Waiting on Matt:** run note 44's reader cards; give the go-ahead for phase 1 (the broker model).
-> - **Next session:** on the go-ahead, start note 58 phase 1 in `prototype/`. Run tests with `wsl -d Ubuntu-24.04`, as described in the prototype README. Don't add new proposal notes.
+> - **Last session (2026-10-15):** [prototype](prototype/README.md) phase 1 done: the broker model, 58 tests passing, all vulnerable controls and planted bugs caught. [Phase 1 report](prototype/reports/phase-1.md) lists six things the code forced us to decide.
+> - **Waiting on Matt:** read the phase 1 report (item 2 is a judgment call); give the go-ahead for phase 2; run note 44's reader cards.
+> - **Next session:** on the go-ahead, start note 58 phase 2: the wire layer, separate processes, file-backed store, and observer. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 
