@@ -93,6 +93,7 @@ VULNERABILITIES = frozenset({
     "flat_writes",        # a grant's write scope is ignored: every object in it is writable
     "unpinned_reads",     # a pinned object can be read at any version
     "no_write_idem",      # a write's operation ID is ignored: a retry writes again
+    "approver_pays_alone",  # an approved effect skips the requester's own pools (before D23)
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -1720,6 +1721,12 @@ class Broker:
         `in_tx` runs inside it, so whatever it marks commits with the intent.
         """
         live = [grant] + ([also_live] if also_live is not None else [])
+        # Every pool on either grant counts the effect (D23). An approved effect is
+        # paid by the approver, and still counts against what the requester was
+        # allowed, so separately approved requests can't exceed the requester's limit.
+        charged = list(grant.pools)
+        if also_live is not None and "approver_pays_alone" not in self.vulns:
+            charged += [pid for pid in also_live.pools if pid not in charged]
         # An operation ID must actually identify one operation.
         if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
             self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
@@ -1738,7 +1745,7 @@ class Broker:
             return prior
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="send", grant=grant.gid)
-        pools = [self._pool(pid) for pid in grant.pools]
+        pools = [self._pool(pid) for pid in charged]
         if any(p.available() < 1 for p in pools):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
         if admit is not None:
@@ -1746,14 +1753,14 @@ class Broker:
 
         chain = self._chain(grant)
         with self._tx():
-            self._adjust_pools(grant.pools, reserved=1)
+            self._adjust_pools(charged, reserved=1)
             did = self.journal.record(
                 kind, peer=peer, grant=grant.gid, idem=idem,
                 chain=[g.gid for g in chain], holders=[g.holder for g in chain],
                 bounds=grant.bounds(), **record,
             )
             self.db.execute("INSERT INTO sends VALUES (?, ?, ?, ?, 'intent', ?, ?)",
-                            (*key, fingerprint, attempt.target, did, json.dumps(list(grant.pools))))
+                            (*key, fingerprint, attempt.target, did, json.dumps(charged)))
             if in_tx is not None:
                 in_tx()
         self._point("send.intent", attempt)
@@ -1764,7 +1771,7 @@ class Broker:
         except Exception as e:
             # Nothing has been handed over: cancel, release, and say why.
             why = "compose_mismatch" if isinstance(e, ComposeMismatch) else "prepare_failed"
-            self._resolve_send(did, grant.pools, "cancelled", reason=why)
+            self._resolve_send(did, charged, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid,
                        detail=f"{type(e).__name__}: {e}")
 
@@ -1775,7 +1782,7 @@ class Broker:
         if "no_commit_recheck" not in self.vulns:
             why = next((w for g in live if (w := self._lost_authority(g))), None)
         if why:
-            self._resolve_send(did, grant.pools, "cancelled", reason=why)
+            self._resolve_send(did, charged, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
         try:
@@ -1795,7 +1802,7 @@ class Broker:
         else:
             status = "accepted"
         self._point("send.handed", attempt)
-        self._resolve_send(did, grant.pools, status)
+        self._resolve_send(did, charged, status)
         return status
 
     @_locked

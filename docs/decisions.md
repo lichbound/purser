@@ -74,6 +74,7 @@
 | 2026-10-16 | D20: a person who has lost their devices recovers through the operator **plus a waiting period** (72 hours of elapsed time). Any device the person still has can cancel it. The operator can enroll a person's key immediately only for that person's first key; every later key comes from a signed action on one of the person's devices, or from recovery. | Matt |
 | 2026-10-16 | D21: the planned agent orchestration service is named **Bosun**, continuing Purser's nautical naming theme. This decides the name; the architecture and implementation remain open. | Matt |
 | 2026-10-16 | D22: Bosun's first implementation target is a **remote report workflow**: split inputs, assemble a report, approve it, and deliver it. Architecture and implementation choices remain open. | Matt |
+| 2026-10-16 | D23 (amends D19): an approved effect **also counts against the requester's own pools**. The approver still pays; the requester's limits now see the effect too, so separately approved requests can't exceed what the requester was allowed. A pool on both grants is charged once. Chosen with the gateway steps that followed review 63 and note 64. | Matt |
 
 ## Dispositions
 

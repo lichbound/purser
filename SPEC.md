@@ -197,6 +197,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
+| Approved effects count against the requester's own limits as well as the approver's budget (D23) | Enforced ([report](gateway/reports/gateway-17-requester-pools.md)) |
 | Operation IDs on writes: a retry after a lost reply or a crash returns the first result instead of writing twice | Enforced ([report](gateway/reports/gateway-16-write-ids.md)) |
 | Object views: a write scope narrower than the read scope, and inputs pinned to one version; both inherited and never loosened by delegation | Enforced ([report](gateway/reports/gateway-15-object-views.md)) |
 | Reconciliation lookups (`status.get`) answer only the lineage that made a decision; anything else looks like an unknown ID | Enforced ([report](gateway/reports/gateway-14-status-access.md)) |
@@ -268,6 +269,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D20 | Person-managed devices; later enrollment through signed device action or cancellable 72-hour recovery |
 | D21 | The planned agent orchestration service is named Bosun; architecture and implementation remain open |
 | D22 | Bosun's first implementation target is a remote report workflow: split inputs, assemble, approve, and deliver |
+| D23 | Amends D19: an approved effect also counts against the requester's own pools; the approver still pays |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 
