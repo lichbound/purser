@@ -17,6 +17,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 | Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
+| Gateway 7. Signed approvals | **Done 2026-10-16.** Every approval decision is signed with the person's own key over the exact effect. 275 tests pass. See [the report](reports/gateway-7-signed-approvals.md) |
 | Gateway 6. Approvals beyond mail | **Done 2026-10-16.** Approvals cover plain sends and writes too; the person sees the exact content; approvals never widen operations. 264 tests pass. See [the report](reports/gateway-6-approval-beyond-mail.md) |
 | Gateway 5. Tool adapters | **Done 2026-10-16.** Mail rendering runs in an untrusted, sandboxed adapter; the broker reads every part back before sending. 248 tests pass. See [the adapters report](reports/gateway-5-adapters.md) |
 | Gateway 4. Human approval | **Done 2026-10-16.** One exact effect outside a grant, approved by the delegating person: single-use, bound, expiring. 236 tests pass. See [the approval report](reports/gateway-4-approval.md) |

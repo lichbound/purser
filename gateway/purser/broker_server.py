@@ -63,7 +63,7 @@ ARGS = {
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
     "approval.request": ({"op", "args"}, set()),
     "approval.show": ({"approval"}, set()),
-    "approval.decide": ({"approval", "approve"}, set()),
+    "approval.decide": ({"approval", "approve", "signature"}, set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -311,7 +311,10 @@ class BrokerServer:
                                                   float(a.get("timeout", 2.0)))
             return {}
         if op == "human.register":
-            b.register_human(a["peer"])
+            key = base64.b64decode(a["public_key"], validate=True)
+            if len(key) != 32:
+                raise ValueError("an Ed25519 public key is 32 bytes")
+            b.register_human(a["peer"], key)
             return {}
         if op == "store.create":
             b.store.create(a["object"], base64.b64decode(a["data"]), a.get("name"))
@@ -576,7 +579,8 @@ class BrokerServer:
         if op == "approval.show":
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":
-            return b.approval_decide(name, handle, a["approval"], a["approve"])
+            return b.approval_decide(name, handle, a["approval"], a["approve"],
+                                     base64.b64decode(a["signature"], validate=True))
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
         raise Malformed("schema")

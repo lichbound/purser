@@ -52,6 +52,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
 from . import mail
+from .remote import approval_message, verify_signature
 from .clock import VirtualClock
 from .journal import Journal
 from .receiver import FakeReceiver, LostAck, Rejected
@@ -72,6 +73,7 @@ VULNERABILITIES = frozenset({
     "self_approval",      # approvals aren't limited to a person holding an ancestor grant
     "approval_unbound",   # an approval isn't bound to its requester and exact request
     "trust_adapter",      # an untrusted tool adapter's output is sent without reading it back
+    "unsigned_approval",  # a decision isn't checked against the person's key
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -224,7 +226,8 @@ class Broker:
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
-        self._humans: set[str] = set()  # peers that are a person's trusted approval surface
+        # Peers that are a person's approval surface, with that person's public key.
+        self._humans: dict[str, bytes | None] = {}
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
 
     # ---- persistence helpers --------------------------------------------
@@ -314,10 +317,14 @@ class Broker:
     def register_peer(self, peer: str) -> None:
         self._peers.add(peer)
 
-    def register_human(self, peer: str) -> None:
-        """Mark a peer as a person's trusted surface: the only kind that can approve."""
+    def register_human(self, peer: str, public_key: bytes | None = None) -> None:
+        """Mark a peer as a person's surface, the only kind that can approve.
+
+        Its decisions must be signed by `public_key` (Ed25519, held on the
+        person's device). Without a key, the surface can look but not decide.
+        """
         self._peers.add(peer)
-        self._humans.add(peer)
+        self._humans[peer] = public_key
 
     def on(self, point: str, fn: Callable[[Attempt], None]) -> None:
         """Run `fn` when an attempt reaches `point` (see the module docstring)."""
@@ -620,7 +627,8 @@ class Broker:
                  self.clock.now() + APPROVAL_TTL))
             self.journal.record("approval_request", peer=peer, grant=grant.gid, approval=aid,
                                 approval_op=op, request=summary)
-        return {"approval": aid, "op": op, "request": summary, "expires_in": APPROVAL_TTL}
+        return {"approval": aid, "op": op, "request": summary, "fingerprint": fingerprint,
+                "expires_in": APPROVAL_TTL}
 
     @_locked
     def approval_show(self, peer: str, token: str, aid: str) -> dict:
@@ -628,14 +636,24 @@ class Broker:
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.show")
         return {"approval": aid, "op": row["op"], "status": row["status"],
                 "request": row["summary"], "preview": row["preview"],
+                "fingerprint": row["fingerprint"],
                 "requested_by": [g.holder for g in self._chain(requester)],
                 "expires_in": max(0.0, row["expires_at"] - self.clock.now())}
 
     @_locked
-    def approval_decide(self, peer: str, token: str, aid: str, approve: bool) -> dict:
+    def approval_decide(self, peer: str, token: str, aid: str, approve: bool,
+                        signature: bytes | None = None) -> dict:
+        """A person's decision, signed with their key over this exact approval and outcome."""
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.decide")
         if not isinstance(approve, bool):
             self._deny("malformed", "schema", peer=peer, op="approval.decide", grant=grant.gid)
+        if "unsigned_approval" not in self.vulns:
+            key = self._humans.get(peer)
+            message = approval_message(aid, row["op"], row["fingerprint"], approve)
+            if (key is None or not isinstance(signature, bytes)
+                    or not verify_signature(key, message, signature)):
+                self._deny("denied", "bad_signature", peer=peer, op="approval.decide",
+                           grant=grant.gid)
         if row["status"] != "pending":
             self._deny("conflict", "approval_closed", peer=peer, op="approval.decide",
                        grant=grant.gid)

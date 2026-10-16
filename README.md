@@ -8,7 +8,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** approvals now cover plain sends and document writes, not just mail ([report](gateway/reports/gateway-6-approval-beyond-mail.md)). The person sees the exact content; an approval widens what an operation reaches but never adds an operation; approvals are never standing authority. 264 tests pass.
+> - **Last session (2026-10-16):** approvals are now signed with the person's own key over the exact effect ([report](gateway/reports/gateway-7-signed-approvals.md)), so controlling a connection is no longer enough to approve anything. 275 tests pass.
 > - **Waiting on Matt:** pick the next step from [SPEC.md](SPEC.md) §9; rename the top-level folder when convenient; run note 44's revised reader cards with one person.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
@@ -19,7 +19,7 @@ Agent gateways that allow or deny each tool call, and log it, already exist. Pur
 - **Budgets shared across a whole delegation tree.** "One email" means one, across every sub-agent, retry, and crash.
 - **Effect accounting.** A durable intent is recorded before anything leaves, there's a final check at the moment of handoff, and "uncertain" is a real outcome. An uncertain effect keeps its budget, is never resent blindly, and is settled only by the receiving side's answer.
 - **Effects built and checked by the gateway.** Agents supply structured fields. The effect (an email, say) is rendered by the gateway, or by an untrusted, sandboxed tool adapter, and the gateway reads every part back before sending. Neither an agent nor an adapter can smuggle in a recipient or change the content.
-- **One-time approvals bound to the exact effect.** When an agent needs something outside its grant, the delegating person approves that exact request, once. Changed content, another agent, or a second use is refused.
+- **One-time approvals bound to the exact effect.** When an agent needs something outside its grant, the delegating person approves that exact request, once, signing with their own key. Changed content, another agent, or a second use is refused.
 - **Attribution attached to every effect.** Each stored version and each delivered message names the decision that produced it, and that decision names the delegation chain behind it.
 
 Identity and delegation follow existing designs. Remote agents sign every request with a session key, in the style of DPoP and UCAN ([prior art](docs/reviews/62-prior-art-delegated-authority.md)).

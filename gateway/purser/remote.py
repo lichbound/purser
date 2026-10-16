@@ -18,6 +18,7 @@ to [A-Za-z0-9_-], so the fields can't run into each other.
 from __future__ import annotations
 
 import base64
+import json
 import re
 
 PREFIX = b"purser-remote-v1\n"
@@ -29,6 +30,19 @@ def signed_message(challenge: bytes, seq: int, peer: str, req: bytes) -> bytes:
         raise ValueError("invalid peer name")
     return b"".join([PREFIX, base64.b64encode(challenge), b"\n", str(seq).encode(), b"\n",
                      peer.encode(), b"\n", req])
+
+
+APPROVAL_PREFIX = b"purser-approval-v1\n"
+
+
+def approval_message(aid: str, op: str, fingerprint: str, approve: bool) -> bytes:
+    """What a person's key signs to decide an approval.
+
+    A JSON array of four strings, so no field can run into the next, whatever
+    a recipient or object name contains.
+    """
+    fields = [aid, op, fingerprint, "approve" if approve else "decline"]
+    return APPROVAL_PREFIX + json.dumps(fields, separators=(",", ":")).encode()
 
 
 def verify_signature(public_key: bytes, message: bytes, signature: bytes) -> bool:

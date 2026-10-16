@@ -56,6 +56,6 @@ These follow the accepted rules (agents never grant authority; human interface a
 ## Limits
 
 - **Mail only.** Other effects would need the same pinning and binding for their own fields.
-- **A person's surface is a registration, not an authenticated human interface.** The prototype trusts the launcher to mark which peer is the person. Real separation between a person's approval screen and the agents on the same machine is note 30's trusted-input problem, which is deferred.
+- **A person's surface is a registration, not an authenticated human interface.** *(Addressed in [step 7](gateway-7-signed-approvals.md): decisions are now signed with the person's key.)* The prototype trusts the launcher to mark which peer is the person. Real separation between a person's approval screen and the agents on the same machine is note 30's trusted-input problem, which is deferred.
 - **What the person sees is a record, not a rendered preview.** Showing exactly what will be sent, in a way a person reads correctly, is a user-interface question. The [reader-card pilot](../../docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md) suggests the wording matters.
 - **Approvals don't survive a person's absence.** If nobody decides within 5 minutes, the request lapses and the agent has to ask again.

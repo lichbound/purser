@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for approvals beyond mail, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for signed approvals, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -81,8 +81,8 @@ Response:
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
-| `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
-| `approval.decide` | `{"approval", "approve": true\|false}` | `{"status": "approved"\|"declined"}` | The person's decision |
+| `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
+| `approval.decide` | `{"approval", "approve": true\|false, "signature"}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key (below) |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
 ## The mail tool
@@ -111,7 +111,16 @@ An agent that needs one effect outside its grant (a mail, a plain send, or a wri
 3. **Use.** The agent repeats the effect (`mail.send`, `dispatch.send`, or `obj.write`) with `"approval": id` and the same fields. The gateway refuses it (`approval_mismatch`) unless it's the requester's own grant, the same operation, **and** exactly the approved effect: recipients, content, attachment versions, or the object, expected version, and data. Every kind of effect has its own fingerprint prefix, so no two kinds can share one. `approval.show` gives the person a preview of the exact content; content over 4,000 bytes is marked incomplete, with its size and SHA-256. The approver's grant authorizes and pays for the send, and the record names both the approver and the requesting chain.
 4. **Single use.** The approval is marked used inside the commit transaction, so racing uses send once. A retry with the same operation ID returns the original status. Both the approver's and the requester's grants must stay live through commit and handoff; revoking either stops the send.
 
-Reasons: `unknown_approval`, `not_a_person`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).
+**Signed decisions.** Every `approval.decide` carries `signature`: the person's Ed25519 signature, in base64, over
+
+```
+purser-approval-v1
+["<approval>","<op>","<fingerprint>","approve"|"decline"]
+```
+
+That's a JSON array with no spaces, so no field can run into the next. The fingerprint comes from `approval.show`. The gateway verifies it against that person's registered key before changing anything. A missing, forged, or reused signature is `bad_signature`, and the approval stays pending. A person registered without a key can look but not decide.
+
+Reasons: `unknown_approval`, `not_a_person`, `bad_signature`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).
 
 ## Tool adapters
 
@@ -160,7 +169,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `recovered` | `{}` | What startup recovery resolved: `[{"decision", "status"}]` |
 | `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
 | `adapter.attach` | `{"tool", "timeout"?}` | Then one byte carrying the socket of an untrusted, sandboxed renderer for that tool |
-| `human.register` | `{"peer"}` | Mark a peer as a person's trusted surface, the only kind that can approve |
+| `human.register` | `{"peer", "public_key"}` | Mark a peer as a person's surface, the only kind that can approve, with the person's Ed25519 public key (32 bytes, base64) |
 | `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
 | `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |
 | `remote.port` | `{}` | The TCP port of the remote listener |

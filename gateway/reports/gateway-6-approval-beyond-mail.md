@@ -60,4 +60,4 @@ The other two led somewhere useful:
 
 - **Three effects so far.** Each new effect needs its own fingerprint, summary, preview, and approver check, which is a small amount of trusted code per effect.
 - **A preview isn't a review.** Showing 4,000 bytes of a large document, plus a fingerprint, tells a person what they *aren't* seeing. It doesn't make a large change easy to judge. A real interface would show a diff.
-- **A person's surface is still only a registration** (note 30, deferred).
+- **A person's surface is still only a registration** (note 30, deferred). *(Addressed in [step 7](gateway-7-signed-approvals.md).)*

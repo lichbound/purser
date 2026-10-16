@@ -10,7 +10,11 @@ from email.parser import BytesParser
 
 import pytest
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
 from purser.broker import Broker, Denied
+from purser.remote import approval_message
 from purser.clock import VirtualClock
 from purser.journal import Journal
 from purser.receiver import FakeReceiver
@@ -39,8 +43,9 @@ class Office:
         self.clock = VirtualClock()
         self.broker = b = Broker(self.store, self.receiver, self.clock, Journal(),
                                  vulnerabilities=vulns)
-        b.register_human("person")
-        b.register_human("person2")
+        self.keys = {name: Ed25519PrivateKey.generate() for name in ("person", "person2")}
+        for name, key in self.keys.items():
+            b.register_human(name, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
         for peer in ("service", "worker", "worker2", "writer"):
             b.register_peer(peer)
         self.person = b.issue_root("person", ops={"read", "write", "send", "derive"},
@@ -58,6 +63,14 @@ class Office:
         # A writer that may edit the invoice, but not the budget.
         self.writer = b.derive("service", self.service, for_peer="writer", ops={"read", "write"},
                                objects={INVOICE}, expires_in=1500)
+
+    def decide(self, peer, token, aid, approve, key=None):
+        """Decide as `peer`, signing with that person's key (or `key`, or none)."""
+        row = self.broker._approval(aid)
+        key = key or self.keys.get(peer)
+        sig = (key.sign(approval_message(aid, row["op"], row["fingerprint"], approve))
+               if key and row else None)
+        return self.broker.approval_decide(peer, token, aid, approve, sig)
 
     def ask_for(self, op, args, who="worker", token=None):
         return self.broker.approval_request(who, token or self.worker, op, args)["approval"]
@@ -99,7 +112,7 @@ def test_person_approves_one_exact_mail_outside_the_agents_grant(o):
     shown = o.broker.approval_show("person", o.person, aid)
     assert shown["request"]["to"] == [BOSS] and shown["status"] == "pending"
     assert shown["requested_by"] == ["person", "service", "worker"]
-    assert o.broker.approval_decide("person", o.person, aid, True) == {"status": "approved"}
+    assert o.decide("person", o.person, aid, True) == {"status": "approved"}
 
     assert o.send(aid) == "accepted"
     assert [m["recipients"] for m in o.delivered()] == [[BOSS]]
@@ -111,7 +124,7 @@ def test_person_approves_one_exact_mail_outside_the_agents_grant(o):
 
 def test_an_approval_is_used_once(o):
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert o.send(aid, idem="m-1") == "accepted"
     assert o.send(aid, idem="m-1") == "accepted"  # a retry returns the original status
     assert denied(o.send, aid, idem="m-2") == "not_approved"
@@ -120,7 +133,7 @@ def test_an_approval_is_used_once(o):
 
 def test_racing_uses_of_one_approval_send_once(o):
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     results = []
 
     def race(_attempt):
@@ -140,29 +153,32 @@ def test_racing_uses_of_one_approval_send_once(o):
 
 # ---- who can approve -------------------------------------------------------
 
-@pytest.mark.parametrize("vulns, blocked", [((), True), (("self_approval",), False)],
-                         ids=["real", "self_approval"])
+@pytest.mark.parametrize("vulns, blocked",
+                         [((), True), (("self_approval",), True),
+                          (("self_approval", "unsigned_approval"), False)],
+                         ids=["real", "self_approval-only", "both-off"])
 def test_an_agent_cannot_approve(vulns, blocked):
-    """The service agent is the worker's delegator, but it isn't a person."""
+    """The service agent is the worker's delegator, but it isn't a person, and it
+    doesn't hold a person's key: two layers, both needed to get through."""
     o = Office(vulns)
     aid = o.ask()
     try:
-        o.broker.approval_decide("service", o.service, aid, True)
+        o.decide("service", o.service, aid, True)
         o.send(aid)
     except Denied as exc:
-        assert exc.reason == "not_a_person"
+        assert exc.reason in ("not_a_person", "bad_signature")
     assert (o.delivered() == []) == blocked
 
 
 def test_only_the_delegating_person_can_approve(o):
     aid = o.ask(to=(STRANGER,))
-    assert denied(o.broker.approval_decide, "person2", o.person2, aid, True) == "not_delegator"
+    assert denied(o.decide, "person2", o.person2, aid, True) == "not_delegator"
     assert denied(o.broker.approval_show, "person2", o.person2, aid) == "not_delegator"
 
 
 def test_an_approver_can_only_approve_what_they_could_do(o):
     aid = o.ask(to=(STRANGER,))
-    assert denied(o.broker.approval_decide, "person", o.person, aid, True) == "out_of_scope"
+    assert denied(o.decide, "person", o.person, aid, True) == "out_of_scope"
     assert denied(o.send, aid, to=(STRANGER,)) == "not_approved"
     assert o.delivered() == []
 
@@ -174,7 +190,7 @@ def test_an_approver_can_only_approve_what_they_could_do(o):
 def test_content_changed_after_approval(vulns, blocked):
     o = Office(vulns)
     aid = o.ask(body="Summary attached.")
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     try:
         o.send(aid, body="Here is everything else I found.")
     except Denied as exc:
@@ -184,14 +200,14 @@ def test_content_changed_after_approval(vulns, blocked):
 
 def test_a_sibling_cannot_use_another_agents_approval(o):
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert denied(o.send, aid, who="worker2", token=o.worker2) == "approval_mismatch"
     assert o.send(aid) == "accepted"
 
 
 def test_attachment_edited_after_approval(o):
     aid = o.ask(attachments=[{"object": INVOICE}])  # pinned to version 1
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     o.broker.write("person", o.person, INVOICE, 1, b"invoice v2 (edited)")
     assert denied(o.send, aid, attachments=[{"object": INVOICE}]) == "approval_mismatch"
     # The approved version can still go, exactly as approved.
@@ -205,18 +221,18 @@ def test_attachment_edited_after_approval(o):
 
 def test_declined_approval_cannot_be_used_or_reopened(o):
     aid = o.ask()
-    assert o.broker.approval_decide("person", o.person, aid, False) == {"status": "declined"}
+    assert o.decide("person", o.person, aid, False) == {"status": "declined"}
     assert denied(o.send, aid) == "not_approved"
-    assert denied(o.broker.approval_decide, "person", o.person, aid, True) == "approval_closed"
+    assert denied(o.decide, "person", o.person, aid, True) == "approval_closed"
 
 
 def test_requests_and_approvals_expire(o):
     late = o.ask()
     o.clock.advance(301)
-    assert denied(o.broker.approval_decide, "person", o.person, late, True) == "approval_expired"
+    assert denied(o.decide, "person", o.person, late, True) == "approval_expired"
 
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     o.clock.advance(301)
     assert denied(o.send, aid) in ("approval_expired", "expired")
     assert o.delivered() == []
@@ -225,7 +241,7 @@ def test_requests_and_approvals_expire(o):
 @pytest.mark.parametrize("revoke", ["approver", "requester"])
 def test_revoking_either_side_stops_the_approved_send(o, revoke):
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     o.broker.revoke_grant(o.person if revoke == "approver" else o.worker)
     assert denied(o.send, aid) == "revoked"
     assert o.delivered() == []
@@ -239,7 +255,7 @@ def test_unknown_approval(o):
 def test_requester_revoked_while_approved_send_is_in_flight(o, point):
     """The task is stopped mid-send: the person's approval doesn't outlive the task."""
     aid = o.ask()
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     o.broker.on(point, once(lambda _a: o.broker.revoke_grant(o.worker)))
     assert denied(o.send, aid) == "revoked"
     assert o.delivered() == []
@@ -253,7 +269,7 @@ def test_plain_send_approved_for_a_recipient_outside_the_grant(o):
     shown = o.broker.approval_show("person", o.person, aid)
     assert shown["op"] == "dispatch.send" and shown["request"]["recipient"] == BOSS
     assert shown["preview"]["body"]["text"] == "report" and shown["preview"]["body"]["complete"]
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert o.broker.send("worker", o.worker, BOSS, b"report", "s-1", approval=aid) == "accepted"
     assert [m["recipient"] for m in o.receiver.log] == [BOSS]
 
@@ -262,7 +278,7 @@ def test_plain_send_approved_for_a_recipient_outside_the_grant(o):
                          ids=["body", "recipient"])
 def test_plain_send_cannot_be_swapped(o, recipient, body):
     aid = o.ask_for("dispatch.send", {"recipient": BOSS, "body": b"report"})
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert denied(o.broker.send, "worker", o.worker, recipient, body, "s-1",
                   approval=aid) == "approval_mismatch"
     assert o.receiver.log == []
@@ -274,7 +290,7 @@ def test_write_approved_for_a_document_outside_the_grant(o):
                     who="writer", token=o.writer)
     shown = o.broker.approval_show("person", o.person, aid)
     assert shown["request"]["object"] == BUDGET and shown["preview"]["data"]["text"] == "budget v2"
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
 
     assert o.broker.write("writer", o.writer, BUDGET, 1, b"budget v2", approval=aid) == 2
     v = o.store.latest(BUDGET)
@@ -290,7 +306,7 @@ def test_write_approved_for_a_document_outside_the_grant(o):
 def test_approved_write_cannot_be_swapped_or_land_on_a_changed_document(o):
     aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"budget v2"},
                     who="writer", token=o.writer)
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert denied(o.broker.write, "writer", o.writer, BUDGET, 1, b"something else",
                   approval=aid) == "approval_mismatch"
     o.broker.write("person", o.person, BUDGET, 1, b"budget edited by the person")
@@ -303,7 +319,7 @@ def test_approved_write_cannot_be_swapped_or_land_on_a_changed_document(o):
 
 def test_an_approval_works_only_for_its_own_operation(o):
     aid = o.ask_for("dispatch.send", {"recipient": BOSS, "body": b"Summary attached."})
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     assert denied(o.send, aid) == "approval_mismatch"  # a mail.send with the same recipient
     assert o.receiver.log == []
 
@@ -322,7 +338,7 @@ def test_only_single_effects_are_approvable(o, op):
 def test_a_person_cannot_approve_a_write_beyond_their_own_scope(o):
     aid = o.ask_for("obj.write", {"object": TAXES, "expect_version": 1, "data": b"x"},
                     who="writer", token=o.writer)
-    assert denied(o.broker.approval_decide, "person", o.person, aid, True) == "out_of_scope"
+    assert denied(o.decide, "person", o.person, aid, True) == "out_of_scope"
 
 
 def test_large_content_preview_says_how_much_is_shown(o):
@@ -337,7 +353,7 @@ def test_large_content_preview_says_how_much_is_shown(o):
 def test_racing_uses_of_one_approved_write_land_once(o):
     aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"budget v2"},
                     who="writer", token=o.writer)
-    o.broker.approval_decide("person", o.person, aid, True)
+    o.decide("person", o.person, aid, True)
     results = []
 
     def race(_attempt):
@@ -367,7 +383,70 @@ def test_a_send_approval_cannot_be_spent_as_a_write(o):
                              objects=set(), expires_in=300)
     aid = o.broker.approval_request("writer", writer, "dispatch.send",
                                     {"recipient": odd, "body": b"budget v2"})["approval"]
-    o.broker.approval_decide("person", person, aid, True)
+    o.decide("person", person, aid, True)
     assert denied(o.broker.write, "writer", writer, BUDGET, 1, b"budget v2",
                   approval=aid) == "approval_mismatch"
     assert len(o.store.history(BUDGET)) == 1
+
+
+# ---- decisions are signed by the person's key --------------------------------
+
+@pytest.mark.parametrize("vulns, blocked", [((), True), (("unsigned_approval",), False)],
+                         ids=["real", "unsigned_approval"])
+def test_a_compromised_surface_cannot_approve_without_the_key(vulns, blocked):
+    """Whoever controls the person's connection still lacks the person's key."""
+    o = Office(vulns)
+    aid = o.ask()
+    try:
+        o.broker.approval_decide("person", o.person, aid, True, None)
+        o.send(aid)
+    except Denied as exc:
+        assert exc.reason == "bad_signature"
+    assert (o.delivered() == []) == blocked
+
+
+@pytest.mark.parametrize("signer", ["stranger", "person2"])
+def test_only_this_persons_key_counts(o, signer):
+    key = Ed25519PrivateKey.generate() if signer == "stranger" else o.keys["person2"]
+    aid = o.ask()
+    assert denied(o.decide, "person", o.person, aid, True, key) == "bad_signature"
+    assert o.broker._approval(aid)["status"] == "pending"
+
+
+def test_a_signature_is_for_one_approval_and_one_outcome(o):
+    # Identical requests: only the approval ID tells the two signatures apart.
+    first, second = o.ask(), o.ask()
+    row = o.broker._approval(first)
+    approve_first = o.keys["person"].sign(
+        approval_message(first, row["op"], row["fingerprint"], True))
+    decline_second = o.keys["person"].sign(approval_message(
+        second, "mail.send", o.broker._approval(second)["fingerprint"], False))
+    # Reusing the first approval's signature on the second:
+    assert denied(o.broker.approval_decide, "person", o.person, second, True,
+                  approve_first) == "bad_signature"
+    # Turning a signed "decline" into "approve":
+    assert denied(o.broker.approval_decide, "person", o.person, second, True,
+                  decline_second) == "bad_signature"
+    assert o.broker._approval(second)["status"] == "pending"
+
+
+def test_a_signature_over_a_different_effect_fails(o):
+    """If what the person signed isn't what the gateway recorded, nothing is approved."""
+    aid = o.ask()
+    wrong = o.keys["person"].sign(approval_message(aid, "mail.send", "mail:something-else", True))
+    assert denied(o.broker.approval_decide, "person", o.person, aid, True, wrong) == "bad_signature"
+
+
+def test_a_person_registered_without_a_key_can_look_but_not_decide(o):
+    o.broker.register_human("person")  # re-registered without a key
+    aid = o.ask()
+    assert o.broker.approval_show("person", o.person, aid)["status"] == "pending"
+    assert denied(o.decide, "person", o.person, aid, True,
+                  Ed25519PrivateKey.generate()) == "bad_signature"
+
+
+def test_show_gives_the_person_what_they_sign(o):
+    aid = o.ask()
+    shown = o.broker.approval_show("person", o.person, aid)
+    sig = o.keys["person"].sign(approval_message(aid, shown["op"], shown["fingerprint"], True))
+    assert o.broker.approval_decide("person", o.person, aid, True, sig) == {"status": "approved"}

@@ -241,6 +241,15 @@ class Lab:
         self.adapter_procs.append(proc)
         self._attach("adapter.attach", socks[FD_ENV], tool=tool, timeout=timeout)
 
+    def register_person(self, peer: str):
+        """Mark `peer` as a person's approval surface; return the person's private key."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self.control("human.register", peer=peer, public_key=b64(public))
+        return key
+
     def register_session(self, peer: str):
         """Register a remote session under `peer` and return its private key."""
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
