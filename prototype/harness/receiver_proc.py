@@ -6,6 +6,10 @@ Every message that arrives is appended to the log (JSON lines) before any
 acknowledgment, so the log is the ground truth for what was dispatched.
 Modes, set over the command channel: accept, reject (refuse; nothing
 arrives), lose_ack (arrives, but no acknowledgment is sent).
+
+Reconciliation contract: {"query": id} is answered with whether a message
+with that ID ever arrived, including before this process restarted (the
+log is reread at startup). Queries are answered in every mode.
 """
 
 import argparse
@@ -33,6 +37,11 @@ def main() -> None:
     sel.register(broker, selectors.EVENT_READ, "broker")
     sel.register(cmd, selectors.EVENT_READ, "cmd")
 
+    seen = set()
+    if os.path.exists(args.log):
+        with open(args.log, encoding="utf-8") as f:
+            seen = {json.loads(line)["idem"] for line in f if line.strip()}
+
     with open(args.log, "a", encoding="utf-8") as log:
         while True:
             for key, _ in sel.select():
@@ -44,11 +53,15 @@ def main() -> None:
                     mode = msg["mode"]
                     send_frame(cmd, {"ok": True})
                     continue
+                if "query" in msg:
+                    send_frame(broker, {"idem": msg["query"], "arrived": msg["query"] in seen})
+                    continue
                 if mode == "reject":
                     send_frame(broker, {"idem": msg["idem"], "ok": False})
                     continue
                 log.write(json.dumps(msg, sort_keys=True) + "\n")
                 log.flush()
+                seen.add(msg["idem"])
                 if mode == "accept":
                     send_frame(broker, {"idem": msg["idem"], "ok": True})
 

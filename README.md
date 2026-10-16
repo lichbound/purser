@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** [prototype](prototype/README.md) phase 2 done. The broker runs as its own process; five hostile peers in sandboxes can't break out; T1, T3, and T7 hold across processes, and each vulnerable control is caught. 91 tests pass. See the [phase 2 report](prototype/reports/phase-2.md).
-> - **Waiting on Matt:** read the phase 2 report; agree to fold phase 3 into it and go to phase 4 (crash, restart, and replay with a durable journal); run note 44's reader cards.
-> - **Next session:** on the go-ahead, start phase 4: SQLite journal, broker kill and restart, then T2, T4, T8, T9, T5, and T6. Tests run with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** [prototype](prototype/README.md) phase 4 done. The broker survives SIGKILL at six points; T2, T4, T8, and T9 pass, and T5 and T6 partly. 121 tests pass. The [phase 4 report](prototype/reports/phase-4.md) says the D2 claim holds for one mediated path, and lists two bugs in earlier phases that this phase found and fixed.
+> - **Waiting on Matt:** read the phase 4 report; choose what follows phase 5 (a real service, or the AI-agent attacker); run note 44's reader cards.
+> - **Next session:** write the phase 5 results note in `design/`, covering what the D2 claim rests on and which decisions the evidence supports or strains. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 

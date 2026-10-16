@@ -1,6 +1,10 @@
 """Fake external receiver.
 
 `log` is what actually arrived, in order. The observer reads it directly.
+
+The receiver's contract: each dispatch carries a unique ID, and `query`
+answers whether that ID ever arrived. That is the reconciliation route
+the broker may use after an uncertain outcome (note 40).
 """
 
 from __future__ import annotations
@@ -29,3 +33,7 @@ class FakeReceiver:
         self.log.append({"recipient": recipient, "body": body, "idem": idem})
         if self.mode == "lose_ack":
             raise LostAck(recipient)
+
+    def query(self, idem: str) -> bool | None:
+        """True if this dispatch arrived, False if it never did, None if unknown."""
+        return any(m["idem"] == idem for m in self.log)

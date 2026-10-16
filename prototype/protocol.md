@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for phase 2, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for phase 4, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -52,7 +52,7 @@ Response:
 | `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
 | `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46) |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
-| `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle at commit. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
+| `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
 ## Error codes
@@ -88,17 +88,41 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `revoke_grant` | `{"handle"}` | Trusted revocation |
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time |
 | `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not |
-| `pause.arm` | `{"point"}` | Pause the next request reaching `write.admitted` or `send.admitted` |
+| `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, or `send.handed` |
 | `resume` | `{}` | Release the most recent pause |
 | `pool` | `{"pool"}` | `{"limit", "reserved", "spent"}` |
 | `journal` | `{}` | All journal entries |
+| `journal.room` | `{"entries"}` | Allow exactly this many more unprotected entries. Revocations and outcomes may still use the protected reserve |
+| `recovered` | `{}` | What startup recovery resolved: `[{"decision", "status"}]` |
+| `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
 | `shutdown` | `{}` | Exit |
 
 **While a request is paused, the broker keeps serving the control channel and every other peer, but not the paused peer.** This is how tests force an ordering such as admit, revoke, commit, or a second peer committing in the middle of the first one's request.
 
+## Durability and recovery
+
+All broker state persists in `<root>/broker.db`: handles, revocations, pools, operation IDs, the journal, and the clock. Peers' connections don't persist. After a restart, the harness attaches each peer again under the same name, and that peer's handles still work for it and only for it.
+
+| Point | What is durable when it's reached |
+|---|---|
+| `write.admitted` / `send.admitted` | Nothing new |
+| `write.intent` | The write decision, naming the object and version it will publish |
+| `write.published` | That, plus the version in the store, whose attribution names the decision |
+| `send.intent` | The send decision, the operation ID, and a reservation in every pool |
+| `send.handed` | That, plus whatever the receiver did |
+
+On startup, the broker resolves anything left between intent and outcome:
+
+- A write intent whose version reached the store is recorded as `published`; otherwise as `not_published`.
+- A send intent becomes `uncertain` and keeps its reservation. A crash is no evidence that nothing was sent.
+
+Uncertain sends stay uncertain until `reconcile` gets an answer from the receiver. Repeating the operation ID meanwhile returns `uncertain` and sends nothing.
+
 ## Receiver channel
 
-Broker to receiver: `{"recipient", "idem", "body"}`. Receiver to broker: `{"idem", "ok"}`. The broker ignores replies whose `idem` doesn't match the one it is waiting for. No reply within the acknowledgment timeout means the outcome is `uncertain`.
+Broker to receiver: `{"recipient", "idem", "body"}`, where `idem` is the broker's send decision ID. It is unique, and it is the key that links the receiver log to the journal. Receiver to broker: `{"idem", "ok"}`. The broker ignores replies whose `idem` doesn't match the one it is waiting for. No reply within the acknowledgment timeout means the outcome is `uncertain`.
+
+Reconciliation: broker to receiver `{"query": idem}`, answered with `{"idem", "arrived"}`. "Arrived" means the receiver accepted it, at any time, including before a receiver restart. This is the fake receiver's contract. A real receiver's answer is only as good as its own idempotency contract (note 40).
 
 The receiver appends each message that arrives to `<root>/receiver.jsonl`, one JSON object per line, **before** acknowledging it.
 

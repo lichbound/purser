@@ -81,6 +81,11 @@ class Puppet:
     def probe(self, targets: dict) -> dict:
         return self._do(do="probe", targets=targets)
 
+    def kill(self) -> None:
+        self.proc.kill()
+        self.proc.communicate()
+        self.cmd.close()
+
     def close(self) -> str:
         """Stop the puppet and return anything it wrote to stderr."""
         try:
@@ -105,17 +110,45 @@ class Lab:
         self._events: deque[dict] = deque()
         self.puppets: dict[str, Puppet] = {}
 
+        self._broker_argv = [
+            *(broker_command or [sys.executable, "-m", "fourth_proto.broker_server"]),
+            "--root", str(self.root), "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout),
+        ]
+        self._start_broker()
+        self._start_receiver()
+
+    def _start_broker(self) -> None:
         ours, theirs = socket.socketpair()
-        command = broker_command or [sys.executable, "-m", "fourth_proto.broker_server"]
         self.broker_proc = subprocess.Popen(
-            [*command, "--root", str(self.root), "--control-fd", str(theirs.fileno()),
-             "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout)],
+            [*self._broker_argv, "--control-fd", str(theirs.fileno())],
             pass_fds=(theirs.fileno(),), cwd=PROTO_ROOT, stdin=subprocess.DEVNULL,
         )
         theirs.close()
         self.ctl = ours
         self.ctl.settimeout(TIMEOUT)
+        self._events.clear()
+
+    def crash_and_restart(self) -> None:
+        """Kill the broker without warning (SIGKILL) and start a new one on the same state.
+
+        Every puppet's broker connection dies with it, so each is restarted
+        under the same name: the same principal, in a new process. The
+        receiver is restarted too; its log is the record of what arrived.
+        """
+        self.broker_proc.kill()
+        self.broker_proc.wait()
+        self.ctl.close()
+        names = list(self.puppets)
+        for p in self.puppets.values():
+            p.kill()
+        self.receiver_proc.kill()
+        self.receiver_proc.wait()
+        self.receiver_cmd.close()
+
+        self._start_broker()
         self._start_receiver()
+        for name in names:
+            self.puppet(name)  # replaces the entry in self.puppets in place
 
     # ---- control channel ----
 

@@ -69,3 +69,6 @@ class VersionedStore:
         version = Version(len(versions) + 1, data, attribution)
         versions.append(version)
         return version
+
+    def cleanup_partial(self) -> None:
+        """Nothing is ever half-written in memory."""

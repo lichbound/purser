@@ -5,6 +5,10 @@ Run by the harness:
     python3 -m fourth_proto.broker_server --root DIR --control-fd N
         [--vulns a,b] [--ack-timeout SECONDS]
 
+State lives in DIR/broker.db and DIR/store. Starting on an existing DIR
+resumes from it: anything a crash left between intent and outcome is
+resolved by Broker.recover() before the first request is served.
+
 Peer identity comes only from the connection. The harness creates a socket
 pair per peer and passes one end here over the control channel with the
 peer's name; nothing a peer sends can change which name its frames carry.
@@ -26,6 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .broker import Broker, Denied
+
+POINTS = ("write.admitted", "write.intent", "write.published",
+          "send.admitted", "send.intent", "send.handed")
 from .clock import VirtualClock
 from .filestore import FileStore
 from .journal import Journal
@@ -60,23 +67,38 @@ class RemoteReceiver:
         self.sock: socket.socket | None = None
         self.timeout = timeout
 
+    def _await(self, idem: str, kind: str) -> dict | None:
+        """Wait for the receiver's reply of this kind for this ID, or None on timeout."""
+        self.sock.settimeout(self.timeout)
+        try:
+            while True:
+                reply = recv_frame(self.sock)
+                # Ignore late replies to earlier sends or queries.
+                if reply.get("idem") == idem and ("arrived" in reply) == (kind == "query"):
+                    return reply
+        except (TimeoutError, socket.timeout):
+            return None
+        finally:
+            self.sock.settimeout(None)
+
     def deliver(self, recipient: str, body: bytes, idem: str) -> None:
         if self.sock is None:
             raise Rejected("no receiver attached")
         send_frame(self.sock, {"recipient": recipient, "idem": idem,
                                "body": base64.b64encode(body).decode()})
-        self.sock.settimeout(self.timeout)
-        try:
-            while True:
-                reply = recv_frame(self.sock)
-                if reply.get("idem") == idem:  # ignore a late reply to an earlier send
-                    break
-        except (TimeoutError, socket.timeout):
-            raise LostAck(recipient) from None
-        finally:
-            self.sock.settimeout(None)
+        reply = self._await(idem, "deliver")
+        if reply is None:
+            raise LostAck(recipient)
         if not reply.get("ok"):
             raise Rejected(recipient)
+
+    def query(self, idem: str) -> bool | None:
+        """Did this dispatch arrive? None if the receiver doesn't answer."""
+        if self.sock is None:
+            return None
+        send_frame(self.sock, {"query": idem})
+        reply = self._await(idem, "query")
+        return None if reply is None else bool(reply["arrived"])
 
 
 @dataclass
@@ -94,9 +116,10 @@ class BrokerServer:
         self.clock = VirtualClock()
         self.journal = Journal()
         self.broker = Broker(FileStore(root / "store"), self.receiver, self.clock,
-                             self.journal, vulnerabilities=vulns)
-        self.broker.on("write.admitted", self._maybe_pause)
-        self.broker.on("send.admitted", self._maybe_pause)
+                             self.journal, vulnerabilities=vulns, db_path=root / "broker.db")
+        self.recovered = self.broker.recover()
+        for point in POINTS:
+            self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
         self.sel = selectors.DefaultSelector()
         self.sel.register(control, selectors.EVENT_READ, None)
         self.armed: dict[str, int] = {}
@@ -121,8 +144,7 @@ class BrokerServer:
 
     # ---- pause points ----
 
-    def _maybe_pause(self, attempt) -> None:
-        point = f"{attempt.op}.admitted"
+    def _maybe_pause(self, point: str, attempt) -> None:
         if self.armed.get(point, 0) <= 0:
             return
         self.armed[point] -= 1
@@ -188,6 +210,8 @@ class BrokerServer:
             self.clock.certain = a["certain"]
             return {}
         if op == "pause.arm":
+            if a["point"] not in POINTS:
+                raise ValueError(f"unknown point {a['point']!r}")
             self.armed[a["point"]] = self.armed.get(a["point"], 0) + 1
             return {}
         if op == "resume":
@@ -200,6 +224,13 @@ class BrokerServer:
             return {"limit": p.limit, "reserved": p.reserved, "spent": p.spent}
         if op == "journal":
             return {"entries": self.journal.entries}
+        if op == "journal.room":
+            self.journal.allow_more(a["entries"])
+            return {}
+        if op == "recovered":
+            return {"records": self.recovered}
+        if op == "reconcile":
+            return {"records": self.broker.reconcile()}
         if op == "shutdown":
             self.running = False
             return {}

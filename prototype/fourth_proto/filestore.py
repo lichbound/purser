@@ -99,3 +99,8 @@ class FileStore:
 
     def publish(self, object_id: str, data: bytes, attribution: dict) -> Version:
         return self._write_version(object_id, self._count(object_id) + 1, data, attribution)
+
+    def cleanup_partial(self) -> None:
+        """Remove temporary files left by a crash mid-publish. They were never visible."""
+        for tmp in (self.root / "objects").glob("*/.*.tmp"):
+            tmp.unlink()

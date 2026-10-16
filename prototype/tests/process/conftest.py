@@ -26,13 +26,14 @@ def make_setup(tmp_path):
         labs.append(lab)
         lab.create(INVOICE, b"invoice v1", "invoice.txt")
         lab.create(TAXES, b"taxes v1", "taxes.txt")
-        puppets = {name: lab.puppet(name) for name in PEERS}
+        for name in PEERS:
+            lab.puppet(name)
         client = lab.issue_root("client", ops={"read", "write", "send", "derive"},
                                 objects={INVOICE}, recipients={ACCOUNTANT},
                                 expires_in=60, pools={SEND_POOL: 1})
         service = lab.issue_root("service", ops={"read", "write", "derive"},
                                  objects={INVOICE, TAXES}, expires_in=3600)
-        return Setup(lab, lab.observer, client, service, puppets)
+        return Setup(lab, lab.observer, client, service, lab.puppets)
 
     yield make
     for lab in labs:

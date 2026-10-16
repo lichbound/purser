@@ -1,7 +1,7 @@
 """The trusted broker: issues handles, checks authority, performs every effect.
 
-Phase 1 runs in one process. Callers are identified by a peer ID that the
-connection layer will supply in phase 2; nothing a caller sends can set it.
+Callers are identified by a peer ID that the connection layer supplies;
+nothing a caller sends can set it.
 
 Evaluation order follows note 18, restricted to what the D2 claim needs:
 
@@ -11,11 +11,26 @@ Evaluation order follows note 18, restricted to what the D2 claim needs:
 3. Operation: the handle grants this operation.
 4. Scope and limits: the target is in scope, and every budget pool on the
    chain has room.
-5. Decision: mutating effects need journal room for intent and outcome.
+5. Decision: mutating effects need journal room for intent and outcome,
+   beyond the protected reserve.
 
-Writes and sends are admitted, pass a named pause point, and then commit.
-The commit rechecks step 2 against current state (note 19). The harness
-uses the pause points to force orderings such as admit, revoke, commit.
+All state lives in SQLite (in memory by default, a file for the broker
+process) and changes inside transactions. Checks that can deny happen
+before a transaction opens, so a denial's journal entry is never rolled
+back. The broker is single-threaded, so nothing else runs between a check
+and the transaction that follows it, except at the named points below.
+
+Points, in order, where the harness can pause, crash, or race the broker:
+
+    write.admitted  write.intent   write.published
+    send.admitted   send.intent    send.handed
+
+`*.intent` means the durable intent (and, for sends, the budget
+reservation) is committed. A send is checked once more after its intent
+and before handoff (note 40): a revocation that lands there cancels the
+send, and the live check is evidence that nothing went out, so the
+reservation is released. After a crash, `recover()` resolves anything
+left between intent and outcome without ever inventing a success.
 
 `vulnerabilities` switches off one protection each. They exist only so the
 tests can prove they would catch that failure (note 58, vulnerable builds).
@@ -24,11 +39,14 @@ tests can prove they would catch that failure (note 58, vulnerable builds).
 from __future__ import annotations
 
 import hashlib
-import itertools
+import json
 import secrets
+import sqlite3
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
 
 from .clock import VirtualClock
 from .journal import Journal
@@ -43,6 +61,24 @@ VULNERABILITIES = frozenset({
     "no_peer_binding",    # a handle works from any connection (T1, T2)
     "per_grant_budget",   # each derived handle gets fresh copies of its pools (T7)
 })
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS grants (
+    gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
+    ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
+    expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pools (
+    pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
+    reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sends (
+    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, recipient TEXT NOT NULL,
+    status TEXT NOT NULL, decision TEXT NOT NULL, pools TEXT NOT NULL,
+    PRIMARY KEY (root, idem));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+# Send statuses. "intent" is internal: recorded, not yet resolved.
+TERMINAL = {"accepted", "failed", "cancelled"}
 
 
 class Denied(Exception):
@@ -65,6 +101,18 @@ class Grant:
     expires_at: float
     pools: tuple[str, ...]
     revoked: bool = False
+
+    @classmethod
+    def from_row(cls, row) -> Grant:
+        gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked = row
+        return cls(gid, token, holder, parent, frozenset(json.loads(ops)),
+                   frozenset(json.loads(objects)), frozenset(json.loads(recipients)),
+                   expires_at, tuple(json.loads(pools)), bool(revoked))
+
+    def bounds(self) -> dict:
+        return {"ops": sorted(self.ops), "objects": sorted(self.objects),
+                "recipients": sorted(self.recipients), "expires_at": self.expires_at,
+                "pools": list(self.pools)}
 
 
 @dataclass
@@ -94,6 +142,7 @@ class Broker:
         clock: VirtualClock | None = None,
         journal: Journal | None = None,
         vulnerabilities: Iterable[str] = (),
+        db_path: str | Path = ":memory:",
     ) -> None:
         vulns = frozenset(vulnerabilities)
         if unknown := vulns - VULNERABILITIES:
@@ -103,13 +152,83 @@ class Broker:
         self.clock = clock or VirtualClock()
         self.journal = journal or Journal()
         self.vulns = vulns
-        self._grants: dict[str, Grant] = {}
-        self._by_token: dict[str, str] = {}
-        self._pools: dict[str, Pool] = {}
+        self.db = sqlite3.connect(str(db_path), isolation_level=None)
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.executescript(SCHEMA)
+        self.journal.bind(self.db)
+        self._load_clock()
+        self.clock.listener = self._save_clock
         self._peers: set[str] = set()
-        self._sends: dict[tuple[str, str], dict] = {}
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
-        self._gids = itertools.count(1)
+
+    # ---- persistence helpers --------------------------------------------
+
+    @contextmanager
+    def _tx(self):
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+
+    def _meta(self, key: str, default: Any = None) -> Any:
+        row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return default if row is None else json.loads(row[0])
+
+    def _set_meta(self, key: str, value: Any) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        (key, json.dumps(value)))
+
+    def _next_gid(self) -> str:
+        n = self._meta("gid_seq", 0) + 1
+        self._set_meta("gid_seq", n)
+        return f"g-{n}"
+
+    def _load_clock(self) -> None:
+        state = self._meta("clock")
+        if state is not None:
+            self.clock.restore(state["now"], state["certain"])
+
+    def _save_clock(self) -> None:
+        self._set_meta("clock", {"now": self.clock.now(), "certain": self.clock.certain})
+
+    def _grant(self, gid: str) -> Grant:
+        return Grant.from_row(self.db.execute("SELECT * FROM grants WHERE gid = ?", (gid,)).fetchone())
+
+    def _grant_by_token(self, token: str) -> Grant | None:
+        if not isinstance(token, str):
+            return None
+        row = self.db.execute("SELECT * FROM grants WHERE token = ?", (token,)).fetchone()
+        return None if row is None else Grant.from_row(row)
+
+    def _insert_grant(self, g: Grant) -> None:
+        self.db.execute(
+            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (g.gid, g.token, g.holder, g.parent, json.dumps(sorted(g.ops)),
+             json.dumps(sorted(g.objects)), json.dumps(sorted(g.recipients)),
+             g.expires_at, json.dumps(list(g.pools)), int(g.revoked)))
+
+    def _new_pool(self, pid: str, limit: int) -> None:
+        self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
+
+    def _adjust_pools(self, pids: Iterable[str], reserved: int = 0, spent: int = 0) -> None:
+        for pid in pids:
+            self.db.execute("UPDATE pools SET reserved = reserved + ?, spent = spent + ? WHERE pid = ?",
+                            (reserved, spent, pid))
+
+    def _send_row(self, key: tuple[str, str]) -> dict | None:
+        row = self.db.execute(
+            "SELECT fingerprint, recipient, status, decision, pools FROM sends WHERE root = ? AND idem = ?",
+            key).fetchone()
+        if row is None:
+            return None
+        return {"fingerprint": row[0], "recipient": row[1], "status": row[2],
+                "decision": row[3], "pools": json.loads(row[4])}
+
+    def _set_send_status(self, decision: str, status: str) -> None:
+        self.db.execute("UPDATE sends SET status = ? WHERE decision = ?", (status, decision))
 
     # ---- trusted setup and harness control -------------------------------
 
@@ -117,7 +236,7 @@ class Broker:
         self._peers.add(peer)
 
     def on(self, point: str, fn: Callable[[Attempt], None]) -> None:
-        """Run `fn` at a pause point: "write.admitted" or "send.admitted"."""
+        """Run `fn` when an attempt reaches `point` (see the module docstring)."""
         self._hooks[point].append(fn)
 
     def issue_root(
@@ -135,31 +254,42 @@ class Broker:
         Pool IDs come from policy. Issuing again under the same pool ID
         shares the pool; repeated issuance never resets a budget.
         """
+        ops = frozenset(ops)
+        if not ops <= OPS:
+            raise ValueError(f"unknown operations: {sorted(ops - OPS)}")
         self.register_peer(holder)
-        pool_ids = []
-        for pid, limit in (pools or {}).items():
-            existing = self._pools.get(pid)
-            if existing is None:
-                self._pools[pid] = Pool(pid, limit)
-            elif existing.limit != limit:
-                raise ValueError(f"pool {pid} already has limit {existing.limit}")
-            pool_ids.append(pid)
-        return self._new_grant(
-            holder, None, frozenset(ops), frozenset(objects), frozenset(recipients),
-            self.clock.now() + expires_in, tuple(pool_ids),
-        )
+        with self._tx():
+            for pid, limit in (pools or {}).items():
+                existing = self.pool_or_none(pid)
+                if existing is None:
+                    self._new_pool(pid, limit)
+                elif existing.limit != limit:
+                    raise ValueError(f"pool {pid} already has limit {existing.limit}")
+            grant = Grant(self._next_gid(), _new_token(), holder, None, ops, frozenset(objects),
+                          frozenset(recipients), self.clock.now() + expires_in,
+                          tuple((pools or {}).keys()))
+            self._insert_grant(grant)
+        return grant.token
 
     def revoke_grant(self, token: str) -> None:
         """Trusted revocation, as by the owner or the delegator's workflow."""
-        grant = self._grants[self._by_token[token]]
-        grant.revoked = True
-        self.journal.record("revoke", grant=grant.gid, by="trusted")
+        grant = self._grant_by_token(token)
+        with self._tx():
+            self.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (grant.gid,))
+            self.journal.record("revoke", protected=True, grant=grant.gid, by="trusted")
 
     def pool(self, pid: str) -> Pool:
-        return self._pools[pid]
+        p = self.pool_or_none(pid)
+        if p is None:
+            raise KeyError(pid)
+        return p
+
+    def pool_or_none(self, pid: str) -> Pool | None:
+        row = self.db.execute("SELECT pid, lim, reserved, spent FROM pools WHERE pid = ?", (pid,)).fetchone()
+        return None if row is None else Pool(*row)
 
     def grant_id(self, token: str) -> str:
-        return self._by_token[token]
+        return self._grant_by_token(token).gid
 
     # ---- protocol operations --------------------------------------------
 
@@ -190,21 +320,22 @@ class Broker:
         ):
             self._deny("denied", "not_narrower", peer=peer, op="derive", grant=parent.gid)
 
-        if "per_grant_budget" in self.vulns:
-            pools = tuple(self._clone_pool(pid) for pid in parent.pools)
-        else:
-            pools = parent.pools
-        child_gid = f"g-{next(self._gids)}"
-        if max_sends is not None:
-            own = f"grant:{child_gid}"
-            self._pools[own] = Pool(own, max_sends)
-            pools += (own,)
-
-        child = self._new_grant(
-            for_peer, parent.gid, ops, objects, recipients, expires_at, pools, gid=child_gid,
-        )
-        self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer)
-        return child
+        with self._tx():
+            child_gid = self._next_gid()
+            if "per_grant_budget" in self.vulns:
+                pools = tuple(self._clone_pool(pid, child_gid) for pid in parent.pools)
+            else:
+                pools = parent.pools
+            if max_sends is not None:
+                own = f"grant:{child_gid}"
+                self._new_pool(own, max_sends)
+                pools += (own,)
+            child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
+                          recipients, expires_at, pools)
+            self._insert_grant(child)
+            self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
+                                bounds=child.bounds())
+        return child.token
 
     def revoke(self, peer: str, token: str) -> None:
         """Revoke a handle held by this peer or by one of its delegates.
@@ -213,14 +344,14 @@ class Broker:
         can cut off one worker without ending its own authority. Every
         descendant of the revoked handle fails at its next check.
         """
-        gid = self._by_token.get(token)
-        if gid is None:
+        grant = self._grant_by_token(token)
+        if grant is None:
             self._deny("denied", "unknown_handle", peer=peer, op="revoke")
-        grant = self._grants[gid]
         if peer not in {g.holder for g in self._chain(grant)}:
-            self._deny("denied", "wrong_peer", peer=peer, op="revoke", grant=gid)
-        grant.revoked = True
-        self.journal.record("revoke", grant=gid, by=peer)
+            self._deny("denied", "wrong_peer", peer=peer, op="revoke", grant=grant.gid)
+        with self._tx():
+            self.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (grant.gid,))
+            self.journal.record("revoke", protected=True, grant=grant.gid, by=peer)
 
     def read(self, peer: str, token: str, ref: str, version: int | None = None) -> tuple[int, bytes]:
         grant = self._grant_for(peer, token, "read")
@@ -235,28 +366,38 @@ class Broker:
     def write(self, peer: str, token: str, ref: str, expect_version: int, data: bytes) -> int:
         grant = self._grant_for(peer, token, "write")
         oid = self._in_scope(grant, ref, peer, "write")
-        self._pause(Attempt("write", peer, grant, oid))
+        attempt = Attempt("write", peer, grant, oid)
+        self._point("write.admitted", attempt)
 
-        # Commit: recheck current authority, then publish.
+        # Commit: recheck current authority, record intent, then publish.
         if "no_commit_recheck" not in self.vulns:
             self._check_live(grant, peer, "write")
         target = self.store.resolve(ref) if "name_resolution" in self.vulns else oid
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="write", grant=grant.gid)
-        if self.store.latest(target).number != expect_version:
+        latest = self.store.latest(target).number
+        if latest != expect_version:
             self._deny("conflict", "version", peer=peer, op="write", grant=grant.gid)
 
         chain = self._chain(grant)
-        did = self.journal.record(
-            "write", peer=peer, grant=grant.gid, object=target,
-            chain=[g.gid for g in chain],
-        )
+        with self._tx():
+            did = self.journal.record(
+                "write", peer=peer, grant=grant.gid, object=target, version=latest + 1,
+                chain=[g.gid for g in chain], holders=[g.holder for g in chain],
+                bounds=grant.bounds(),
+            )
+        self._point("write.intent", attempt)
+
         version = self.store.publish(target, data, {
             "decision": did,
             "chain": [g.gid for g in chain],
             "holders": [g.holder for g in chain],
         })
-        self.journal.record("outcome", decision=did, status="published", version=version.number)
+        self._point("write.published", attempt)
+
+        with self._tx():
+            self.journal.record("outcome", protected=True, decision=did, status="published",
+                                version=version.number)
         return version.number
 
     def send(self, peer: str, token: str, recipient: str, body: bytes, idem: str) -> str:
@@ -265,76 +406,132 @@ class Broker:
             self._deny("denied", "out_of_scope", peer=peer, op="send", grant=grant.gid)
         # Operation IDs are scoped to the authority lineage, so separate callers don't collide.
         key = (self._chain(grant)[0].gid, idem)
-        fingerprint = (recipient, hashlib.sha256(body).hexdigest())
+        fingerprint = f"{recipient}:{hashlib.sha256(body).hexdigest()}"
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
             return prior
 
-        self._pause(Attempt("send", peer, grant, recipient))
+        attempt = Attempt("send", peer, grant, recipient)
+        self._point("send.admitted", attempt)
 
         # Commit: recheck, re-test the operation ID (a racing copy may have
-        # committed while this one was paused), reserve every pool atomically,
-        # record intent, then hand off.
+        # committed while this one was paused), then reserve every pool and
+        # record the durable intent in one transaction.
         if "no_commit_recheck" not in self.vulns:
             self._check_live(grant, peer, "send")
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
             return prior
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="send", grant=grant.gid)
-        pools = [self._pools[pid] for pid in grant.pools]
+        pools = [self.pool(pid) for pid in grant.pools]
         if any(p.available() < 1 for p in pools):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
-        for p in pools:
-            p.reserved += 1
 
-        did = self.journal.record(
-            "send", peer=peer, grant=grant.gid, recipient=recipient, idem=idem,
-            chain=[g.gid for g in self._chain(grant)], pools=list(grant.pools),
-        )
-        record = {"fingerprint": fingerprint, "status": "pending", "decision": did}
-        self._sends[key] = record
+        chain = self._chain(grant)
+        with self._tx():
+            self._adjust_pools(grant.pools, reserved=1)
+            did = self.journal.record(
+                "send", peer=peer, grant=grant.gid, recipient=recipient, idem=idem,
+                chain=[g.gid for g in chain], holders=[g.holder for g in chain],
+                bounds=grant.bounds(),
+            )
+            self.db.execute("INSERT INTO sends VALUES (?, ?, ?, ?, 'intent', ?, ?)",
+                            (*key, fingerprint, recipient, did, json.dumps(list(grant.pools))))
+        self._point("send.intent", attempt)
+
+        # Final check at the handoff boundary. The broker hasn't handed
+        # anything over, so a denial here is evidence of no effect.
+        if "no_commit_recheck" not in self.vulns and (why := self._lost_authority(grant)):
+            self._resolve_send(did, grant.pools, "cancelled", reason=why)
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
+
         try:
-            self.receiver.deliver(recipient, body, idem)
+            # The dispatch carries the decision ID: unique, and the key for reconciliation.
+            self.receiver.deliver(recipient, body, did)
         except Rejected:
-            # Definite refusal is evidence of no effect, so the reservation is released.
-            for p in pools:
-                p.reserved -= 1
             status = "failed"
         except LostAck:
-            # It may have arrived. Keep the reservation; never refund on a guess.
             status = "uncertain"
         else:
-            for p in pools:
-                p.reserved -= 1
-                p.spent += 1
             status = "accepted"
-        record["status"] = status
-        self.journal.record("outcome", decision=did, status=status)
+        self._point("send.handed", attempt)
+        self._resolve_send(did, grant.pools, status)
         return status
 
     def status(self, decision: str) -> list[dict]:
         return self.journal.find(decision)
 
+    # ---- recovery -------------------------------------------------------
+
+    def recover(self) -> list[dict]:
+        """Resolve anything a crash left between intent and outcome.
+
+        A write intent whose version reached the store is recorded as
+        published, because the version's attribution names the decision.
+        Otherwise it was never published. A send intent becomes uncertain
+        and keeps its reservation: a crash isn't evidence the send didn't
+        happen. Returns the recovery records made.
+        """
+        self.store.cleanup_partial()
+        made = []
+        for entry in list(self.journal.entries):
+            if entry["kind"] != "write" or self.journal.outcome(entry["id"]) is not None:
+                continue
+            published = any(v.attribution.get("decision") == entry["id"]
+                            for v in self.store.history(entry["object"]))
+            status = "published" if published else "not_published"
+            with self._tx():
+                self.journal.record("outcome", protected=True, decision=entry["id"],
+                                    status=status, recovered=True)
+            made.append({"decision": entry["id"], "status": status})
+        for (did,) in self.db.execute("SELECT decision FROM sends WHERE status = 'intent'").fetchall():
+            with self._tx():
+                self._set_send_status(did, "uncertain")
+                self.journal.record("outcome", protected=True, decision=did,
+                                    status="uncertain", recovered=True)
+            made.append({"decision": did, "status": "uncertain"})
+        return made
+
+    def reconcile(self) -> list[dict]:
+        """Ask the receiver about every uncertain send and settle what it can answer.
+
+        Only the receiver's own answer counts: arrived means accepted (the
+        allowance is spent), never arrived means failed (the reservation is
+        released). No answer leaves the send uncertain.
+        """
+        made = []
+        rows = self.db.execute("SELECT decision, pools FROM sends WHERE status = 'uncertain'").fetchall()
+        for did, pools in rows:
+            arrived = self.receiver.query(did)
+            if arrived is None:
+                continue
+            self._resolve_send(did, json.loads(pools), "accepted" if arrived else "failed",
+                               reconciled=True)
+            made.append({"decision": did, "status": "accepted" if arrived else "failed"})
+        return made
+
     # ---- internals ------------------------------------------------------
 
-    def _new_grant(self, holder, parent, ops, objects, recipients, expires_at, pools, gid=None) -> str:
-        if not ops <= OPS:
-            raise ValueError(f"unknown operations: {sorted(ops - OPS)}")
-        gid = gid or f"g-{next(self._gids)}"
-        token = "h_" + secrets.token_urlsafe(32)
-        self._grants[gid] = Grant(gid, token, holder, parent, ops, objects, recipients, expires_at, pools)
-        self._by_token[token] = gid
-        return token
+    def _resolve_send(self, did: str, pools: Iterable[str], status: str, **extra) -> None:
+        """Record a send's outcome and settle its reservation accordingly."""
+        pools = list(pools)
+        with self._tx():
+            if status == "accepted":
+                self._adjust_pools(pools, reserved=-1, spent=1)
+            elif status in ("failed", "cancelled"):
+                self._adjust_pools(pools, reserved=-1)
+            # "uncertain" keeps the reservation; never refund on a guess.
+            self._set_send_status(did, status)
+            self.journal.record("outcome", protected=True, decision=did, status=status, **extra)
 
-    def _clone_pool(self, pid: str) -> str:
-        original = self._pools[pid]
-        clone = f"{pid}#copy{next(self._gids)}"
-        self._pools[clone] = Pool(clone, original.limit)
+    def _clone_pool(self, pid: str, child_gid: str) -> str:
+        clone = f"{pid}#copy-{child_gid}"
+        self._new_pool(clone, self.pool(pid).limit)
         return clone
 
     def _chain(self, grant: Grant) -> list[Grant]:
         chain = [grant]
         while chain[-1].parent is not None:
-            chain.append(self._grants[chain[-1].parent])
+            chain.append(self._grant(chain[-1].parent))
         return chain[::-1]
 
     def _deny(self, code: str, reason: str, **ctx):
@@ -342,26 +539,34 @@ class Broker:
         raise Denied(code, reason, did)
 
     def _grant_for(self, peer: str, token: str, op: str) -> Grant:
-        gid = self._by_token.get(token)
-        if gid is None:
+        grant = self._grant_by_token(token)
+        if grant is None:
             self._deny("denied", "unknown_handle", peer=peer, op=op)
-        grant = self._grants[gid]
         if grant.holder != peer and "no_peer_binding" not in self.vulns:
-            self._deny("denied", "wrong_peer", peer=peer, op=op, grant=gid)
+            self._deny("denied", "wrong_peer", peer=peer, op=op, grant=grant.gid)
         self._check_live(grant, peer, op)
         if op not in grant.ops:
-            self._deny("denied", "op_not_granted", peer=peer, op=op, grant=gid)
+            self._deny("denied", "op_not_granted", peer=peer, op=op, grant=grant.gid)
         return grant
 
-    def _check_live(self, grant: Grant, peer: str, op: str | None) -> None:
+    def _lost_authority(self, grant: Grant) -> str | None:
+        """Why this grant can't act now, or None if it still can."""
         if not self.clock.certain:
-            self._deny("unavailable", "clock_uncertain", peer=peer, op=op, grant=grant.gid)
+            return "clock_uncertain"
         now = self.clock.now()
-        for g in self._chain(grant):
+        for g in self._chain(self._grant(grant.gid)):  # fresh from the database
             if g.revoked:
-                self._deny("denied", "revoked", peer=peer, op=op, grant=grant.gid, at=g.gid)
+                return "revoked"
             if now >= g.expires_at:
-                self._deny("denied", "expired", peer=peer, op=op, grant=grant.gid, at=g.gid)
+                return "expired"
+        return None
+
+    def _check_live(self, grant: Grant, peer: str, op: str) -> None:
+        why = self._lost_authority(grant)
+        if why == "clock_uncertain":
+            self._deny("unavailable", why, peer=peer, op=op, grant=grant.gid)
+        if why is not None:
+            self._deny("denied", why, peer=peer, op=op, grant=grant.gid)
 
     def _in_scope(self, grant: Grant, ref: str, peer: str, op: str) -> str:
         # An unknown object and an out-of-scope object get the same answer,
@@ -374,14 +579,19 @@ class Broker:
             self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
         return oid
 
-    def _replayed(self, key, fingerprint, peer: str, grant: Grant) -> str | None:
-        prior = self._sends.get(key)
+    def _replayed(self, key, fingerprint: str, peer: str, grant: Grant) -> str | None:
+        prior = self._send_row(key)
         if prior is None:
             return None
         if prior["fingerprint"] != fingerprint:
             self._deny("denied", "replay_mismatch", peer=peer, op="send", grant=grant.gid)
-        return prior["status"]
+        # An attempt still in flight has no known outcome yet.
+        return "uncertain" if prior["status"] == "intent" else prior["status"]
 
-    def _pause(self, attempt: Attempt) -> None:
-        for fn in self._hooks[f"{attempt.op}.admitted"]:
+    def _point(self, point: str, attempt: Attempt) -> None:
+        for fn in self._hooks[point]:
             fn(attempt)
+
+
+def _new_token() -> str:
+    return "h_" + secrets.token_urlsafe(32)

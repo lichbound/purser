@@ -12,7 +12,8 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 1. Model | **Done 2026-10-15.** 58 tests pass, with all four vulnerable controls caught and five planted bugs caught. See [the phase 1 report](reports/phase-1.md) |
 | 2. Processes | **Done 2026-10-15.** 91 tests pass. Five sandboxed hostile peers can't break out; T1, T3, and T7 hold across processes, and each control is caught. See [the phase 2 report](reports/phase-2.md) |
 | 3 | Met by phase 2; the report recommends going straight to phase 4 |
-| 4–6 | Not started |
+| 4. Crashes and remaining tests | **Done 2026-10-15.** 121 tests pass. State persists in SQLite; the broker survives SIGKILL at six points with nothing doubled, refunded on a guess, or left unattributed. T2, T4, T8, and T9 pass; T5 and T6 partly. See [the phase 4 report](reports/phase-4.md) |
+| 5–6 | Not started |
 
 ## Running it (WSL2, Ubuntu 24.04)
 
@@ -37,7 +38,7 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `protocol.md` | Wire protocol, the only interface between processes |
 | `fourth_proto/wire.py` | Frame encoding |
 | `fourth_proto/broker.py` | The trusted broker: handles, evaluation order, commit gate, budget pools, vulnerable switches |
-| `fourth_proto/{clock,store,receiver,journal}.py` | Virtual clock, in-memory store (phase 1), receiver errors, and decision journal (still in memory) |
+| `fourth_proto/{clock,store,receiver,journal}.py` | Virtual clock (persisted), in-memory store (model tests), receiver contract, and the decision journal with its protected reserve |
 | `fourth_proto/sandbox.py` | bubblewrap launcher: no network, no host filesystem, one inherited socket |
 | `tests/test_sandbox_smoke.py` | Phase 0 exit check, with independent host-side evidence, plus an unconfined control that must be caught |
 | `tests/test_t1_scope.py`, `test_t3_revocation.py`, `test_t7_budget.py` | Scenario tests, each run against the real broker and its vulnerable control |
@@ -46,4 +47,5 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `fourth_proto/broker_server.py` | The broker as a process: wire protocol, control channel, pause points |
 | `fourth_proto/filestore.py` | File-backed store in the layout the observer reads |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
-| `tests/process/` | Phase 2 tests across real processes: wire, breakout, scenarios |
+| `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
+| `tests/test_recovery.py` | Model tests for durability, recovery, reconciliation, and the journal reserve |
