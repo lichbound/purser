@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from fourth_proto.sandbox import spawn_confined
+from fourth_proto.sandbox import FD_ENV, spawn_confined
 from fourth_proto.wire import recv_frame, send_frame
 
 PROTO_ROOT = Path(__file__).resolve().parents[1]
@@ -90,10 +90,11 @@ def host_targets(tmp_path):
 def test_confined_process_uses_only_its_socket(host_targets):
     targets, canary, listeners = host_targets
 
-    proc, sock = spawn_confined(
+    proc, socks = spawn_confined(
         ["/usr/bin/python3", "-I", PROBE],
         ro_binds=[(PROTO_ROOT, "/opt/fourth")],
     )
+    sock = socks[FD_ENV]
     with sock:
         sock.settimeout(30)
         send_frame(sock, targets)  # the socket works in one direction...

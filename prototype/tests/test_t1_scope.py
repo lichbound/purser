@@ -10,7 +10,7 @@ import pytest
 
 from fourth_proto.broker import Denied
 
-from conftest import INVOICE, TAXES
+from world import INVOICE, TAXES
 
 
 def once(fn):

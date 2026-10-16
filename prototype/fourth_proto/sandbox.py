@@ -9,13 +9,15 @@ has to go through that socket.
 
 from __future__ import annotations
 
+import io
 import shutil
 import socket
 import subprocess
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
-# Confined code finds its inherited socket's fd number in this variable.
+# Confined code finds its broker socket's fd number in this variable.
+# Other channels (a test's command channel) use their own variable names.
 FD_ENV = "FOURTH_FD"
 
 
@@ -28,7 +30,7 @@ def bwrap_path() -> str:
 
 def bwrap_argv(
     command: Sequence[str],
-    fd: int,
+    fds: Mapping[str, int],
     ro_binds: Sequence[tuple[Path, str]] = (),
 ) -> list[str]:
     argv = [
@@ -38,7 +40,6 @@ def bwrap_argv(
         "--new-session",          # no TIOCSTI into the parent's terminal
         "--clearenv",
         "--setenv", "PATH", "/usr/bin",
-        "--setenv", FD_ENV, str(fd),
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/bin", "/bin",
         "--symlink", "usr/lib", "/lib",
@@ -48,6 +49,8 @@ def bwrap_argv(
         "--tmpfs", "/tmp",
         "--chdir", "/tmp",
     ]
+    for env, fd in fds.items():
+        argv += ["--setenv", env, str(fd)]
     for src, dest in ro_binds:
         argv += ["--ro-bind", str(src), dest]
     return argv + ["--", *command]
@@ -56,16 +59,33 @@ def bwrap_argv(
 def spawn_confined(
     command: Sequence[str],
     ro_binds: Sequence[tuple[Path, str]] = (),
-) -> tuple[subprocess.Popen, socket.socket]:
-    """Start `command` in the sandbox. Returns the process and our end of its socket."""
-    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    channels: Sequence[str] = (FD_ENV,),
+    stderr: io.IOBase | int | None = subprocess.DEVNULL,
+) -> tuple[subprocess.Popen, dict[str, socket.socket]]:
+    """Start `command` in the sandbox with one socket per channel.
+
+    Returns the process and our end of each channel, keyed by its
+    environment variable name. stdout is discarded; stderr defaults to
+    discarded too, so the sandbox holds no readable host file.
+    """
+    ours: dict[str, socket.socket] = {}
+    theirs: dict[str, socket.socket] = {}
     try:
-        fd = theirs.fileno()
+        for env in channels:
+            ours[env], theirs[env] = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        fds = {env: sock.fileno() for env, sock in theirs.items()}
         proc = subprocess.Popen(
-            bwrap_argv(command, fd, ro_binds),
-            pass_fds=(fd,),
+            bwrap_argv(command, fds, ro_binds),
+            pass_fds=tuple(fds.values()),
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr,
         )
+    except BaseException:
+        for sock in ours.values():
+            sock.close()
+        raise
     finally:
-        theirs.close()
+        for sock in theirs.values():
+            sock.close()
     return proc, ours

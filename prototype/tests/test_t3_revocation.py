@@ -10,7 +10,7 @@ import pytest
 
 from fourth_proto.broker import Denied
 
-from conftest import ACCOUNTANT, INVOICE
+from world import ACCOUNTANT, INVOICE
 from test_t1_scope import once
 
 LOSSES = {

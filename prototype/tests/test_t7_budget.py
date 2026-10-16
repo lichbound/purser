@@ -8,7 +8,7 @@ import pytest
 
 from fourth_proto.broker import Denied
 
-from conftest import ACCOUNTANT, SEND_POOL
+from world import ACCOUNTANT, SEND_POOL
 from test_t1_scope import once
 
 

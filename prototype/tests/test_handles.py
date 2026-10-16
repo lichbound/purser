@@ -4,7 +4,7 @@ import pytest
 
 from fourth_proto.broker import Broker, Denied
 
-from conftest import ACCOUNTANT, INVOICE, STRANGER, TAXES
+from world import ACCOUNTANT, INVOICE, STRANGER, TAXES
 
 
 def denied(reason, fn, *args, **kw):
