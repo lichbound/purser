@@ -253,6 +253,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D15 | Mail addresses compared in one lowercased form |
 | D16 | The agent gateway is named Purser |
 | D17 | The repository is organized gateway-first; the design notes are background |
+| D18 | Only the delegating person approves; parent agents delegate instead |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

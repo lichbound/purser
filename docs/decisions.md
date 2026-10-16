@@ -69,6 +69,7 @@
 | 2026-10-15 | Review 60's wording changes to note 44's reader cards are accepted: name the event that ends access, say what reopening from Recent does, show the paused-backup message, and say an uncertain send won't be repeated. | Matt |
 | 2026-10-15 | D16: the agent gateway is named **Purser**. Remit and Reeve were set aside because existing agent tools use them; a full trademark screen is still needed before any public release. | Matt |
 | 2026-10-15 | D17: the repository is organized gateway-first. The code is in `gateway/`, the Python package is `purser`, the specification is `SPEC.md`, and the numbered design notes move under `docs/` as background. | Matt |
+| 2026-10-16 | D18: only a person who delegated (directly or through agents) can approve an effect outside an agent's grant. A parent agent never approves; to let a worker do something within its own scope, it delegates a narrow handle instead. | Matt |
 
 ## Dispositions
 
