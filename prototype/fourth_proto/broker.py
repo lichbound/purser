@@ -62,6 +62,9 @@ VULNERABILITIES = frozenset({
     "no_peer_binding",    # a handle works from any connection (T1, T2)
     "per_grant_budget",   # each derived handle gets fresh copies of its pools (T7)
     "naive_mail",         # hand-built mail headers; recipients taken from the headers (mail tool)
+    # Server-level, for remote sessions:
+    "unsigned_remote",    # trust the claimed peer without checking the signature
+    "no_replay_check",    # signature doesn't cover the connection's challenge or sequence
 })
 
 SCHEMA = """

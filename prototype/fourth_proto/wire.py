@@ -28,6 +28,14 @@ def _no_duplicate_keys(pairs):
     return obj
 
 
+def loads_strict(text) -> object:
+    """Parse JSON with the same rules as a frame: duplicate keys are an error."""
+    try:
+        return json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise FrameError("malformed frame") from exc
+
+
 def send_frame(sock: socket.socket, obj: dict) -> None:
     body = json.dumps(obj, separators=(",", ":")).encode()
     if len(body) > MAX_FRAME:

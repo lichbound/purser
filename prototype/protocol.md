@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for the mail tool, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for remote sessions, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -17,6 +17,31 @@ Every process in the experiment talks to the others only through this protocol. 
 The broker identifies a peer by its connection, never by anything the peer says. The harness creates a socket pair for each peer and passes one end to the broker over the control channel with the peer's name (`peer.attach`). Every frame on that connection is from that name. A frame can't claim a different identity: the envelope has no field for one, and unknown fields are rejected.
 
 A deployment outside the test lab would bind identity the same way, with whatever launches the confined process acting as the harness. It would not rely on credentials a peer presents about itself.
+
+## Remote sessions (key-bound)
+
+Agents that don't share the gateway's machine connect over TCP (the `--remote` listener). Identity comes from a key, not the connection:
+
+1. **Registration.** The launcher registers the session: `session.register {"peer", "public_key"}`, a raw 32-byte Ed25519 key in base64. Peer names are `[A-Za-z0-9_-]{1,64}`.
+2. **Challenge.** On connect, the gateway sends `{"challenge": base64}`, 32 random bytes for that connection.
+3. **Signed requests.** Every frame is `{"req": <request JSON as a string>, "proof": {"peer", "seq", "sig"}}`, with exactly those keys. `sig` is an Ed25519 signature over:
+
+   ```
+   fourth-remote-v1\n base64(challenge) \n seq \n peer \n <the exact UTF-8 bytes of req>
+   ```
+
+   The request is signed as sent, so neither side re-encodes JSON before checking.
+4. **Checks, in order:**
+   - the frame's shape;
+   - the session is registered (`unknown_session`);
+   - the connection hasn't already spoken for another session (`session_mismatch`);
+   - `seq` is greater than any before it on this connection (`stale_proof`);
+   - the signature (`bad_proof`).
+
+   Only then is `req` parsed, with the same strict rules as any frame, and handled as a request from `peer`. Refusals count toward the malformed-frame limit.
+5. **Revocation.** `session.revoke {"peer"}` removes the key and closes that session's open connections at once.
+
+Handles stay bound to the peer name, so a stolen handle needs the session's key too. A captured signed request can't be replayed on another connection (the challenge differs), or replayed or reordered on the same one (`seq`). **Not provided:** transport encryption. A real deployment would run this over TLS, because the prototype's TCP is plaintext on loopback.
 
 ## Envelope
 
@@ -114,6 +139,9 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `journal.room` | `{"entries"}` | Allow exactly this many more unprotected entries. Revocations and outcomes may still use the protected reserve |
 | `recovered` | `{}` | What startup recovery resolved: `[{"decision", "status"}]` |
 | `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
+| `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
+| `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |
+| `remote.port` | `{}` | The TCP port of the remote listener |
 | `shutdown` | `{}` | Exit |
 
 **While a request is paused, the broker keeps serving the control channel and every other peer, but not the paused peer.** This is how tests force an ordering such as admit, revoke, commit, or a second peer committing in the middle of the first one's request.

@@ -3,7 +3,10 @@
 Run by the harness:
 
     python3 -m fourth_proto.broker_server --root DIR --control-fd N
-        [--vulns a,b] [--ack-timeout SECONDS]
+        [--vulns a,b] [--ack-timeout SECONDS] [--remote]
+
+With --remote, it also listens on 127.0.0.1 (port from the `remote.port`
+control op) for key-bound remote sessions; see fourth_proto/remote.py.
 
 State lives in DIR/broker.db and DIR/store. Starting on an existing DIR
 resumes from it: anything a crash left between intent and outcome is
@@ -24,6 +27,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import secrets
 import selectors
 import socket
 from dataclasses import dataclass, field
@@ -37,7 +41,10 @@ from .clock import VirtualClock
 from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
-from .wire import FrameError, recv_frame, send_frame
+from .remote import PEER_NAME, signed_message, verify_signature
+from .wire import FrameError, loads_strict, recv_frame, send_frame
+
+LISTENER = "listener"
 
 VERSION = 1
 PEER_READ_TIMEOUT = 2.0  # a peer that stalls mid-frame is disconnected
@@ -59,6 +66,13 @@ ARGS = {
 
 
 class Malformed(Exception):
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+class Refused(Exception):
+    """A remote request whose proof doesn't hold. Nothing past the proof is looked at."""
+
     def __init__(self, reason: str):
         self.reason = reason
 
@@ -121,10 +135,15 @@ class Peer:
     sock: socket.socket
     replies: dict[str, dict] = field(default_factory=dict)
     malformed: int = 0
+    remote: bool = False
+    challenge: bytes = b""
+    last_seq: int = 0
+    bound: str | None = None  # a remote connection speaks for one session only
 
 
 class BrokerServer:
-    def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0):
+    def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
+                 remote: bool = False):
         self.control = control
         self.receiver = RemoteReceiver(ack_timeout)
         self.clock = VirtualClock()
@@ -136,6 +155,13 @@ class BrokerServer:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
         self.sel = selectors.DefaultSelector()
         self.sel.register(control, selectors.EVENT_READ, None)
+        self.sessions: dict[str, bytes] = {}  # remote peer name -> Ed25519 public key
+        self.listener = None
+        if remote:
+            self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.listener.bind(("127.0.0.1", 0))
+            self.listener.listen()
+            self.sel.register(self.listener, selectors.EVENT_READ, LISTENER)
         self.armed: dict[str, int] = {}
         self.pauses: list[object] = []
         self.current: Peer | None = None
@@ -151,6 +177,8 @@ class BrokerServer:
         for key, _ in self.sel.select(timeout=1.0):
             if key.data is None:
                 self._handle_control()
+            elif key.data == LISTENER:
+                self._accept_remote()
             else:
                 self._handle_peer(key.data)
             if not self.running:
@@ -246,6 +274,25 @@ class BrokerServer:
             return {"records": self.recovered}
         if op == "reconcile":
             return {"records": self.broker.reconcile()}
+        if op == "session.register":
+            if not PEER_NAME.fullmatch(a["peer"]):
+                raise ValueError("invalid peer name")
+            key = base64.b64decode(a["public_key"], validate=True)
+            if len(key) != 32:
+                raise ValueError("an Ed25519 public key is 32 bytes")
+            self.sessions[a["peer"]] = key
+            b.register_peer(a["peer"])
+            return {}
+        if op == "session.revoke":
+            self.sessions.pop(a["peer"], None)
+            for key in list(self.sel.get_map().values()):
+                if isinstance(key.data, Peer) and key.data.remote and key.data.bound == a["peer"]:
+                    self._drop(key.data)
+            return {}
+        if op == "remote.port":
+            if self.listener is None:
+                raise RuntimeError("remote sessions are not enabled")
+            return {"port": self.listener.getsockname()[1]}
         if op == "shutdown":
             self.running = False
             return {}
@@ -259,6 +306,60 @@ class BrokerServer:
         except (KeyError, ValueError):
             pass
         peer.sock.close()
+
+    def _accept_remote(self) -> None:
+        try:
+            conn, _ = self.listener.accept()
+        except OSError:
+            return
+        conn.settimeout(PEER_READ_TIMEOUT)
+        peer = Peer("", conn, remote=True, challenge=secrets.token_bytes(32))
+        try:
+            send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
+        except OSError:
+            conn.close()
+            return
+        self.sel.register(conn, selectors.EVENT_READ, peer)
+
+    def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
+        """Check a remote frame's proof. Returns the verified peer name and the request."""
+        if set(frame) != {"req", "proof"} or not isinstance(frame["req"], str):
+            raise Malformed("schema")
+        proof = frame["proof"]
+        if (not isinstance(proof, dict) or set(proof) != {"peer", "seq", "sig"}
+                or not isinstance(proof["peer"], str) or type(proof["seq"]) is not int
+                or not isinstance(proof["sig"], str)):
+            raise Malformed("schema")
+        name, seq = proof["peer"], proof["seq"]
+        key = self.sessions.get(name)
+        if key is None:
+            raise Refused("unknown_session")
+        if peer.bound is not None and peer.bound != name:
+            raise Refused("session_mismatch")
+        vulns = self.broker.vulns
+        if "unsigned_remote" not in vulns:
+            try:
+                sig = base64.b64decode(proof["sig"], validate=True)
+            except binascii.Error:
+                raise Malformed("schema") from None
+            req = frame["req"].encode("utf-8")
+            if "no_replay_check" in vulns:
+                message = signed_message(b"", 0, name, req)
+            else:
+                if seq <= peer.last_seq:
+                    raise Refused("stale_proof")
+                message = signed_message(peer.challenge, seq, name, req)
+            if not verify_signature(key, message, sig):
+                raise Refused("bad_proof")
+        peer.last_seq = max(peer.last_seq, seq)
+        peer.bound = name
+        try:
+            inner = loads_strict(frame["req"])
+        except FrameError:
+            raise Malformed("frame") from None
+        if not isinstance(inner, dict):
+            raise Malformed("frame")
+        return name, inner
 
     def _handle_peer(self, peer: Peer) -> None:
         try:
@@ -275,7 +376,15 @@ class BrokerServer:
         try:
             if msg is None:
                 raise Malformed("frame")
-            reply = self._request(peer, msg)
+            if peer.remote:
+                name, msg = self._open_remote(peer, msg)
+                reply = self._request(peer, msg, name)
+            else:
+                reply = self._request(peer, msg)
+        except Refused as r:
+            peer.malformed += 1
+            reply = {"v": VERSION, "re": None, "ok": False,
+                     "error": {"code": "denied", "reason": r.reason}}
         except Malformed as m:
             peer.malformed += 1
             reply = {"v": VERSION, "re": msg.get("id") if isinstance(msg, dict) else None,
@@ -288,7 +397,8 @@ class BrokerServer:
         if peer.malformed >= MAX_MALFORMED:
             self._drop(peer)
 
-    def _request(self, peer: Peer, msg: dict) -> dict:
+    def _request(self, peer: Peer, msg: dict, name: str | None = None) -> dict:
+        name = name or peer.name
         if set(msg) - ENVELOPE:
             raise Malformed("unknown_field")
         if msg.get("v") != VERSION:
@@ -307,7 +417,7 @@ class BrokerServer:
 
         self.current = peer
         try:
-            result = self._dispatch(peer.name, op, msg.get("handle"), args)
+            result = self._dispatch(name, op, msg.get("handle"), args)
             reply = {"v": VERSION, "re": rid, "ok": True, "result": result}
         except Denied as d:
             reply = {"v": VERSION, "re": rid, "ok": False,
@@ -361,10 +471,11 @@ def main() -> None:
     ap.add_argument("--control-fd", type=int, required=True)
     ap.add_argument("--vulns", default="")
     ap.add_argument("--ack-timeout", type=float, default=1.0)
+    ap.add_argument("--remote", action="store_true")
     args = ap.parse_args()
     control = socket.socket(fileno=args.control_fd)
     vulns = [v for v in args.vulns.split(",") if v]
-    BrokerServer(control, args.root, vulns, args.ack_timeout).serve_forever()
+    BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote).serve_forever()
 
 
 if __name__ == "__main__":

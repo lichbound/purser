@@ -17,13 +17,14 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 | Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
+| Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
 
 ## Running it (WSL2, Ubuntu 24.04)
 
 Install the system packages once, as root, so no password is needed:
 
 ```bash
-wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest
+wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest python3-cryptography
 ```
 
 Run the tests from the repository's Linux path:
@@ -49,6 +50,8 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `tests/probes/` | Code that runs inside the sandbox and tries to escape |
 | `fourth_proto/broker_server.py` | The broker as a process: wire protocol, control channel, pause points |
 | `fourth_proto/mail.py` | The mail tool's single interpretation: address grammar, composition, read-back check, and the `naive_mail` control |
+| `fourth_proto/remote.py` | What a remote session signs, and the signature check |
+| `harness/remote_client.py` | A remote agent over TCP: honest client and attacker |
 | `fourth_proto/filestore.py` | File-backed store in the layout the observer reads |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |

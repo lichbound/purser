@@ -188,6 +188,7 @@ Labels are from [note 34](../proposals/34-enforcement-and-evidence-map.md): *spe
 | Unsupported callers; lease-bound authority (T5, T6) | Partly |
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
+| Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over loopback TCP; no transport encryption |
 | Pausing on an uncertain clock | Modeled |
 | Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
 
@@ -205,14 +206,14 @@ How the evidence was checked:
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](../proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
 - **The broker is the largest trusted component,** and grows with every tool's interpretation. A possible mitigation: tool adapters as separate, untrusted processes whose output the broker checks by reading it back.
-- **The prototype** is single-threaded, untested against power loss, and has no remote-agent identity, real mail server, or human interface.
+- **The prototype** is single-threaded, untested against power loss, and has no real mail server, human interface, or transport encryption for remote sessions.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](../reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
 ## 9. Open questions
 
 | Question | Where |
 |---|---|
-| Identity for agents running on other machines (proof of possession, not bearer tokens) | [Review 62](../reviews/62-prior-art-delegated-authority.md) recommends key-bound sessions, DPoP- or UCAN-style |
+| Identity for agents running on other machines | Key-bound sessions built and tested ([report](../prototype/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
 | Concurrency: non-blocking broker, real parallel tests | Note 59 |
 | A human approval step for actions outside a task's grant | Notes 44, 59 |

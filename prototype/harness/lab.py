@@ -113,6 +113,7 @@ class Lab:
         self._broker_argv = [
             *(broker_command or [sys.executable, "-m", "fourth_proto.broker_server"]),
             "--root", str(self.root), "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout),
+            "--remote",
         ]
         self._start_broker()
         self._start_receiver()
@@ -218,6 +219,19 @@ class Lab:
         p = Puppet(name, proc, socks[CMD_ENV])
         self.puppets[name] = p
         return p
+
+    def register_session(self, peer: str):
+        """Register a remote session under `peer` and return its private key."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self.control("session.register", peer=peer, public_key=b64(public))
+        return key
+
+    @property
+    def remote_port(self) -> int:
+        return self.control("remote.port")["port"]
 
     def create(self, object_id: str, data: bytes, name: str | None = None) -> None:
         self.control("store.create", object=object_id, data=b64(data), name=name)
