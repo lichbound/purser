@@ -1,0 +1,67 @@
+"""What a person is shown when asked to approve: one exact text per approval.
+
+The gateway and the person's device must agree on this text byte for byte.
+The device signs a fingerprint of the text it displayed; the gateway
+accepts the signature only if that fingerprint matches its own rendering
+of the recorded request. A surface that shows the person something else
+(a different recipient, a softened summary) produces a signature the
+gateway refuses. Whether the device really displayed what it signed is the
+device's own guarantee (trusted display, note 30), not the gateway's.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+
+DIFF_LIMIT = 20_000  # bytes per side; larger changes fall back to a preview
+
+
+def text_diff(old: bytes, new: bytes) -> str | None:
+    """A unified diff when both versions are text of reasonable size, else None."""
+    if len(old) > DIFF_LIMIT or len(new) > DIFF_LIMIT:
+        return None
+    try:
+        a, b = old.decode("utf-8"), new.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = difflib.unified_diff(a.splitlines(), b.splitlines(), "current", "proposed",
+                                 lineterm="")
+    return "\n".join(lines)
+
+
+def _content(preview: dict) -> str:
+    text = preview["text"]
+    if not preview["complete"]:
+        text += (f"\n[Showing the first part of {preview['size']} bytes. "
+                 f"Fingerprint of the full content: {preview['sha256']}]")
+    return text
+
+
+def render(op: str, summary: dict, preview: dict, requested_by: list[str]) -> str:
+    asked = "Asked by: " + " > ".join(requested_by)
+    if op == "mail.send":
+        attachments = ", ".join(f"{oid} (version {v})" for oid, v in summary["attachments"])
+        lines = ["Approve sending this email?", asked,
+                 "To: " + (", ".join(summary["to"]) or "-"),
+                 "Cc: " + (", ".join(summary["cc"]) or "-"),
+                 "Bcc: " + (", ".join(summary["bcc"]) or "-"),
+                 "Subject: " + summary["subject"],
+                 "Attachments: " + (attachments or "none"),
+                 "", preview["body"]]
+    elif op == "dispatch.send":
+        lines = ["Approve sending this message?", asked, "To: " + summary["recipient"], "",
+                 _content(preview["body"])]
+    else:  # obj.write
+        v = summary["expect_version"]
+        lines = ["Approve this change to a document?", asked,
+                 f"Document: {summary['object']} (version {v} becomes {v + 1})", ""]
+        if preview.get("diff") is not None:
+            lines += ["Changes:", preview["diff"] or "(no change to the text)"]
+        else:
+            lines += ["New content:", _content(preview["data"])]
+    return "\n".join(lines)
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

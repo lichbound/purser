@@ -6,6 +6,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from lab_setup import INVOICE, b64, ok, reason
+from purser import display
 from purser.remote import approval_message
 
 ACCT = "acct@firm.example"
@@ -37,14 +38,14 @@ def ask(s, effect, args, peer="worker", handle=None):
     return s.p[peer].send_frame(f)
 
 
-def decide(s, peer, handle, aid, approve=True, key=None, fingerprint=None, op="mail.send"):
-    """A decision signed with `key` (the person's, by default) over the recorded effect."""
+def decide(s, peer, handle, aid, approve=True, key=None, op="mail.send", shown=None):
+    """The person's device shows the gateway's description (or `shown`) and signs it."""
     key = key or s.person_key
-    if fingerprint is None:
-        fingerprint = ok(s.p["client"].call("approval.show", s.person, approval=aid))["fingerprint"]
-    sig = key.sign(approval_message(aid, op, fingerprint, approve))
+    record = ok(s.p["client"].call("approval.show", s.person, approval=aid))
+    digest = display.digest(record["display"] if shown is None else shown)
+    sig = key.sign(approval_message(aid, op, record["fingerprint"], digest, approve))
     return s.p[peer].call("approval.decide", handle, approval=aid, approve=approve,
-                          signature=base64.b64encode(sig).decode())
+                          signature=base64.b64encode(sig).decode(), display_sha256=digest)
 
 
 def mail(**kw):
@@ -74,8 +75,7 @@ def test_the_delegating_agent_cannot_approve(make_office, vulns, blocked):
     s = make_office(vulns)
     request = ok(ask(s, "mail.send", mail()))
     aid = request["approval"]
-    r = decide(s, "service", s.agent, aid, key=Ed25519PrivateKey.generate(),
-               fingerprint=request["fingerprint"])
+    r = decide(s, "service", s.agent, aid, key=Ed25519PrivateKey.generate())
     if blocked:
         assert reason(r) in ("not_a_person", "bad_signature")
     s.p["worker"].call("mail.send", s.worker, idem="m-1", approval=aid, **mail())
@@ -99,7 +99,7 @@ def test_approval_fields_are_strict(make_office):
     s = make_office()
     aid = ok(ask(s, "mail.send", mail()))["approval"]
     r = s.p["client"].call("approval.decide", s.person, approval=aid, approve="yes",
-                           signature=b64(b"x"))
+                           signature=b64(b"x"), display_sha256="x")
     assert reason(r) == "schema"
     r = s.p["client"].call("approval.decide", s.person, approval=aid, approve=True)
     assert reason(r) == "schema"  # no signature at all
@@ -119,9 +119,10 @@ def test_approved_write_over_the_wire(make_office):
     aid = ok(ask(s, "obj.write", args, handle=writer))["approval"]
     shown = ok(s.p["client"].call("approval.show", person, approval=aid))
     assert shown["preview"]["data"]["text"] == "budget v2"
-    sig = s.person_key.sign(approval_message(aid, "obj.write", shown["fingerprint"], True))
+    digest = display.digest(shown["display"])
+    sig = s.person_key.sign(approval_message(aid, "obj.write", shown["fingerprint"], digest, True))
     ok(s.p["client"].call("approval.decide", person, approval=aid, approve=True,
-                          signature=base64.b64encode(sig).decode()))
+                          signature=base64.b64encode(sig).decode(), display_sha256=digest))
 
     r = s.p["worker"].call("obj.write", writer, object="obj-budget", expect_version=1,
                            data=b64(b"budget v2"), approval=aid)

@@ -51,7 +51,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
-from . import mail
+from . import display, mail
 from .remote import approval_message, verify_signature
 from .clock import VirtualClock
 from .journal import Journal
@@ -74,6 +74,7 @@ VULNERABILITIES = frozenset({
     "approval_unbound",   # an approval isn't bound to its requester and exact request
     "trust_adapter",      # an untrusted tool adapter's output is sent without reading it back
     "unsigned_approval",  # a decision isn't checked against the person's key
+    "unbound_display",    # the text the person was shown isn't checked against the record
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -316,6 +317,33 @@ class Broker:
 
     def register_peer(self, peer: str) -> None:
         self._peers.add(peer)
+
+    @_locked
+    def rotate_human_key(self, peer: str, public_key: bytes) -> None:
+        """Routine replacement of a person's key. Decided approvals stay valid."""
+        if peer not in self._humans:
+            raise KeyError(peer)
+        self._humans[peer] = public_key
+        with self._tx():
+            self.journal.record("person_key", protected=True, peer=peer, event="rotated")
+
+    @_locked
+    def revoke_human_key(self, peer: str) -> int:
+        """A person's key may be lost or stolen: stop their decisions until a new key
+        is enrolled, and void what they approved that hasn't been used yet. Returns
+        how many approvals were voided."""
+        if peer not in self._humans:
+            raise KeyError(peer)
+        self._humans[peer] = None
+        voided = [aid for aid, approver in self.db.execute(
+            "SELECT aid, approver FROM approvals WHERE status = 'approved'").fetchall()
+            if self._grant(approver).holder == peer]
+        with self._tx():
+            for aid in voided:
+                self.db.execute("UPDATE approvals SET status = 'voided' WHERE aid = ?", (aid,))
+            self.journal.record("person_key", protected=True, peer=peer, event="revoked",
+                                voided=voided)
+        return len(voided)
 
     def register_human(self, peer: str, public_key: bytes | None = None) -> None:
         """Mark a peer as a person's surface, the only kind that can approve.
@@ -636,20 +664,32 @@ class Broker:
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.show")
         return {"approval": aid, "op": row["op"], "status": row["status"],
                 "request": row["summary"], "preview": row["preview"],
-                "fingerprint": row["fingerprint"],
+                "fingerprint": row["fingerprint"], "display": self._display(row, requester),
                 "requested_by": [g.holder for g in self._chain(requester)],
                 "expires_in": max(0.0, row["expires_at"] - self.clock.now())}
 
     @_locked
     def approval_decide(self, peer: str, token: str, aid: str, approve: bool,
-                        signature: bytes | None = None) -> dict:
-        """A person's decision, signed with their key over this exact approval and outcome."""
+                        signature: bytes | None = None,
+                        display_sha256: str | None = None) -> dict:
+        """A person's decision, signed with their key.
+
+        The signature covers this approval, its exact effect, the fingerprint
+        of the text the person's device showed, and the outcome. The shown
+        text must be the gateway's own description of the request.
+        """
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.decide")
         if not isinstance(approve, bool):
             self._deny("malformed", "schema", peer=peer, op="approval.decide", grant=grant.gid)
+        shown = display.digest(self._display(row, requester))
+        if "unbound_display" in self.vulns and isinstance(display_sha256, str):
+            shown = display_sha256  # trust whatever the surface says it showed
+        elif display_sha256 != shown:
+            self._deny("denied", "display_mismatch", peer=peer, op="approval.decide",
+                       grant=grant.gid)
         if "unsigned_approval" not in self.vulns:
             key = self._humans.get(peer)
-            message = approval_message(aid, row["op"], row["fingerprint"], approve)
+            message = approval_message(aid, row["op"], row["fingerprint"], shown, approve)
             if (key is None or not isinstance(signature, bytes)
                     or not verify_signature(key, message, signature)):
                 self._deny("denied", "bad_signature", peer=peer, op="approval.decide",
@@ -693,7 +733,12 @@ class Broker:
             self._deny("malformed", "schema", peer=peer, op=where, grant=grant.gid)
         summary = {"object": oid, "expect_version": expect,
                    "data_sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-        return _write_fingerprint(oid, expect, data), summary, {"data": _preview(data)}
+        try:
+            diff = display.text_diff(self.store.get(oid, expect).data, data)
+        except UnknownObject:
+            diff = None
+        return (_write_fingerprint(oid, expect, data), summary,
+                {"data": _preview(data), "diff": diff})
 
     def _use_approval(self, peer: str, grant: Grant, aid, op: str, fingerprint: str):
         """Check an approval is for this requester, this operation, and exactly this effect.
@@ -730,6 +775,11 @@ class Broker:
             mark_used=mark_used,
             extra={"approval": aid, "requested_by": [g.holder for g in self._chain(grant)],
                    "requester_grant": grant.gid})
+
+    def _display(self, row: dict, requester: Grant) -> str:
+        """The exact text a person is shown for this approval."""
+        return display.render(row["op"], row["summary"], row["preview"],
+                              [g.holder for g in self._chain(requester)])
 
     def _resolve_any(self, ref, peer: str, op: str, grant: Grant) -> str:
         """Resolve an object outside this grant's scope; unknown looks like out of scope."""

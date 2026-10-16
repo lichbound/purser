@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for signed approvals, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for display binding, person keys, and TLS, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -40,6 +40,8 @@ Agents that don't share the gateway's machine connect over TCP (the `--remote` l
 
    Only then is `req` parsed, with the same strict rules as any frame, and handled as a request from `peer`. Refusals count toward the malformed-frame limit.
 5. **Revocation.** `session.revoke {"peer"}` removes the key and closes that session's open connections at once.
+
+**TLS.** With `--tls-cert` and `--tls-key`, the remote listener speaks TLS 1.3 only, and clients pin the gateway's certificate. TLS adds confidentiality and authenticates the gateway; the session proof above still decides who is speaking.
 
 Handles stay bound to the peer name, so a stolen handle needs the session's key too. A captured signed request can't be replayed on another connection (the challenge differs), or replayed or reordered on the same one (`seq`). **Not provided:** transport encryption. A real deployment would run this over TLS, because the prototype's TCP is plaintext on loopback.
 
@@ -81,8 +83,8 @@ Response:
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
-| `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
-| `approval.decide` | `{"approval", "approve": true\|false, "signature"}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key (below) |
+| `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
+| `approval.decide` | `{"approval", "approve": true\|false, "signature", "display_sha256"}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key (below) |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
 ## The mail tool
@@ -115,10 +117,10 @@ An agent that needs one effect outside its grant (a mail, a plain send, or a wri
 
 ```
 purser-approval-v1
-["<approval>","<op>","<fingerprint>","approve"|"decline"]
+["<approval>","<op>","<fingerprint>","<display_sha256>","approve"|"decline"]
 ```
 
-That's the prefix, one newline, then the array, with no trailing newline.
+That's the prefix, one newline, then the array, with no trailing newline. `display_sha256` is the SHA-256 of the exact `display` text the person's device showed, and the decision carries it too. The gateway refuses a decision (`display_mismatch`) unless it equals the fingerprint of the gateway's own description of the recorded request. So a surface that shows the person something else can't win an approval. For a write, `preview.diff` is a unified diff against the version being replaced, when both versions are text of 20,000 bytes or less.
 
 That's a JSON array with no spaces, so no field can run into the next. The fingerprint comes from `approval.show`. The gateway verifies it against that person's registered key before changing anything. A missing, forged, or reused signature is `bad_signature`, and the approval stays pending. A person registered without a key can look but not decide.
 
@@ -172,6 +174,8 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
 | `adapter.attach` | `{"tool", "timeout"?}` | Then one byte carrying the socket of an untrusted, sandboxed renderer for that tool |
 | `human.register` | `{"peer", "public_key"}` | Mark a peer as a person's surface, the only kind that can approve, with the person's Ed25519 public key (32 bytes, base64) |
+| `human.rotate` | `{"peer", "public_key"}` | Routine key rotation; decided approvals stay valid |
+| `human.revoke` | `{"peer"}` | The person's key is lost: decisions stop, and approvals they granted that are still unused are voided. Returns `{"voided"}` |
 | `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
 | `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |
 | `remote.port` | `{}` | The TCP port of the remote listener |

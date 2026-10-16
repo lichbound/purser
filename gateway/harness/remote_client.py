@@ -12,14 +12,21 @@ import base64
 import itertools
 import json
 import socket
+import ssl
 
 from purser.remote import signed_message
 from purser.wire import recv_frame, send_frame
 
 
 class RemoteClient:
-    def __init__(self, port: int, peer: str, key, timeout: float = 10.0, weak: bool = False):
+    def __init__(self, port: int, peer: str, key, timeout: float = 10.0, weak: bool = False,
+                 tls_ca=None):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        if tls_ca is not None:
+            # Pin the gateway's certificate: anything else is an impostor.
+            ctx = ssl.create_default_context(cafile=str(tls_ca))
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            self.sock = ctx.wrap_socket(self.sock, server_hostname="127.0.0.1")
         self.challenge = base64.b64decode(recv_frame(self.sock)["challenge"])
         self.peer = peer
         self.key = key

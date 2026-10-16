@@ -8,8 +8,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** approvals are now signed with the person's own key over the exact effect ([report](gateway/reports/gateway-7-signed-approvals.md)), so controlling a connection is no longer enough to approve anything. 275 tests pass.
-> - **Waiting on Matt:** pick the next step from [SPEC.md](SPEC.md) §9; rename the top-level folder when convenient; run note 44's revised reader cards with one person.
+> - **Last session (2026-10-16):** [step 8](gateway/reports/gateway-8-display-keys-tls.md). A person now signs the exact text they were shown; document changes are shown as diffs; a person's key can be rotated or revoked (revocation voids unused approvals); remote agents connect over pinned TLS 1.3. 290 tests pass.
+> - **Waiting on Matt:** run note 44's revised reader cards with one person (the one open item that needs a person); pick what's next; rename the top-level folder when convenient.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
 ## What Purser adds
@@ -22,7 +22,7 @@ Agent gateways that allow or deny each tool call, and log it, already exist. Pur
 - **One-time approvals bound to the exact effect.** When an agent needs something outside its grant, the delegating person approves that exact request, once, signing with their own key. Changed content, another agent, or a second use is refused.
 - **Attribution attached to every effect.** Each stored version and each delivered message names the decision that produced it, and that decision names the delegation chain behind it.
 
-Identity and delegation follow existing designs. Remote agents sign every request with a session key, in the style of DPoP and UCAN ([prior art](docs/reviews/62-prior-art-delegated-authority.md)).
+Identity and delegation follow existing designs. Remote agents connect over pinned TLS and sign every request with a session key, in the style of DPoP and UCAN ([prior art](docs/reviews/62-prior-art-delegated-authority.md)).
 
 ## Where it stands
 

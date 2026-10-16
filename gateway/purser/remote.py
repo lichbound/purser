@@ -35,13 +35,15 @@ def signed_message(challenge: bytes, seq: int, peer: str, req: bytes) -> bytes:
 APPROVAL_PREFIX = b"purser-approval-v1\n"
 
 
-def approval_message(aid: str, op: str, fingerprint: str, approve: bool) -> bytes:
+def approval_message(aid: str, op: str, fingerprint: str, display_sha256: str,
+                     approve: bool) -> bytes:
     """What a person's key signs to decide an approval.
 
-    A JSON array of four strings, so no field can run into the next, whatever
-    a recipient or object name contains.
+    The approval, the operation, the effect's fingerprint, the fingerprint of
+    the exact text the person was shown, and the outcome: a JSON array of
+    strings, so no field can run into the next, whatever a name contains.
     """
-    fields = [aid, op, fingerprint, "approve" if approve else "decline"]
+    fields = [aid, op, fingerprint, display_sha256, "approve" if approve else "decline"]
     return APPROVAL_PREFIX + json.dumps(fields, separators=(",", ":")).encode()
 
 

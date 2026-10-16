@@ -15,7 +15,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 275 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 290 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -172,7 +172,7 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 - the composed message is read back with a mail parser before handoff;
 - one budget unit per message, with an optional recipient cap (D14).
 
-**A person can approve one exact effect outside a grant.** An agent asks for approval of a specific mail, plain send, or document write, for an operation it already holds. The gateway records it exactly, and only the delegating person can approve it, within their own authority. The approval is single-use, expires, and is bound to that requester and that exact content ([report](gateway/reports/gateway-4-approval.md)). Agents never approve. Each decision is signed with the person's own key over the exact effect, so control of a connection alone can't approve anything ([report](gateway/reports/gateway-7-signed-approvals.md)).
+**A person can approve one exact effect outside a grant.** An agent asks for approval of a specific mail, plain send, or document write, for an operation it already holds. The gateway records it exactly, and only the delegating person can approve it, within their own authority. The approval is single-use, expires, and is bound to that requester and that exact content ([report](gateway/reports/gateway-4-approval.md)). Agents never approve. Each decision is signed with the person's own key over the exact effect **and the exact text they were shown**, so neither control of a connection nor a misleading display can win an approval ([reports](gateway/reports/gateway-8-display-keys-tls.md)). Document changes are shown as diffs. A lost key can be revoked, which voids what that person approved but hasn't been used.
 
 **Agents can see their own limits.** `handle.describe` shows a holder what its handle allows, how many sends are left, and how long it has.
 
@@ -193,7 +193,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Unsupported callers; lease-bound authority (T5, T6) | Partly |
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
-| Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over loopback TCP; no transport encryption |
+| Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Human approval: only the delegating person approves, signing with their own key; single use; bound to the requester, the operation, and the exact effect; never widens operations or creates standing authority | Enforced for mail, plain sends, and writes ([report](gateway/reports/gateway-6-approval-beyond-mail.md)) |
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
@@ -214,7 +214,7 @@ How the evidence was checked:
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](docs/proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
-- **The prototype** serializes all checks and commits under one lock, is untested against power loss, has no connection limits, and has no real mail server, human interface, or transport encryption for remote sessions.
+- **The prototype** serializes all checks and commits under one lock, is untested against power loss, has no connection limits, and has no real mail server or human interface.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
 ## 9. Open questions
@@ -223,7 +223,7 @@ How the evidence was checked:
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
-| A person's key on a device that shows what it signs (trusted display, note 30); enrolling, rotating, and revoking a person's key; a reviewable diff for large approved changes | [Signed approvals report](gateway/reports/gateway-7-signed-approvals.md) |
+| Hardware that shows what it signs (trusted display, note 30); who may enroll or revoke a person's key, and recovery after a lost device (D8); certificate issuance and renewal | [Step 8 report](gateway/reports/gateway-8-display-keys-tls.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |

@@ -30,7 +30,9 @@ import base64
 import binascii
 import queue
 import secrets
+import select
 import socket
+import ssl
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -63,7 +65,7 @@ ARGS = {
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
     "approval.request": ({"op", "args"}, set()),
     "approval.show": ({"approval"}, set()),
-    "approval.decide": ({"approval", "approve", "signature"}, set()),
+    "approval.decide": ({"approval", "approve", "signature", "display_sha256"}, set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -217,7 +219,7 @@ class Peer:
 
 class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
-                 remote: bool = False):
+                 remote: bool = False, tls: ssl.SSLContext | None = None):
         self.control = control
         self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
@@ -235,6 +237,7 @@ class BrokerServer:
         self.pauses: list[threading.Event] = []
         self._pause_lock = threading.Lock()
         self.running = True
+        self.tls = tls  # remote connections are TLS when set
         self.listener = None
         if remote:
             self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -310,6 +313,14 @@ class BrokerServer:
             b.adapters[a["tool"]] = RemoteAdapter(socket.socket(fileno=fds[0]),
                                                   float(a.get("timeout", 2.0)))
             return {}
+        if op == "human.rotate":
+            key = base64.b64decode(a["public_key"], validate=True)
+            if len(key) != 32:
+                raise ValueError("an Ed25519 public key is 32 bytes")
+            b.rotate_human_key(a["peer"], key)
+            return {}
+        if op == "human.revoke":
+            return {"voided": b.revoke_human_key(a["peer"])}
         if op == "human.register":
             key = base64.b64decode(a["public_key"], validate=True)
             if len(key) != 32:
@@ -407,13 +418,20 @@ class BrokerServer:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
+            # The TLS handshake happens on its own thread, so a slow client can't hold up accepts.
+            threading.Thread(target=self._open_remote_connection, args=(conn,), daemon=True).start()
+
+    def _open_remote_connection(self, conn: socket.socket) -> None:
+        try:
+            if self.tls is not None:
+                conn.settimeout(PEER_READ_TIMEOUT)
+                conn = self.tls.wrap_socket(conn, server_side=True)
             peer = Peer("", conn, remote=True, challenge=secrets.token_bytes(32))
-            try:
-                send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
-            except OSError:
-                conn.close()
-                continue
-            self._start_peer(peer)
+            send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
+        except (OSError, ssl.SSLError):
+            conn.close()
+            return
+        self._start_peer(peer)
 
     def _serve_peer(self, peer: Peer) -> None:
         try:
@@ -424,11 +442,16 @@ class BrokerServer:
 
     def _next_frame(self, peer: Peer):
         """Wait as long as needed for a frame to start; then it must arrive promptly."""
-        peer.sock.settimeout(None)
-        if not peer.sock.recv(1, socket.MSG_PEEK):
-            raise EOFError
-        peer.sock.settimeout(PEER_READ_TIMEOUT)
-        return recv_frame(peer.sock)
+        sock = peer.sock
+        # TLS sockets can't peek, so wait for readability instead. Data a TLS
+        # socket has already decrypted counts as ready.
+        if not (isinstance(sock, ssl.SSLSocket) and sock.pending()):
+            try:
+                select.select([sock], [], [])
+            except (ValueError, OSError):
+                raise EOFError from None
+        sock.settimeout(PEER_READ_TIMEOUT)
+        return recv_frame(sock)
 
     def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
         """Check a remote frame's proof. Returns the verified peer name and the request."""
@@ -580,7 +603,8 @@ class BrokerServer:
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":
             return b.approval_decide(name, handle, a["approval"], a["approve"],
-                                     base64.b64decode(a["signature"], validate=True))
+                                     base64.b64decode(a["signature"], validate=True),
+                                     a["display_sha256"])
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
         raise Malformed("schema")
@@ -593,10 +617,17 @@ def main() -> None:
     ap.add_argument("--vulns", default="")
     ap.add_argument("--ack-timeout", type=float, default=1.0)
     ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--tls-cert", type=Path)
+    ap.add_argument("--tls-key", type=Path)
     args = ap.parse_args()
+    tls = None
+    if args.tls_cert:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_3
+        tls.load_cert_chain(args.tls_cert, args.tls_key)
     control = socket.socket(fileno=args.control_fd)
     vulns = [v for v in args.vulns.split(",") if v]
-    BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote).serve_forever()
+    BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls).serve_forever()
 
 
 if __name__ == "__main__":

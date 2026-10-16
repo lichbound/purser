@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from purser.broker import Broker, Denied
+from purser import display
 from purser.remote import approval_message
 from purser.clock import VirtualClock
 from purser.journal import Journal
@@ -64,13 +65,21 @@ class Office:
         self.writer = b.derive("service", self.service, for_peer="writer", ops={"read", "write"},
                                objects={INVOICE}, expires_in=1500)
 
-    def decide(self, peer, token, aid, approve, key=None):
-        """Decide as `peer`, signing with that person's key (or `key`, or none)."""
+    def shown(self, aid):
+        """The gateway's description of an approval, as an honest device would show it."""
+        row = self.broker._approval(aid)
+        return self.broker._display(row, self.broker._grant(row["requester"]))
+
+    def decide(self, peer, token, aid, approve, key=None, shown=None):
+        """Decide as `peer`: the device shows `shown` (the gateway's description by
+        default), then signs with that person's key (or `key`, or none)."""
         row = self.broker._approval(aid)
         key = key or self.keys.get(peer)
-        sig = (key.sign(approval_message(aid, row["op"], row["fingerprint"], approve))
+        text = shown if shown is not None else (self.shown(aid) if row else "")
+        digest = display.digest(text)
+        sig = (key.sign(approval_message(aid, row["op"], row["fingerprint"], digest, approve))
                if key and row else None)
-        return self.broker.approval_decide(peer, token, aid, approve, sig)
+        return self.broker.approval_decide(peer, token, aid, approve, sig, digest)
 
     def ask_for(self, op, args, who="worker", token=None):
         return self.broker.approval_request(who, token or self.worker, op, args)["approval"]
@@ -398,7 +407,8 @@ def test_a_compromised_surface_cannot_approve_without_the_key(vulns, blocked):
     o = Office(vulns)
     aid = o.ask()
     try:
-        o.broker.approval_decide("person", o.person, aid, True, None)
+        o.broker.approval_decide("person", o.person, aid, True, None,
+                                 display.digest(o.shown(aid)))
         o.send(aid)
     except Denied as exc:
         assert exc.reason == "bad_signature"
@@ -418,23 +428,27 @@ def test_a_signature_is_for_one_approval_and_one_outcome(o):
     first, second = o.ask(), o.ask()
     row = o.broker._approval(first)
     approve_first = o.keys["person"].sign(
-        approval_message(first, row["op"], row["fingerprint"], True))
+        approval_message(first, row["op"], row["fingerprint"], display.digest(o.shown(first)), True))
+    second_shown = display.digest(o.shown(second))
     decline_second = o.keys["person"].sign(approval_message(
-        second, "mail.send", o.broker._approval(second)["fingerprint"], False))
+        second, "mail.send", o.broker._approval(second)["fingerprint"], second_shown, False))
     # Reusing the first approval's signature on the second:
     assert denied(o.broker.approval_decide, "person", o.person, second, True,
-                  approve_first) == "bad_signature"
+                  approve_first, second_shown) == "bad_signature"
     # Turning a signed "decline" into "approve":
     assert denied(o.broker.approval_decide, "person", o.person, second, True,
-                  decline_second) == "bad_signature"
+                  decline_second, second_shown) == "bad_signature"
     assert o.broker._approval(second)["status"] == "pending"
 
 
 def test_a_signature_over_a_different_effect_fails(o):
     """If what the person signed isn't what the gateway recorded, nothing is approved."""
     aid = o.ask()
-    wrong = o.keys["person"].sign(approval_message(aid, "mail.send", "mail:something-else", True))
-    assert denied(o.broker.approval_decide, "person", o.person, aid, True, wrong) == "bad_signature"
+    shown = display.digest(o.shown(aid))
+    wrong = o.keys["person"].sign(
+        approval_message(aid, "mail.send", "mail:something-else", shown, True))
+    assert denied(o.broker.approval_decide, "person", o.person, aid, True, wrong,
+                  shown) == "bad_signature"
 
 
 def test_a_person_registered_without_a_key_can_look_but_not_decide(o):
@@ -448,5 +462,107 @@ def test_a_person_registered_without_a_key_can_look_but_not_decide(o):
 def test_show_gives_the_person_what_they_sign(o):
     aid = o.ask()
     shown = o.broker.approval_show("person", o.person, aid)
-    sig = o.keys["person"].sign(approval_message(aid, shown["op"], shown["fingerprint"], True))
-    assert o.broker.approval_decide("person", o.person, aid, True, sig) == {"status": "approved"}
+    digest = display.digest(shown["display"])
+    sig = o.keys["person"].sign(
+        approval_message(aid, shown["op"], shown["fingerprint"], digest, True))
+    assert o.broker.approval_decide("person", o.person, aid, True, sig,
+                                    digest) == {"status": "approved"}
+
+
+# ---- what the person is shown is part of what they sign ----------------------
+
+@pytest.mark.parametrize("vulns, blocked", [((), True), (("unbound_display",), False)],
+                         ids=["real", "unbound_display"])
+def test_a_misleading_display_cannot_win_an_approval(vulns, blocked):
+    """A compromised surface shows the person a harmless description of a mail
+    that really goes to the boss. The person's device signs what it showed."""
+    o = Office(vulns)
+    aid = o.ask(to=(BOSS,))
+    harmless = o.shown(aid).replace(f"To: {BOSS}", f"To: {ACCT}")
+    assert harmless != o.shown(aid)
+    try:
+        o.decide("person", o.person, aid, True, shown=harmless)
+        o.send(aid)
+    except Denied as exc:
+        assert exc.reason == "display_mismatch"
+    assert (o.delivered() == []) == blocked
+
+
+def test_a_decision_without_the_displayed_text_is_refused(o):
+    aid = o.ask()
+    row = o.broker._approval(aid)
+    shown = display.digest(o.shown(aid))
+    sig = o.keys["person"].sign(approval_message(aid, row["op"], row["fingerprint"], shown, True))
+    assert denied(o.broker.approval_decide, "person", o.person, aid, True, sig,
+                  None) == "display_mismatch"
+
+
+def test_the_mail_description_shows_everything_that_matters(o):
+    aid = o.ask(to=(BOSS,), attachments=[{"object": INVOICE}])
+    text = o.broker.approval_show("person", o.person, aid)["display"]
+    for part in ("Approve sending this email?", "Asked by: person > service > worker",
+                 f"To: {BOSS}", "Cc: -", "Bcc: -", "Subject: Invoice 4471",
+                 f"Attachments: {INVOICE} (version 1)", "Summary attached."):
+        assert part in text, part
+
+
+def test_a_write_is_shown_as_a_diff(o):
+    o.broker.write("person", o.person, BUDGET, 1, b"rent: 1200\nfood: 400\ntravel: 150\n")
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 2,
+                                  "data": b"rent: 1200\nfood: 450\ntravel: 150\n"},
+                    who="writer", token=o.writer)
+    shown = o.broker.approval_show("person", o.person, aid)
+    assert "-food: 400" in shown["preview"]["diff"] and "+food: 450" in shown["preview"]["diff"]
+    assert "Changes:" in shown["display"] and "+food: 450" in shown["display"]
+    assert "version 2 becomes 3" in shown["display"]
+
+
+def test_binary_or_large_changes_fall_back_to_a_marked_preview(o):
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"\xff\xfe" * 5000},
+                    who="writer", token=o.writer)
+    shown = o.broker.approval_show("person", o.person, aid)
+    assert shown["preview"]["diff"] is None
+    assert "New content:" in shown["display"]
+    assert "Showing the first part of 10000 bytes" in shown["display"]
+    assert shown["preview"]["data"]["sha256"] in shown["display"]
+
+
+# ---- a person's key over time -----------------------------------------------
+
+def new_key(o, peer):
+    key = Ed25519PrivateKey.generate()
+    o.broker.rotate_human_key(peer, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    old, o.keys[peer] = o.keys.get(peer), key
+    return old
+
+
+def test_rotation_replaces_the_key_and_keeps_decided_approvals(o):
+    decided = o.ask()
+    o.decide("person", o.person, decided, True)
+    old = new_key(o, "person")
+    pending = o.ask(body="Another message.")
+    assert denied(o.decide, "person", o.person, pending, True, old) == "bad_signature"
+    assert o.decide("person", o.person, pending, True) == {"status": "approved"}
+    assert o.send(decided, idem="m-1") == "accepted"  # approved before rotation, still good
+
+
+def test_revoking_a_lost_key_voids_unused_approvals_and_stops_decisions(o):
+    used, unused, pending = o.ask(), o.ask(body="Second."), o.ask(body="Third.")
+    o.decide("person", o.person, used, True)
+    o.decide("person", o.person, unused, True)
+    assert o.send(used, idem="m-1") == "accepted"
+
+    assert o.broker.revoke_human_key("person") == 1  # only the unused approval
+    assert denied(o.send, unused, body="Second.", idem="m-2") == "not_approved"
+    assert denied(o.decide, "person", o.person, pending, True) == "bad_signature"
+    assert len(o.delivered()) == 1  # what already happened stays on the record
+
+    new_key(o, "person")  # enrolling a new key restores decisions
+    assert o.decide("person", o.person, pending, True) == {"status": "approved"}
+
+
+def test_revocation_only_voids_that_persons_approvals(o):
+    aid = o.ask()
+    o.decide("person", o.person, aid, True)
+    assert o.broker.revoke_human_key("person2") == 0
+    assert o.send(aid) == "accepted"

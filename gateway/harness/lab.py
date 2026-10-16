@@ -29,6 +29,35 @@ def b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
+def make_certificate(directory: Path, name: str = "gateway") -> tuple[Path, Path]:
+    """A self-signed certificate for 127.0.0.1, written as PEM files. Returns (cert, key)."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"purser-{name}")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    cert_path, key_path = directory / f"{name}-cert.pem", directory / f"{name}-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                           serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return cert_path, key_path
+
+
 class LabError(Exception):
     pass
 
@@ -103,7 +132,7 @@ class Puppet:
 
 class Lab:
     def __init__(self, root: Path, vulns=(), ack_timeout: float = 0.5,
-                 broker_command: list[str] | None = None):
+                 broker_command: list[str] | None = None, tls: bool = False):
         self.root = Path(root)
         self.observer = Observer(self.root)
         self._ids = itertools.count(1)
@@ -116,6 +145,11 @@ class Lab:
             "--root", str(self.root), "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout),
             "--remote",
         ]
+        self.tls_ca: Path | None = None  # the gateway's certificate, for clients to pin
+        if tls:
+            cert, key = make_certificate(self.root)
+            self._broker_argv += ["--tls-cert", str(cert), "--tls-key", str(key)]
+            self.tls_ca = cert
         self._start_broker()
         self._start_receiver()
 
@@ -248,6 +282,15 @@ class Lab:
         key = Ed25519PrivateKey.generate()
         public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         self.control("human.register", peer=peer, public_key=b64(public))
+        return key
+
+    def rotate_person(self, peer: str):
+        """Give `peer` a new key (routine rotation); return the new private key."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        self.control("human.rotate", peer=peer, public_key=b64(public))
         return key
 
     def register_session(self, peer: str):
