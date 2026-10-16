@@ -43,11 +43,11 @@
 
 **A retry of an approved send was refused** as `not_approved`. The approval was checked before the retry check, and by then it was marked used. That would have broken exactly what retries are for, such as recovering from a lost acknowledgment. Now the approval is checked under the lock just before commit, after the retry check, so a retry returns its original status.
 
-## Defaults for Matt to confirm
+## Defaults, confirmed by Matt (D18, D19)
 
-These follow the accepted rules (agents never grant authority; human interface actions come from a person), but the specifics are choices:
+These follow the accepted rules (agents never grant authority; human interface actions come from a person). Matt confirmed all five on 2026-10-16:
 
-1. **Who may approve:** a person's surface holding an *ancestor* of the requester's grant. That's the person who delegated, directly or through agents. Not any person, and never an agent.
+1. **Who may approve:** a person's surface holding an *ancestor* of the requester's grant. That's the person who delegated, directly or through agents. Not any person, and never an agent. A parent agent that wants its worker to do something within its own scope delegates a narrow handle instead (D18).
 2. **Scope:** an approver can approve only what their own grant could do. The approval doesn't create authority.
 3. **Who pays:** the approver's budget, because the approval is the approver's authority applied once.
 4. **Lifetime:** 5 minutes from the request, measured in elapsed time.

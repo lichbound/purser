@@ -70,6 +70,7 @@
 | 2026-10-15 | D16: the agent gateway is named **Purser**. Remit and Reeve were set aside because existing agent tools use them; a full trademark screen is still needed before any public release. | Matt |
 | 2026-10-15 | D17: the repository is organized gateway-first. The code is in `gateway/`, the Python package is `purser`, the specification is `SPEC.md`, and the numbered design notes move under `docs/` as background. | Matt |
 | 2026-10-16 | D18: only a person who delegated (directly or through agents) can approve an effect outside an agent's grant. A parent agent never approves; to let a worker do something within its own scope, it delegates a narrow handle instead. | Matt |
+| 2026-10-16 | D19: approval defaults confirmed. An approver can approve only what their own grant could do; the approver's budget pays; a request for approval lapses after 5 minutes of elapsed time; and both the approver's and the requester's grants must stay live through the send, so a stopped task can't use its approval. | Matt |
 
 ## Dispositions
 
