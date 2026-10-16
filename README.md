@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-04):** recorded Matt's acceptance of every recommendation in the [decision sheet](design/57-decision-sheet.md) (notes 07 and 03, plus status headers on 43 notes), and wrote the [test plan](design/58-test-plan.md).
-> - **Waiting on Matt:** run note 44's reader cards; decide whether to start building (note 58, phase 0), including WSL2 versus a VM. Language is decided: Python, with a language-neutral protocol (2026-10-15).
-> - **Next session:** if Matt says build, start note 58 phase 0 in `prototype/`. Otherwise, write the distilled spec from review 56. Don't add new proposal notes.
+> - **Last session (2026-10-15):** Python chosen; Ubuntu 24.04 set up under WSL2; [prototype](prototype/README.md) phase 0 done. The sandbox smoke test passes, and its unconfined control is caught.
+> - **Waiting on Matt:** run note 44's reader cards; give the go-ahead for phase 1 (the broker model).
+> - **Next session:** on the go-ahead, start note 58 phase 1 in `prototype/`. Run tests with `wsl -d Ubuntu-24.04`, as described in the prototype README. Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 

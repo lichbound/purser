@@ -8,7 +8,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 
 | Phase | State |
 |---|---|
-| 0. Setup | Scaffold written; sandbox smoke test **not yet run** |
+| 0. Setup | **Done 2026-10-15.** Smoke test passes under WSL2 (kernel 6.18, Ubuntu 24.04, bubblewrap 0.9.0, unprivileged user). The unconfined control is caught |
 | 1–6 | Not started |
 
 ## Running it (WSL2, Ubuntu 24.04)
@@ -34,5 +34,5 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `protocol.md` | Wire protocol, the only interface between processes |
 | `fourth_proto/wire.py` | Frame encoding |
 | `fourth_proto/sandbox.py` | bubblewrap launcher: no network, no host filesystem, one inherited socket |
-| `tests/test_sandbox_smoke.py` | Phase 0 exit check, with independent host-side evidence |
+| `tests/test_sandbox_smoke.py` | Phase 0 exit check, with independent host-side evidence, plus an unconfined control that must be caught |
 | `tests/probes/` | Code that runs inside the sandbox and tries to escape |

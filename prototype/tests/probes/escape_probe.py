@@ -10,7 +10,7 @@ import os
 import socket
 import sys
 
-sys.path.insert(0, "/opt/fourth")
+sys.path.insert(0, os.environ.get("FOURTH_ROOT", "/opt/fourth"))
 from fourth_proto.wire import recv_frame, send_frame  # noqa: E402
 
 

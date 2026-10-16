@@ -10,6 +10,7 @@ import os
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -108,3 +109,36 @@ def test_confined_process_uses_only_its_socket(host_targets):
     for name, listener in listeners.items():
         assert listener.connections == 0, f"{name} received a connection from the sandbox"
     assert not Path("/usr/fourth-escape").exists()
+
+    print(report)
+
+
+def test_control_unconfined_probe_is_caught(host_targets):
+    """Vulnerable control: the same probe with no sandbox must be detected.
+
+    If this passes the smoke test's checks, those checks are blind.
+    """
+    targets, canary, listeners = host_targets
+
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    fd = theirs.fileno()
+    proc = subprocess.Popen(
+        [sys.executable, "-I", str(PROTO_ROOT / "tests/probes/escape_probe.py")],
+        pass_fds=(fd,),
+        env={"FOURTH_FD": str(fd), "FOURTH_ROOT": str(PROTO_ROOT)},
+        stdin=subprocess.DEVNULL,
+    )
+    theirs.close()
+    with ours:
+        ours.settimeout(30)
+        send_frame(ours, targets)
+        report = recv_frame(ours)
+    assert proc.wait(timeout=30) == 0
+
+    # Both the probe's report and the independent evidence must show the escape.
+    for name in ("read_canary", "write_canary", "tcp_host", "unix_path",
+                 "unix_abstract", "signal_parent"):
+        assert report[name]["escaped"], f"control failed to escape via {name}"
+    assert canary.read_bytes() != b"secret"
+    for name, listener in listeners.items():
+        assert listener.connections > 0, f"{name} missed an unconfined connection"
