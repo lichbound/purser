@@ -1,9 +1,0 @@
-[project]
-name = "fourth-proto"
-version = "0.0.1"
-description = "Service-authority experiment for Fourth OS (design note 58)"
-requires-python = ">=3.12"
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["."]

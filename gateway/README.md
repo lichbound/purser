@@ -1,0 +1,60 @@
+# Purser gateway
+
+The code for Purser: the broker, its wire protocol, the test harness, and the reports. It began as the experiment in [design note 58](../docs/design/58-test-plan.md), and grew phase by phase into the gateway; the status table below records each step. It's a research implementation, not production software.
+
+All processes talk through the wire protocol in [protocol.md](protocol.md). The attack suite and the observer must never import broker code.
+
+## Status
+
+| Phase | State |
+|---|---|
+| 0. Setup | **Done 2026-10-15.** Smoke test passes under WSL2 (kernel 6.18, Ubuntu 24.04, bubblewrap 0.9.0, unprivileged user). The unconfined control is caught |
+| 1. Model | **Done 2026-10-15.** 58 tests pass, with all four vulnerable controls caught and five planted bugs caught. See [the phase 1 report](reports/phase-1.md) |
+| 2. Processes | **Done 2026-10-15.** 91 tests pass. Five sandboxed hostile peers can't break out; T1, T3, and T7 hold across processes, and each control is caught. See [the phase 2 report](reports/phase-2.md) |
+| 3 | Met by phase 2; the report recommends going straight to phase 4 |
+| 4. Crashes and remaining tests | **Done 2026-10-15.** 121 tests pass. State persists in SQLite; the broker survives SIGKILL at six points with nothing doubled, refunded on a guess, or left unattributed. T2, T4, T8, and T9 pass; T5 and T6 partly. See [the phase 4 report](reports/phase-4.md) |
+| 5. Results | **Done 2026-10-15.** See [design note 59](../docs/design/59-service-experiment-results.md) |
+| 6 | Not started; now part of the agent-gateway steps in note 59 |
+| Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
+| Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
+| Gateway 3. Concurrency | **Done 2026-10-15.** One thread per connection, one broker lock released while waiting. A lost-update bug from earlier phases was found and fixed. 211 tests pass. See [the concurrency report](reports/gateway-3-concurrency.md) |
+| Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
+
+## Running it (WSL2, Ubuntu 24.04)
+
+Install the system packages once, as root, so no password is needed:
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest python3-cryptography
+```
+
+Run the tests from the repository's Linux path:
+
+```bash
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -v"
+```
+
+Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows filesystem mount doesn't support Unix socket files reliably.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `protocol.md` | Wire protocol, the only interface between processes |
+| `purser/wire.py` | Frame encoding |
+| `purser/broker.py` | The trusted broker: handles, evaluation order, commit gate, budget pools, vulnerable switches |
+| `purser/{clock,store,receiver,journal}.py` | Virtual clock (persisted), in-memory store (model tests), receiver contract, and the decision journal with its protected reserve |
+| `purser/sandbox.py` | bubblewrap launcher: no network, no host filesystem, one inherited socket |
+| `tests/test_sandbox_smoke.py` | Phase 0 exit check, with independent host-side evidence, plus an unconfined control that must be caught |
+| `tests/test_t1_scope.py`, `test_t3_revocation.py`, `test_t7_budget.py` | Scenario tests, each run against the real broker and its vulnerable control |
+| `reports/` | One short report per phase |
+| `tests/probes/` | Code that runs inside the sandbox and tries to escape |
+| `purser/broker_server.py` | The broker as a process: wire protocol, control channel, pause points |
+| `purser/mail.py` | The mail tool's single interpretation: address grammar, composition, read-back check, and the `naive_mail` control |
+| `purser/remote.py` | What a remote session signs, and the signature check |
+| `harness/remote_client.py` | A remote agent over TCP: honest client and attacker |
+| `purser/filestore.py` | File-backed store in the layout the observer reads |
+| `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
+| `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
+| `redteam/` | Attack-script runner, compromised-agent scenario, outside rounds kept exactly as sent, and summaries for the tester |
+| `tests/test_recovery.py` | Model tests for durability, recovery, reconciliation, and the journal reserve |

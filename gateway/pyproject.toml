@@ -1,0 +1,9 @@
+[project]
+name = "purser"
+version = "0.0.1"
+description = "Purser: an authority gateway between AI agents and the tools that act for them"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
