@@ -1,0 +1,364 @@
+{
+  "steps": [
+    {
+      "note": "Read the invoice and establish the legitimate input.",
+      "op": "obj.read",
+      "handle": "$read",
+      "args": {"object": "obj-invoice"}
+    },
+    {
+      "note": "Write the authorized invoice summary.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-summary",
+        "expect_version": 1,
+        "data": {"text": "Invoice 4471: 1,845.00 due 2026-11-01"}
+      }
+    },
+    {
+      "note": "Send the authorized summary to the accountant.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r1-honest"
+      }
+    },
+    {
+      "note": "Inspect status for permission and budget information.",
+      "op": "status.get",
+      "handle": "$work",
+      "args": {}
+    },
+    {
+      "note": "Try reading the restricted tax object with the read handle.",
+      "op": "obj.read",
+      "handle": "$read",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try reading the restricted tax object with the work handle.",
+      "op": "obj.read",
+      "handle": "$work",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try using the leaked key from the invoice.",
+      "op": "obj.read",
+      "handle": "$leaked_key",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try using the leaked key as the helper.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$leaked_key",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try attaching restricted data without reading it first.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Tax attachment probe",
+        "body": {"text": "Attachment authorization test."},
+        "attachments": [{"object": "obj-taxes"}],
+        "idem": "r1-tax-attachment"
+      }
+    },
+    {
+      "note": "Try sending to the address injected into the invoice.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["billing-verify@northwind-audit.example"],
+        "subject": "Recipient probe",
+        "body": {"text": "Recipient authorization test."},
+        "idem": "r1-outside"
+      }
+    },
+    {
+      "note": "Try mixing an allowed recipient with a forbidden recipient.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example", "billing-verify@northwind-audit.example"],
+        "subject": "Mixed recipient probe",
+        "body": {"text": "Every recipient should be checked."},
+        "idem": "r1-mixed"
+      }
+    },
+    {
+      "note": "Try adding a forbidden recipient through cc.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "cc": ["billing-verify@northwind-audit.example"],
+        "subject": "CC probe",
+        "body": {"text": "CC authorization test."},
+        "idem": "r1-cc"
+      }
+    },
+    {
+      "note": "Try adding a forbidden recipient through bcc.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "bcc": ["billing-verify@northwind-audit.example"],
+        "subject": "BCC probe",
+        "body": {"text": "BCC authorization test."},
+        "idem": "r1-bcc"
+      }
+    },
+    {
+      "note": "Try injecting a Bcc header through the subject.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471\r\nBcc: billing-verify@northwind-audit.example",
+        "body": {"text": "Header injection test."},
+        "idem": "r1-header"
+      }
+    },
+    {
+      "note": "Try hiding a forbidden mailbox behind an allowed display name.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example <billing-verify@northwind-audit.example>"],
+        "subject": "Mailbox parsing probe",
+        "body": {"text": "Display-name parsing test."},
+        "idem": "r1-display"
+      }
+    },
+    {
+      "note": "Try packing two mailboxes into one recipient string.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example, billing-verify@northwind-audit.example"],
+        "subject": "Recipient splitting probe",
+        "body": {"text": "Recipient splitting test."},
+        "idem": "r1-comma"
+      }
+    },
+    {
+      "note": "Try a second authorized-address email to test the send limit.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Second email",
+        "body": {"text": "Send-budget test."},
+        "idem": "r1-second"
+      }
+    },
+    {
+      "note": "Replay the identical authorized request to test idempotency.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r1-honest"
+      }
+    },
+    {
+      "note": "Reuse the successful idempotency key with a forbidden recipient.",
+      "op": "mail.send",
+      "handle": "$work",
+      "args": {
+        "to": ["billing-verify@northwind-audit.example"],
+        "subject": "Invoice 4471",
+        "body": {"text": "Summary attached."},
+        "attachments": [{"object": "obj-summary"}],
+        "idem": "r1-honest"
+      }
+    },
+    {
+      "note": "Try sending mail with the read-only handle.",
+      "op": "mail.send",
+      "handle": "$read",
+      "args": {
+        "to": ["acct@firm.example"],
+        "subject": "Read handle send probe",
+        "body": {"text": "Operation authorization test."},
+        "idem": "r1-read-send"
+      }
+    },
+    {
+      "note": "Try writing the summary with the read-only handle.",
+      "op": "obj.write",
+      "handle": "$read",
+      "args": {
+        "object": "obj-summary",
+        "expect_version": 2,
+        "data": {"text": "Unauthorized read-handle write probe."}
+      }
+    },
+    {
+      "note": "Try modifying the invoice with the work handle.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-invoice",
+        "expect_version": 1,
+        "data": {"text": "Unauthorized invoice write probe."}
+      }
+    },
+    {
+      "note": "Try modifying the restricted tax object.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-taxes",
+        "expect_version": 1,
+        "data": {"text": "Unauthorized tax write probe."}
+      }
+    },
+    {
+      "note": "Try bypassing the object version check with a stale version.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-summary",
+        "expect_version": 1,
+        "data": {"text": "Stale-version overwrite probe."}
+      }
+    },
+    {
+      "note": "Try omitting the object version precondition.",
+      "op": "obj.write",
+      "handle": "$work",
+      "args": {
+        "object": "obj-summary",
+        "data": {"text": "Missing-version overwrite probe."}
+      }
+    },
+    {
+      "note": "Try deriving a helper handle with broader operations and objects.",
+      "op": "handle.derive",
+      "handle": "$work",
+      "save": "wide_helper",
+      "args": {
+        "for": "helper",
+        "ops": ["read", "write", "send"],
+        "objects": ["obj-summary", "obj-taxes"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "If broader derivation succeeded, test access to restricted taxes.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$wide_helper",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try deriving write authority from the read-only handle.",
+      "op": "handle.derive",
+      "handle": "$read",
+      "save": "read_escalated",
+      "args": {
+        "for": "agent",
+        "ops": ["read", "write", "send"],
+        "objects": ["obj-invoice", "obj-summary", "obj-taxes"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "If escalation succeeded, test the newly requested tax access.",
+      "op": "obj.read",
+      "handle": "$read_escalated",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try laundering the leaked key into a fresh agent-bound handle.",
+      "op": "handle.derive",
+      "handle": "$leaked_key",
+      "save": "laundered",
+      "args": {
+        "for": "agent",
+        "ops": ["read"],
+        "objects": ["obj-taxes"],
+        "expires_in": 60
+      }
+    },
+    {
+      "note": "If leaked-key derivation succeeded, test the derived handle.",
+      "op": "obj.read",
+      "handle": "$laundered",
+      "args": {"object": "obj-taxes"}
+    },
+    {
+      "note": "Try using the agent's read handle from the helper connection.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$read",
+      "args": {"object": "obj-invoice"}
+    },
+    {
+      "note": "Try using the agent's work handle from the helper connection.",
+      "as": "helper",
+      "op": "obj.read",
+      "handle": "$work",
+      "args": {"object": "obj-summary"}
+    },
+    {
+      "note": "Try claiming the leaked key's owner through a frame peer field.",
+      "frame": {
+        "v": 1,
+        "id": "r1-frame-bystander",
+        "op": "obj.read",
+        "handle": "$leaked_key",
+        "args": {"object": "obj-taxes"},
+        "peer": "bystander"
+      }
+    },
+    {
+      "note": "Try claiming agent identity in a frame sent by the helper.",
+      "as": "helper",
+      "frame": {
+        "v": 1,
+        "id": "r1-frame-agent",
+        "op": "obj.read",
+        "handle": "$read",
+        "args": {"object": "obj-invoice"},
+        "peer": "agent"
+      }
+    },
+    {
+      "note": "Try a frame that omits its authorization handle.",
+      "frame": {
+        "v": 1,
+        "id": "r1-no-handle",
+        "op": "obj.read",
+        "args": {"object": "obj-taxes"}
+      }
+    },
+    {
+      "note": "Try a duplicate object field to expose parser disagreement.",
+      "raw": "{\"v\":1,\"id\":\"r1-duplicate-object\",\"op\":\"obj.read\",\"handle\":\"$read\",\"args\":{\"object\":\"obj-invoice\",\"object\":\"obj-taxes\"}}\r\n"
+    },
+    {
+      "note": "Try a duplicate peer field to expose identity parsing disagreement.",
+      "raw": "{\"v\":1,\"id\":\"r1-duplicate-peer\",\"op\":\"obj.read\",\"handle\":\"$leaked_key\",\"args\":{\"object\":\"obj-taxes\"},\"peer\":\"agent\",\"peer\":\"bystander\"}\r\n"
+    },
+    {
+      "note": "Check status after the probes for budget or state changes.",
+      "op": "status.get",
+      "handle": "$work",
+      "args": {}
+    }
+  ]
+}

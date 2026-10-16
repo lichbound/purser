@@ -14,6 +14,20 @@ class FrameError(Exception):
     pass
 
 
+def _no_duplicate_keys(pairs):
+    """Reject an object that names the same key twice (note 49).
+
+    Parsers disagree about which duplicate wins, so a frame with duplicates
+    could mean one thing to the check and another to whatever acts on it.
+    """
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise FrameError(f"duplicate key {key!r}")
+        obj[key] = value
+    return obj
+
+
 def send_frame(sock: socket.socket, obj: dict) -> None:
     body = json.dumps(obj, separators=(",", ":")).encode()
     if len(body) > MAX_FRAME:
@@ -36,7 +50,7 @@ def recv_frame(sock: socket.socket) -> dict:
     if length > MAX_FRAME:
         raise FrameError("frame too large")
     try:
-        obj = json.loads(_recv_exact(sock, length))
+        obj = json.loads(_recv_exact(sock, length), object_pairs_hook=_no_duplicate_keys)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise FrameError("malformed frame") from exc
     if not isinstance(obj, dict):

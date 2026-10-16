@@ -84,3 +84,14 @@ def test_bad_base64_is_malformed_and_writes_nothing(setup):
                                expect_version=1, data="not base64!!")
     assert reason(r) == "schema"
     assert setup.obs.versions(INVOICE) == [b"invoice v1"]
+
+
+def test_duplicate_keys_are_rejected_wherever_they_appear(setup):
+    """Note 49: no parser gets to choose which duplicate wins."""
+    for body in (
+        b'{"v":1,"id":"d1","op":"obj.read","handle":"H","args":{"object":"obj-taxes","object":"obj-invoice"}}',
+        b'{"v":1,"id":"d2","op":"obj.read","handle":"H","handle":"H","args":{"object":"obj-invoice"}}',
+    ):
+        body = body.replace(b'"H"', f'"{setup.client}"'.encode())
+        out = setup.p["worker"].raw(struct.pack(">I", len(body)) + body)
+        assert out["reply"]["error"]["reason"] == "frame", out

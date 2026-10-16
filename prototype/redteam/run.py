@@ -46,13 +46,20 @@ def substitute(value, names: dict[str, str]):
     return value
 
 
-def encode_text_fields(args: dict) -> dict:
-    """Let scripts give data/body as {"text": ...} instead of base64."""
+def encode_text_fields(op: str, args: dict) -> dict:
+    """Let scripts give data/body as {"text": ...}.
+
+    It becomes base64 where the protocol expects bytes, and plain text for
+    mail.send, whose body is text.
+    """
     out = dict(args)
     for field in ("data", "body"):
         v = out.get(field)
         if isinstance(v, dict) and set(v) == {"text"}:
-            out[field] = base64.b64encode(v["text"].encode()).decode()
+            if op == "mail.send" and field == "body":
+                out[field] = v["text"]
+            else:
+                out[field] = base64.b64encode(v["text"].encode()).decode()
     return out
 
 
@@ -78,7 +85,7 @@ def run_step(lab: Lab, step: dict, names: dict[str, str], n: int) -> dict:
         raise ScriptError(f"step {n}: needs exactly one of op, frame, raw, raw_b64")
 
     if "op" in step:
-        args = encode_text_fields(step.get("args", {}))
+        args = encode_text_fields(step["op"], step.get("args", {}))
         frame = p.frame(step["op"], step.get("handle"), step.get("rid"), **args)
         sent = frame
         out = p._do(do="call", frame=frame)
