@@ -21,6 +21,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Gateway 9. Passkey | **Done 2026-10-16.** The person's key as a passkey on their own device (Touch ID): one-time pairing over pinned TLS, WebAuthn decisions, a device helper and a Mac demo. Tested with a software passkey (319 tests pass) and with a real Touch ID on the Mac. See [the report](reports/gateway-9-passkey.md) |
 | Gateway 10. Devices and recovery | **Done 2026-10-16.** People, devices, and sessions in the database; a person adds and removes devices with signed actions; recovery waits 72 hours and can be cancelled from any device (D20). 351 tests pass. See [the report](reports/gateway-10-devices-recovery.md) |
 | Gateway 11. Real clock | **Done 2026-10-16.** Real elapsed time (D7): the kernel's boot-time counter within a boot, the wall clock only as an estimate; deadlines take the larger, waits only measured time; a reboot is uncertain until confirmed. 373 tests pass. See [the report](reports/gateway-11-real-clock.md) |
+| Gateway 12. Invitations | **Done 2026-10-16.** A holder of `derive` invites a remote agent: a single-use, expiring code, never an existing name, no wider than the inviter; the agent enrolls over pinned TLS with its own key. Adds a command-line agent client. 398 tests pass. See [the report](reports/gateway-12-invitations.md) |
 | Gateway 7. Signed approvals | **Done 2026-10-16.** Every approval decision is signed with the person's own key over the exact effect. 275 tests pass. See [the report](reports/gateway-7-signed-approvals.md) |
 | Gateway 6. Approvals beyond mail | **Done 2026-10-16.** Approvals cover plain sends and writes too; the person sees the exact content; approvals never widen operations. 264 tests pass. See [the report](reports/gateway-6-approval-beyond-mail.md) |
 | Gateway 5. Tool adapters | **Done 2026-10-16.** Mail rendering runs in an untrusted, sandboxed adapter; the broker reads every part back before sending. 248 tests pass. See [the adapters report](reports/gateway-5-adapters.md) |
@@ -64,7 +65,7 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `purser/filestore.py` | File-backed store in the layout the observer reads |
 | `adapters/` | Untrusted tool renderers, run sandboxed (`mail_render.py`) |
 | `purser/webauthn.py` | Checks a passkey (WebAuthn) assertion |
-| `device/` | The person's device helper (`purser_person.py`) and the Mac demo; see its [README](device/README.md) |
+| `device/` | The person's device helper (`purser_person.py`), a remote agent client (`purser_agent.py`), and the Mac demo; see its [README](device/README.md) |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
 | `redteam/` | Attack-script runner, compromised-agent scenario, outside rounds kept exactly as sent, and summaries for the tester |

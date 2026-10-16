@@ -73,6 +73,16 @@ def main() -> None:
             time.sleep(1)
         print("Paired. Matt's key is now a passkey on the Mac.")
 
+        # For trying a remote agent by hand: an invitation under Matt's grant.
+        inv = ok(setup.call("agent.invite", matt, name="mac-agent", ops=["read", "send"],
+                            objects=[INVOICE], recipients=[ACCT], expires_in=1800,
+                            invite_seconds=1800))
+        print("\nOptional, in the next 30 minutes: a remote agent on the Mac. Copy "
+              "purser_agent.py beside purser_person.py, then:")
+        print(f"  python3 purser_agent.py enroll --gateway <this PC's IP>:8743 "
+              f"--code {inv['code']} --fingerprint {inv['certificate_sha256']}")
+        print("  python3 purser_agent.py repl     (try: obj.read {\"object\": \"obj-invoice\"})")
+
         f = worker.frame("approval.request", agent)
         f["args"] = {"op": "mail.send", "args": MAIL}
         aid = ok(worker.send_frame(f))["approval"]

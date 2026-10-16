@@ -8,8 +8,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** steps [9](gateway/reports/gateway-9-passkey.md) (a passkey; Matt approved a real mail with Touch ID), [10](gateway/reports/gateway-10-devices-recovery.md) (durable identity, person-managed devices, recovery with a 72-hour wait, D20), and [11](gateway/reports/gateway-11-real-clock.md): a real elapsed-time clock. Deadlines now pass on their own and carry on through a crash; after a reboot, deadline-bound work pauses until the time is confirmed; estimated time can end authority but never shortens a wait. 373 tests pass.
-> - **Waiting on Matt:** run the Mac demo again (now on the real clock) and collect a list of remote-client things to try; pick what's next; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
+> - **Last session (2026-10-16):** steps [9](gateway/reports/gateway-9-passkey.md) (a passkey; Matt approved a real mail with Touch ID), [10](gateway/reports/gateway-10-devices-recovery.md) (durable identity, person-managed devices, recovery with a 72-hour wait, D20), [11](gateway/reports/gateway-11-real-clock.md) (a real elapsed-time clock: deadlines pass on their own; estimates end authority but never shorten a wait), and [12](gateway/reports/gateway-12-invitations.md): a delegator invites a remote agent with a single-use code, and the agent enrolls with its own key; `device/purser_agent.py` is a command-line agent for trying it. 398 tests pass.
+> - **Waiting on Matt:** run the Mac demo again (real clock; it now also prints an invitation for a remote agent on the Mac) and collect a list of remote-client things to try; pick what's next; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
 ## What Purser adds

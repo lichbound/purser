@@ -41,7 +41,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .broker import Broker, Denied
+from .broker import INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .filestore import FileStore
 from .journal import Journal
@@ -97,6 +97,9 @@ ARGS = {
     "person.challenge": ({"action"}, {"target"}),
     "person.act": ({"nonce"}, {"signature", "passkey"}),
     "device.list": (set(), set()),
+    "agent.invite": ({"name", "ops", "expires_in"},
+                     {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds"}),
+    "agent.invite_cancel": ({"invite"}, set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -520,6 +523,25 @@ class BrokerServer:
         for peer in doomed:
             self._close(peer)
 
+    def _enroll(self, frame: dict) -> dict:
+        """A remote agent redeems its invitation with its own session key."""
+        e = frame.get("enroll")
+        if (set(frame) != {"enroll"} or not isinstance(e, dict)
+                or set(e) != {"code", "session_key"}
+                or not all(isinstance(e[k], str) for k in e)):
+            raise Malformed("schema")
+        try:
+            key = base64.b64decode(e["session_key"], validate=True)
+        except binascii.Error:
+            raise Malformed("schema") from None
+        if len(key) != 32:
+            raise Malformed("schema")
+        try:
+            result = self.broker.redeem_invite(e["code"], key)
+        except Denied as d:
+            raise Refused(d.reason) from None
+        return {"enrolled": result.pop("peer"), **result}
+
     def _pair(self, frame: dict) -> dict:
         """A device enrolls with a one-time code: its session key and its passkey."""
         p = frame.get("pair")
@@ -622,6 +644,8 @@ class BrokerServer:
                 raise Malformed("frame")
             if peer.remote and isinstance(msg, dict) and "pair" in msg:
                 reply = self._pair(msg)
+            elif peer.remote and isinstance(msg, dict) and "enroll" in msg:
+                reply = self._enroll(msg)
             elif peer.remote:
                 name, msg = self._open_remote(peer, msg)
                 reply = self._request(peer, msg, name)
@@ -709,6 +733,16 @@ class BrokerServer:
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
+        if op == "agent.invite":
+            invitation = b.invite(name, handle, name=a["name"], ops=a["ops"],
+                                  objects=a.get("objects", ()), recipients=a.get("recipients", ()),
+                                  expires_in=a["expires_in"], max_sends=a.get("max_sends"),
+                                  max_recipients=a.get("max_recipients"),
+                                  invite_seconds=a.get("invite_seconds", INVITE_TTL))
+            # The agent pins this certificate when it enrolls: give both to the launcher.
+            return {**invitation, "certificate_sha256": self.certificate_sha256}
+        if op == "agent.invite_cancel":
+            return b.invite_cancel(name, handle, a["invite"])
         if op == "handle.describe":
             return b.describe(name, handle)
         if op == "obj.read":

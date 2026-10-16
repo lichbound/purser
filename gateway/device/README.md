@@ -45,6 +45,22 @@ The approvals page lists the agent's request. Open it, read the exact descriptio
 
 The demo ends with a recovery: someone at the operator's console asks to add a device for `matt`. The gateway doesn't give them a code, because Matt already has a device; it starts a 72-hour wait instead. The approvals page shows a warning, and **Cancel it with Touch ID** ends it.
 
+## A remote agent on the Mac
+
+After pairing, the demo prints an invitation for an agent called `mac-agent`. It can read the invoice and mail the accountant, under Matt's grant, for 30 minutes. Copy `purser_agent.py` next to `purser_person.py` on the Mac, run the `enroll` command it shows, and then:
+
+```bash
+python3 purser_agent.py repl
+```
+
+Each line is an operation and its arguments as JSON. For example:
+
+- `obj.read {"object": "obj-invoice"}`
+- `handle.describe {}`
+- `obj.read {"object": "obj-taxes"}`, which is refused because it's out of scope.
+
+`python3 purser_agent.py call OP '{json}'` sends a single request. Enrolling makes the agent's own key, kept in `purser-agent.json` (owner-only). The code works once.
+
 ## Managing devices
 
 Below the approvals, the page lists your devices:

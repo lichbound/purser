@@ -54,7 +54,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
 from . import display, mail
-from .remote import approval_message, person_message, verify_signature
+from .remote import PEER_NAME, approval_message, person_message, verify_signature
 from .webauthn import check_assertion
 from .clock import ElapsedClock, VirtualClock
 from .journal import Journal
@@ -83,6 +83,9 @@ VULNERABILITIES = frozenset({
     "forget_revocations",  # device revocations are kept in memory only
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
+    "invite_reusable",    # an invitation's code works again after it was redeemed
+    "invite_claims_names",  # an invitation may name a peer that already exists
+    "invite_wider",       # an invitation isn't held to the inviter's own bounds
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -90,6 +93,8 @@ PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
 RECOVERY_WAIT = 72 * 3600.0  # elapsed seconds before a recovery can enroll a key (D20)
 RECOVERY_VALID = 24 * 3600.0  # how long after that it stays usable
 ACTION_TTL = 300.0  # how long a person has to sign an action they started
+INVITE_TTL = 600.0  # how long an invitation to a remote agent stays open, by default
+INVITE_MAX = 3600.0  # and at most
 
 # Actions a person signs on one of their active devices. The target is "" for
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
@@ -143,6 +148,10 @@ CREATE TABLE IF NOT EXISTS devices (
     credential_id TEXT, rp_id TEXT, origin TEXT, session_key BLOB,
     added_at REAL NOT NULL, added_by TEXT NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS invites (
+    iid TEXT PRIMARY KEY, code_sha256 TEXT UNIQUE NOT NULL, inviter TEXT NOT NULL,
+    peer TEXT NOT NULL, bounds TEXT NOT NULL, expires_at REAL NOT NULL, status TEXT NOT NULL,
+    redeemed_key TEXT);
 CREATE TABLE IF NOT EXISTS recoveries (
     rid TEXT PRIMARY KEY, peer TEXT NOT NULL, started_at REAL NOT NULL, ready_at REAL NOT NULL,
     lapses_at REAL NOT NULL, status TEXT NOT NULL, closed_by TEXT);
@@ -813,36 +822,151 @@ class Broker:
             self._deny("denied", "unknown_peer", peer=peer, op="derive")
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
         expires_at = self.clock.now() + expires_in
+        self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
+                             max_sends, max_recipients)
+        with self._tx():
+            return self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
+                                      max_sends, max_recipients).token
+
+    def _check_narrower(self, parent: Grant, peer: str, op: str, ops, objects, recipients,
+                        expires_at: float, max_sends, max_recipients) -> None:
         if (
             not ops <= parent.ops
             or not objects <= parent.objects
             or not recipients <= parent.recipients
-            or expires_in <= 0
+            or expires_at <= self.clock.now()
             or expires_at > parent.expires_at
             or (max_sends is not None and max_sends < 0)
             or (max_recipients is not None and max_recipients < 1)
             or (max_recipients is not None and parent.max_recipients is not None
                 and max_recipients > parent.max_recipients)
         ):
-            self._deny("denied", "not_narrower", peer=peer, op="derive", grant=parent.gid)
+            self._deny("denied", "not_narrower", peer=peer, op=op, grant=parent.gid)
 
+    def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
+                      expires_at: float, max_sends, max_recipients) -> Grant:
+        """Inside a transaction."""
+        child_gid = self._next_gid()
+        if "per_grant_budget" in self.vulns:
+            pools = tuple(self._clone_pool(pid, child_gid) for pid in parent.pools)
+        else:
+            pools = parent.pools
+        if max_sends is not None:
+            own = f"grant:{child_gid}"
+            self._new_pool(own, max_sends)
+            pools += (own,)
+        cap = parent.max_recipients if max_recipients is None else max_recipients
+        child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
+                      recipients, expires_at, pools, max_recipients=cap)
+        self._insert_grant(child)
+        self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
+                            bounds=child.bounds())
+        return child
+
+    # ---- inviting a remote agent ------------------------------------------------
+    #
+    # A holder of `derive` invites an agent that runs elsewhere: it names a
+    # new peer and the bounds of the agent's grant, and gets a single-use code.
+    # The launcher hands the code to the agent, which redeems it over TLS with
+    # its own session key and receives its handle. No operator is involved, and
+    # the agent's key never passes through the inviter.
+
+    def _name_free(self, name: str) -> bool:
+        if "invite_claims_names" in self.vulns:
+            return True
+        return not self._known_peer(name) and self.db.execute(
+            "SELECT 1 FROM invites WHERE peer = ? AND status = 'pending'", (name,)).fetchone() is None
+
+    @_locked
+    def invite(self, peer: str, token: str, *, name: str, ops: Iterable[str],
+               objects: Iterable[str] = (), recipients: Iterable[str] = (), expires_in: float,
+               max_sends: int | None = None, max_recipients: int | None = None,
+               invite_seconds: float = INVITE_TTL) -> dict:
+        """Invite a remote agent under this handle. Returns the invitation and its code."""
+        op = "agent.invite"
+        parent = self._grant_for(peer, token, "derive")
+        if (not isinstance(name, str) or not PEER_NAME.fullmatch(name)
+                or not 0 < invite_seconds <= INVITE_MAX):
+            self._deny("malformed", "schema", peer=peer, op=op, grant=parent.gid)
+        if not self._name_free(name):
+            self._deny("denied", "name_taken", peer=peer, op=op, grant=parent.gid)
+        ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
+        now = self.clock.now()
+        expires_at = now + expires_in
+        if "invite_wider" not in self.vulns:
+            self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
+                                 max_sends, max_recipients)
+        code = secrets.token_urlsafe(24)
+        bounds = {"ops": sorted(ops), "objects": sorted(objects),
+                  "recipients": sorted(recipients), "expires_at": expires_at,
+                  "max_sends": max_sends, "max_recipients": max_recipients}
         with self._tx():
-            child_gid = self._next_gid()
-            if "per_grant_budget" in self.vulns:
-                pools = tuple(self._clone_pool(pid, child_gid) for pid in parent.pools)
-            else:
-                pools = parent.pools
-            if max_sends is not None:
-                own = f"grant:{child_gid}"
-                self._new_pool(own, max_sends)
-                pools += (own,)
-            cap = parent.max_recipients if max_recipients is None else max_recipients
-            child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
-                          recipients, expires_at, pools, max_recipients=cap)
-            self._insert_grant(child)
-            self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
-                                bounds=child.bounds())
-        return child.token
+            n = self._meta("invite_seq", 0) + 1
+            self._set_meta("invite_seq", n)
+            iid = f"i-{n}"
+            self.db.execute("INSERT INTO invites VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL)",
+                            (iid, hashlib.sha256(code.encode()).hexdigest(), parent.gid, name,
+                             json.dumps(bounds), now + invite_seconds))
+            self.journal.record("invite", invite=iid, inviter=parent.gid, peer=name,
+                                bounds=bounds)
+        return {"invite": iid, "code": code, "peer": name, "expires_in": invite_seconds}
+
+    @_locked
+    def invite_cancel(self, peer: str, token: str, iid: str) -> dict:
+        """The inviting handle, or one above it, withdraws an unused invitation."""
+        op = "agent.invite_cancel"
+        grant = self._grant_for(peer, token, "derive")
+        row = self.db.execute("SELECT inviter, status FROM invites WHERE iid = ?",
+                              (iid if isinstance(iid, str) else "",)).fetchone()
+        if row is None or grant.gid not in [g.gid for g in self._chain(self._grant(row[0]))]:
+            self._deny("denied", "unknown_invite", peer=peer, op=op, grant=grant.gid)
+        if row[1] != "pending":
+            self._deny("conflict", "invite_closed", peer=peer, op=op, grant=grant.gid)
+        with self._tx():
+            self.db.execute("UPDATE invites SET status = 'cancelled' WHERE iid = ?", (iid,))
+            self.journal.record("invite_cancelled", invite=iid, by=grant.gid)
+        return {"status": "cancelled"}
+
+    @_locked
+    def redeem_invite(self, code: str, session_key: bytes) -> dict:
+        """A remote agent presents its code and session key; it gets its peer name and handle."""
+        op = "agent.enroll"
+        row = self.db.execute(
+            "SELECT iid, inviter, peer, bounds, expires_at, status FROM invites "
+            "WHERE code_sha256 = ?", (hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
+        if row is None:
+            self._deny("denied", "unknown_invite", peer="?", op=op)
+        iid, inviter, name, bounds, expires_at, status = row
+        reuse = "invite_reusable" in self.vulns and status == "redeemed"
+        if status != "pending" and not reuse:
+            self._deny("denied", "invite_closed", peer=name, op=op)
+        if not self.clock.certain:
+            self._deny("unavailable", "clock_uncertain", peer=name, op=op)
+        if self.clock.now() >= expires_at:
+            self._deny("denied", "invite_expired", peer=name, op=op)
+        # The name may have been taken since the invitation (by a session, say).
+        if not reuse and self._known_peer(name) and "invite_claims_names" not in self.vulns:
+            self._deny("denied", "name_taken", peer=name, op=op)
+        parent = self._grant(inviter)
+        if (why := self._lost_authority(parent)) is not None:
+            self._deny("denied", why, peer=name, op=op, grant=parent.gid)
+        b = json.loads(bounds)
+        ops, objects, recipients = (frozenset(b["ops"]), frozenset(b["objects"]),
+                                    frozenset(b["recipients"]))
+        if "invite_wider" not in self.vulns:
+            self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
+                                 b["max_sends"], b["max_recipients"])
+        with self._tx():
+            self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
+                            (hashlib.sha256(session_key).hexdigest(), iid))
+            self.db.execute("INSERT OR REPLACE INTO sessions (peer, key) VALUES (?, ?)",
+                            (name, session_key))
+            child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
+                                       b["max_sends"], b["max_recipients"])
+            self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
+                                key_sha256=hashlib.sha256(session_key).hexdigest())
+        self._peers.add(name)
+        return {"peer": name, "handle": child.token, **child.bounds()}
 
     @_locked
     def revoke(self, peer: str, token: str) -> None:

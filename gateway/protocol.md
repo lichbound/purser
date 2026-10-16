@@ -22,7 +22,7 @@ A deployment outside the test lab would bind identity the same way, with whateve
 
 Agents that don't share the gateway's machine connect over TCP (the `--remote` listener). Identity comes from a key, not the connection:
 
-1. **Registration.** The launcher registers the session: `session.register {"peer", "public_key"}`, a raw 32-byte Ed25519 key in base64. Peer names are `[A-Za-z0-9_-]{1,64}`.
+1. **Registration.** Either an invitation (below), redeemed by the agent itself, or the operator's `session.register {"peer", "public_key"}`, a raw 32-byte Ed25519 key in base64. Peer names are `[A-Za-z0-9_-]{1,64}`.
 2. **Challenge.** On connect, the gateway sends `{"challenge": base64}`, 32 random bytes for that connection.
 3. **Signed requests.** Every frame is `{"req": <request JSON as a string>, "proof": {"peer", "seq", "sig"}}`, with exactly those keys. `sig` is an Ed25519 signature over:
 
@@ -86,6 +86,8 @@ Response:
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
+| `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "invite_seconds"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
+| `agent.invite_cancel` | `{"invite"}` | `{"status": "cancelled"}` | Withdraw an unused invitation; the inviting handle or one above it |
 | `device.list` | `{}` | `{"devices": [{"device", "kind", "added_by", "status", "current"}], "recoveries": [{"recovery", "ready_in"}]}` | For a person: their devices (`active`, `revoked`, or `retired`), which one is asking, and any recovery waiting on them |
 | `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
 | `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
@@ -147,6 +149,30 @@ Within a window, a device connects to the remote port, reads the challenge frame
 ```
 
 `session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too. The enrollment is then checked once more against what opened the window: a recovery cancelled or used meanwhile is `denied`/`recovery_closed`, and a device removed meanwhile is `denied`/`device_revoked`. If it holds, the gateway adds the device, with its own session key and passkey, and returns `{"paired": peer, "device": id, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests. A person can have several devices; each decides with its own passkey.
+
+## Inviting a remote agent
+
+A holder of `derive` can bring in an agent that runs on another machine without the operator:
+
+1. **Invite.** `agent.invite` names the agent's new peer name and the bounds of its grant. The bounds are checked as for `handle.derive` (`not_narrower`), with `expires_in` fixed from now. The name must not be in use by any peer, person, session, or pending invitation (`name_taken`), so an invitation can never take over an existing identity or the handles bound to it. The reply carries a single-use `code` (192 random bits, kept only as a hash), open for `invite_seconds` (default 600, at most 3600), and the gateway's certificate fingerprint.
+2. **Hand over.** The launcher gives the agent the code and the fingerprint. The agent makes its own Ed25519 session key; the key never passes through the inviter.
+3. **Enroll.** The agent connects over TLS, checks the certificate against the fingerprint, reads the challenge frame, and sends one frame:
+
+   ```
+   {"enroll": {"code", "session_key"}}
+   ```
+
+   The gateway checks, in order:
+   - the frame's shape and a 32-byte key (`malformed`/`schema`);
+   - the code (`unknown_invite`), still open (`invite_closed` once redeemed or withdrawn);
+   - the clock is certain, and the invitation hasn't expired (`invite_expired`);
+   - the name is still free (`name_taken`);
+   - the inviting grant is still live (`revoked`, `expired`);
+   - and still covers the bounds.
+
+   It then registers the session key under the name and creates the agent's grant as a child of the inviter's. It returns `{"enrolled": peer, "handle", ...bounds}`. From then on the agent signs requests as any remote session does.
+
+The agent is an ordinary delegate: it shares the inviter's budget pools, and the inviter (or anyone above) can revoke its handle. Invitations, like everything else, survive a restart.
 
 ## A person's own devices
 
