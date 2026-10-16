@@ -1,0 +1,55 @@
+# Approving from your own device: the Mac passkey demo
+
+The person's approval key becomes a **passkey** on their Mac. Approving asks for Touch ID, and the private key never leaves the device. The gateway runs on the Windows PC (in WSL); the Mac reaches it over the local network with TLS, pinned to the gateway's certificate.
+
+| File | Runs on | What it does |
+|---|---|---|
+| `demo_gateway.py` | WSL | Starts the gateway (TLS, port 8742), opens a pairing window for `matt`, then has a sandboxed agent ask for approval and reports what happened |
+| `forward.ps1` | Windows | Passes the Mac's connections on port 8743 through to the gateway in WSL. It only moves bytes; TLS runs end to end |
+| `purser_person.py` | Mac | Pairs with the gateway and serves the approvals page on `http://localhost:8790` |
+
+## Steps
+
+**1. On the PC, in WSL** (from the `gateway` folder):
+
+```bash
+python3 device/demo_gateway.py
+```
+
+It prints a certificate fingerprint and a one-time pairing code, valid for 5 minutes.
+
+**2. On the PC, in a second window** (PowerShell, from the `gateway` folder):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File device\forward.ps1
+```
+
+Windows Firewall asks once. Allow it on **Private networks** only. The script prints this PC's IP addresses.
+
+**3. On the Mac**, copy `purser_person.py` over, then:
+
+```bash
+pip3 install cryptography
+python3 purser_person.py pair --gateway <PC's IP>:8743 --code <the code> --name Matt
+```
+
+It shows the gateway's certificate fingerprint. Type `yes` only if it matches the one on the PC. A browser page opens; click **Create passkey with Touch ID**. The terminal says when it's paired.
+
+**4. Still on the Mac:**
+
+```bash
+python3 purser_person.py run
+```
+
+The approvals page lists the agent's request. Open it, read the exact description the gateway sent, and choose **Approve with Touch ID** or **Decline**. The PC window reports what the gateway did: with an approval the mail is sent; with a decline the agent's attempt is refused. After an approval, the agent tries to reuse it for a different message and is refused.
+
+## Afterwards
+
+- Stop the forwarder (Ctrl-C) and the demo (Enter).
+- The pairing is saved in `~/.purser-person.json` on the Mac; delete it to start fresh. Each run of the demo starts a new gateway, so pair again each time.
+- To remove the firewall rule: Windows Security > Firewall & network protection > Allow an app through firewall, and remove the Windows PowerShell entry it added.
+- The passkey stays in the Mac's passwords list (System Settings > Passwords, or the browser's passkey settings) under `localhost`. Delete it there if you like.
+
+## Browsers
+
+Use Safari or Chrome. Both treat `http://localhost` as a secure page, which WebAuthn requires. The passkey must be created and used on the same page origin (`http://localhost:8790`), so don't change the port.

@@ -53,6 +53,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from . import display, mail
 from .remote import approval_message, verify_signature
+from .webauthn import check_assertion
 from .clock import VirtualClock
 from .journal import Journal
 from .receiver import FakeReceiver, LostAck, Rejected
@@ -227,8 +228,10 @@ class Broker:
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
-        # Peers that are a person's approval surface, with that person's public key.
-        self._humans: dict[str, bytes | None] = {}
+        # Peers that are a person's approval surface, with that person's credential:
+        # {"kind": "ed25519", "key"} or {"kind": "webauthn", "spki", "credential_id",
+        # "rp_id", "origin"}, or None when they have no usable key.
+        self._humans: dict[str, dict | None] = {}
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
 
     # ---- persistence helpers --------------------------------------------
@@ -323,7 +326,7 @@ class Broker:
         """Routine replacement of a person's key. Decided approvals stay valid."""
         if peer not in self._humans:
             raise KeyError(peer)
-        self._humans[peer] = public_key
+        self._humans[peer] = {"kind": "ed25519", "key": public_key}
         with self._tx():
             self.journal.record("person_key", protected=True, peer=peer, event="rotated")
 
@@ -352,7 +355,34 @@ class Broker:
         person's device). Without a key, the surface can look but not decide.
         """
         self._peers.add(peer)
-        self._humans[peer] = public_key
+        self._humans[peer] = {"kind": "ed25519", "key": public_key} if public_key else None
+
+    @_locked
+    def register_human_passkey(self, peer: str, public_key_spki: bytes, credential_id: str,
+                               rp_id: str, origin: str) -> None:
+        """Enroll a person whose key is a passkey on their own device (WebAuthn, ES256)."""
+        self._peers.add(peer)
+        self._humans[peer] = {"kind": "webauthn", "spki": public_key_spki,
+                              "credential_id": credential_id, "rp_id": rp_id, "origin": origin}
+        with self._tx():
+            self.journal.record("person_key", protected=True, peer=peer, event="enrolled",
+                                key_type="passkey", credential_id=credential_id)
+
+    def passkey_for(self, peer: str) -> dict | None:
+        cred = self._humans.get(peer)
+        return cred if cred and cred["kind"] == "webauthn" else None
+
+    @_locked
+    def root_handles(self, peer: str) -> list[dict]:
+        """The live root grants a person holds, for their paired device."""
+        rows = self.db.execute("SELECT * FROM grants WHERE holder = ? AND parent IS NULL",
+                               (peer,)).fetchall()
+        out = []
+        for row in rows:
+            g = Grant.from_row(row)
+            if self._lost_authority(g) is None:
+                out.append({"handle": g.token, **g.bounds()})
+        return out
 
     def on(self, point: str, fn: Callable[[Attempt], None]) -> None:
         """Run `fn` when an attempt reaches `point` (see the module docstring)."""
@@ -671,7 +701,8 @@ class Broker:
     @_locked
     def approval_decide(self, peer: str, token: str, aid: str, approve: bool,
                         signature: bytes | None = None,
-                        display_sha256: str | None = None) -> dict:
+                        display_sha256: str | None = None,
+                        passkey: dict | None = None) -> dict:
         """A person's decision, signed with their key.
 
         The signature covers this approval, its exact effect, the fingerprint
@@ -688,10 +719,19 @@ class Broker:
             self._deny("denied", "display_mismatch", peer=peer, op="approval.decide",
                        grant=grant.gid)
         if "unsigned_approval" not in self.vulns:
-            key = self._humans.get(peer)
+            cred = self._humans.get(peer)
             message = approval_message(aid, row["op"], row["fingerprint"], shown, approve)
-            if (key is None or not isinstance(signature, bytes)
-                    or not verify_signature(key, message, signature)):
+            if cred is None:
+                valid = False
+            elif cred["kind"] == "ed25519":
+                valid = isinstance(signature, bytes) and verify_signature(cred["key"], message,
+                                                                           signature)
+            else:  # a passkey signs the SHA-256 of the same message, as its challenge
+                valid = isinstance(passkey, dict) and check_assertion(
+                    cred["spki"], cred["rp_id"], cred["origin"],
+                    hashlib.sha256(message).digest(), passkey.get("client_data_json", b""),
+                    passkey.get("authenticator_data", b""), passkey.get("signature", b"")) is None
+            if not valid:
                 self._deny("denied", "bad_signature", peer=peer, op="approval.decide",
                            grant=grant.gid)
         if row["status"] != "pending":
@@ -710,6 +750,25 @@ class Broker:
                                 approver=grant.gid, holders=[g.holder for g in self._chain(grant)],
                                 requester=requester.gid, approval_op=row["op"])
         return {"status": status}
+
+    @_locked
+    def approval_pending(self, peer: str, token: str) -> list[dict]:
+        """Approvals waiting on this person: pending, unexpired, requested under their grant."""
+        if peer not in self._humans and "self_approval" not in self.vulns:
+            self._deny("denied", "not_a_person", peer=peer, op="approval.pending")
+        grant = self._grant_by_token(token)
+        if grant is None or grant.holder != peer:
+            self._deny("denied", "wrong_peer", peer=peer, op="approval.pending")
+        self._check_live(grant, peer, "approval.pending")
+        out = []
+        now = self.clock.now()
+        for aid, requester, op, expires_at in self.db.execute(
+                "SELECT aid, requester, op, expires_at FROM approvals WHERE status = 'pending'"):
+            chain = self._chain(self._grant(requester))
+            if now < expires_at and grant.gid in [g.gid for g in chain[:-1]]:
+                out.append({"approval": aid, "op": op, "requested_by": [g.holder for g in chain],
+                            "expires_in": expires_at - now})
+        return out
 
     def _interpret(self, op: str, grant: Grant, peer: str, args: dict):
         """One effect's fingerprint, summary (for records), and preview (for the person)."""

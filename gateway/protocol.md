@@ -84,7 +84,8 @@ Response:
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
-| `approval.decide` | `{"approval", "approve": true\|false, "signature", "display_sha256"}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key (below) |
+| `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
+| `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
 ## The mail tool
@@ -124,7 +125,19 @@ That's the prefix, one newline, then the array, with no trailing newline. `displ
 
 That's a JSON array with no spaces, so no field can run into the next. The fingerprint comes from `approval.show`. The gateway verifies it against that person's registered key before changing anything. A missing, forged, or reused signature is `bad_signature`, and the approval stays pending. A person registered without a key can look but not decide.
 
+**Passkey decisions.** A person enrolled with a passkey (by pairing, below) sends `passkey` instead of `signature`: `{"client_data_json", "authenticator_data", "signature"}`, each base64, exactly as the browser's `navigator.credentials.get` returns them. The challenge is the SHA-256 of the approval message above. The gateway requires type `webauthn.get`, that challenge, the enrolled origin, not cross-origin, the enrolled relying party's hash, the user-present and user-verified flags, and an ES256 signature over `authenticator_data || SHA-256(client_data_json)` with the enrolled key. Anything else is `bad_signature`. A passkey person can't decide with an Ed25519 signature, or the reverse.
+
 Reasons: `unknown_approval`, `not_a_person`, `bad_signature`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).
+
+## Pairing a person's device
+
+The operator opens a window with `pair.open` (control channel). Within it, a device connects to the remote port, reads the challenge frame, and sends one frame instead of a signed request:
+
+```
+{"pair": {"code", "session_key", "credential_id", "public_key", "rp_id", "origin"}}
+```
+
+`session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too, registers the session key for the window's person, enrolls the passkey, and returns `{"paired": peer, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests.
 
 ## Tool adapters
 
@@ -178,6 +191,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `human.revoke` | `{"peer"}` | The person's key is lost: decisions stop, and approvals they granted that are still unused are voided. Returns `{"voided"}` |
 | `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
 | `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |
+| `pair.open` | `{"peer", "seconds"?}` | Open a pairing window for a person: one at a time, 300 seconds (`seconds` may only shorten it), five tries. Returns `{"code", "expires_in", "certificate_sha256"}`; the code is kept only as a hash |
 | `remote.port` | `{}` | The TCP port of the remote listener |
 | `shutdown` | `{}` | Exit |
 

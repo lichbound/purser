@@ -28,7 +28,11 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
+import hmac
+import time
 import queue
+import re
 import secrets
 import select
 import socket
@@ -44,6 +48,28 @@ from .journal import Journal
 from .receiver import LostAck, Rejected
 from .remote import PEER_NAME, signed_message, verify_signature
 from .wire import FrameError, loads_strict, recv_frame, send_frame
+
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to misread
+PAIR_SECONDS = 300
+PAIR_ATTEMPTS = 5
+
+
+def _sha256(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+LOCAL_ORIGIN = re.compile(r"http://localhost:[0-9]{1,5}")
+
+
+def _is_p256(spki: bytes) -> bool:
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    try:
+        key = load_der_public_key(spki)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(key, ec.EllipticCurvePublicKey) and key.curve.name == "secp256r1"
+
 
 POINTS = ("write.admitted", "write.intent", "write.published",
           "send.admitted", "send.intent", "send.handed")
@@ -65,7 +91,8 @@ ARGS = {
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
     "approval.request": ({"op", "args"}, set()),
     "approval.show": ({"approval"}, set()),
-    "approval.decide": ({"approval", "approve", "signature", "display_sha256"}, set()),
+    "approval.decide": ({"approval", "approve", "display_sha256"}, {"signature", "passkey"}),
+    "approval.pending": (set(), set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -219,7 +246,9 @@ class Peer:
 
 class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
-                 remote: bool = False, tls: ssl.SSLContext | None = None):
+                 remote: bool = False, tls: ssl.SSLContext | None = None,
+                 remote_host: str = "127.0.0.1", remote_port: int = 0,
+                 certificate_sha256: str | None = None):
         self.control = control
         self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
@@ -238,10 +267,14 @@ class BrokerServer:
         self._pause_lock = threading.Lock()
         self.running = True
         self.tls = tls  # remote connections are TLS when set
+        self.certificate_sha256 = certificate_sha256
+        self.pairing: dict | None = None  # one open pairing window at a time
+        self._pairing_lock = threading.Lock()
         self.listener = None
         if remote:
             self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.listener.bind(("127.0.0.1", 0))
+            self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.listener.bind((remote_host, remote_port))
             self.listener.listen(64)
             threading.Thread(target=self._accept_loop, daemon=True).start()
 
@@ -387,6 +420,17 @@ class BrokerServer:
             for peer in bound:
                 self._close(peer)
             return {}
+        if op == "pair.open":
+            if not PEER_NAME.fullmatch(a["peer"]):
+                raise ValueError("invalid peer name")
+            seconds = min(float(a.get("seconds", PAIR_SECONDS)), PAIR_SECONDS)  # never longer
+            code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
+            with self._pairing_lock:
+                self.pairing = {"peer": a["peer"], "code_sha256": _sha256(code.encode()),
+                                "expires": time.monotonic() + seconds,
+                                "attempts": PAIR_ATTEMPTS}
+            return {"code": f"{code[:5]}-{code[5:]}", "expires_in": seconds,
+                    "certificate_sha256": self.certificate_sha256}
         if op == "remote.port":
             if self.listener is None:
                 raise RuntimeError("remote sessions are not enabled")
@@ -453,6 +497,42 @@ class BrokerServer:
         sock.settimeout(PEER_READ_TIMEOUT)
         return recv_frame(sock)
 
+    def _pair(self, frame: dict) -> dict:
+        """A device enrolls with a one-time code: its session key and its passkey."""
+        p = frame.get("pair")
+        fields = {"code", "session_key", "credential_id", "public_key", "rp_id", "origin"}
+        if set(frame) != {"pair"} or not isinstance(p, dict) or set(p) != fields:
+            raise Malformed("schema")
+        if not all(isinstance(p[k], str) for k in fields):
+            raise Malformed("schema")
+        # Everything is checked before the code, so a malformed frame can't burn it.
+        if p["rp_id"] != "localhost" or not LOCAL_ORIGIN.fullmatch(p["origin"]):
+            raise Malformed("schema")
+        try:
+            session_key = base64.b64decode(p["session_key"], validate=True)
+            spki = base64.b64decode(p["public_key"], validate=True)
+        except binascii.Error:
+            raise Malformed("schema") from None
+        if len(session_key) != 32 or not _is_p256(spki) or not 0 < len(p["credential_id"]) <= 512:
+            raise Malformed("schema")
+        with self._pairing_lock:
+            window = self.pairing
+            if window is None or time.monotonic() > window["expires"]:
+                self.pairing = None
+                raise Refused("no_pairing_window")
+            given = _sha256(p["code"].replace("-", "").upper().encode())
+            if not hmac.compare_digest(given, window["code_sha256"]):
+                window["attempts"] -= 1
+                if window["attempts"] <= 0:
+                    self.pairing = None  # too many wrong codes: the window closes
+                raise Refused("wrong_code")
+            self.pairing = None  # a code works once
+        person = window["peer"]
+        self.sessions[person] = session_key
+        self.broker.register_human_passkey(person, spki, p["credential_id"], p["rp_id"],
+                                           p["origin"])
+        return {"paired": person, "handles": self.broker.root_handles(person)}
+
     def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
         """Check a remote frame's proof. Returns the verified peer name and the request."""
         if set(frame) != {"req", "proof"} or not isinstance(frame["req"], str):
@@ -507,7 +587,9 @@ class BrokerServer:
         try:
             if msg is None:
                 raise Malformed("frame")
-            if peer.remote:
+            if peer.remote and isinstance(msg, dict) and "pair" in msg:
+                reply = self._pair(msg)
+            elif peer.remote:
                 name, msg = self._open_remote(peer, msg)
                 reply = self._request(peer, msg, name)
             else:
@@ -602,9 +684,19 @@ class BrokerServer:
         if op == "approval.show":
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":
-            return b.approval_decide(name, handle, a["approval"], a["approve"],
-                                     base64.b64decode(a["signature"], validate=True),
-                                     a["display_sha256"])
+            signature = (base64.b64decode(a["signature"], validate=True)
+                         if "signature" in a else None)
+            passkey = None
+            if "passkey" in a:
+                pk = a["passkey"]
+                if not isinstance(pk, dict) or set(pk) != {"client_data_json",
+                                                           "authenticator_data", "signature"}:
+                    raise Malformed("schema")
+                passkey = {k: base64.b64decode(v, validate=True) for k, v in pk.items()}
+            return b.approval_decide(name, handle, a["approval"], a["approve"], signature,
+                                     a["display_sha256"], passkey)
+        if op == "approval.pending":
+            return {"pending": b.approval_pending(name, handle)}
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
         raise Malformed("schema")
@@ -617,6 +709,8 @@ def main() -> None:
     ap.add_argument("--vulns", default="")
     ap.add_argument("--ack-timeout", type=float, default=1.0)
     ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--remote-host", default="127.0.0.1")
+    ap.add_argument("--remote-port", type=int, default=0)
     ap.add_argument("--tls-cert", type=Path)
     ap.add_argument("--tls-key", type=Path)
     args = ap.parse_args()
@@ -625,9 +719,14 @@ def main() -> None:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
         tls.load_cert_chain(args.tls_cert, args.tls_key)
+        der = ssl.PEM_cert_to_DER_cert(args.tls_cert.read_text())
+        fingerprint = hashlib.sha256(der).hexdigest()
+    else:
+        fingerprint = None
     control = socket.socket(fileno=args.control_fd)
     vulns = [v for v in args.vulns.split(",") if v]
-    BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls).serve_forever()
+    BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls,
+                 args.remote_host, args.remote_port, fingerprint).serve_forever()
 
 
 if __name__ == "__main__":

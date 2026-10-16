@@ -18,6 +18,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 | Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
 | Gateway 8. Display, keys, TLS | **Done 2026-10-16.** The person signs the exact text shown; writes are shown as diffs; person keys rotate and revoke; remote sessions use pinned TLS 1.3. 290 tests pass. See [the report](reports/gateway-8-display-keys-tls.md) |
+| Gateway 9. Passkey | **Done 2026-10-16.** The person's key as a passkey on their own device (Touch ID): one-time pairing over pinned TLS, WebAuthn decisions, a device helper and a Mac demo. Tested with a software passkey; 319 tests pass. See [the report](reports/gateway-9-passkey.md) |
 | Gateway 7. Signed approvals | **Done 2026-10-16.** Every approval decision is signed with the person's own key over the exact effect. 275 tests pass. See [the report](reports/gateway-7-signed-approvals.md) |
 | Gateway 6. Approvals beyond mail | **Done 2026-10-16.** Approvals cover plain sends and writes too; the person sees the exact content; approvals never widen operations. 264 tests pass. See [the report](reports/gateway-6-approval-beyond-mail.md) |
 | Gateway 5. Tool adapters | **Done 2026-10-16.** Mail rendering runs in an untrusted, sandboxed adapter; the broker reads every part back before sending. 248 tests pass. See [the adapters report](reports/gateway-5-adapters.md) |
@@ -60,6 +61,8 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `harness/remote_client.py` | A remote agent over TCP: honest client and attacker |
 | `purser/filestore.py` | File-backed store in the layout the observer reads |
 | `adapters/` | Untrusted tool renderers, run sandboxed (`mail_render.py`) |
+| `purser/webauthn.py` | Checks a passkey (WebAuthn) assertion |
+| `device/` | The person's device helper (`purser_person.py`) and the Mac demo; see its [README](device/README.md) |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
 | `redteam/` | Attack-script runner, compromised-agent scenario, outside rounds kept exactly as sent, and summaries for the tester |

@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Purser approvals on your own device: a passkey with Touch ID.
+
+Standalone: needs only Python 3 and the `cryptography` package.
+
+    python3 purser_person.py pair --gateway 192.168.1.20:8743 --code ABCDE-FGHJK
+    python3 purser_person.py run
+
+`pair` shows the gateway certificate's fingerprint for you to compare with
+the one on the gateway's screen, pins that certificate, creates a passkey in
+this device's secure hardware (Touch ID) through a page on localhost, and
+enrolls with the one-time code. `run` serves a page on localhost listing the
+approvals waiting for you. It shows the gateway's exact description of each,
+and Approve or Decline asks Touch ID to sign that decision.
+
+The passkey's private key never leaves this device. The page is served only
+on localhost. State is kept in ~/.purser-person.json (readable only by you).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import http.server
+import itertools
+import json
+import os
+import socket
+import ssl
+import struct
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+PAGE_PORT = 8790
+ORIGIN = f"http://localhost:{PAGE_PORT}"
+STATE = Path.home() / ".purser-person.json"
+REMOTE_PREFIX = b"purser-remote-v1\n"
+APPROVAL_PREFIX = b"purser-approval-v1\n"
+
+
+# ---- the gateway protocol (the parts a person's device needs) ---------------
+
+def send_frame(sock, obj: dict) -> None:
+    body = json.dumps(obj, separators=(",", ":")).encode()
+    sock.sendall(struct.pack(">I", len(body)) + body)
+
+
+def recv_frame(sock) -> dict:
+    def exact(n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("gateway closed the connection")
+            buf += chunk
+        return buf
+    (length,) = struct.unpack(">I", exact(4))
+    return json.loads(exact(length))
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+def b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def approval_challenge(aid: str, op: str, fingerprint: str, display_text: str,
+                       approve: bool) -> tuple[bytes, str]:
+    """What the passkey signs: SHA-256 of the gateway's approval message."""
+    digest = hashlib.sha256(display_text.encode()).hexdigest()
+    fields = [aid, op, fingerprint, digest, "approve" if approve else "decline"]
+    message = APPROVAL_PREFIX + json.dumps(fields, separators=(",", ":")).encode()
+    return hashlib.sha256(message).digest(), digest
+
+
+def connect(host: str, port: int, cert_pem: str):
+    """TLS to the gateway, trusting only its pinned certificate."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations(cadata=cert_pem)
+    ctx.check_hostname = False  # the pinned certificate is the only one trusted
+    raw = socket.create_connection((host, port), timeout=15)
+    return ctx.wrap_socket(raw)
+
+
+class Gateway:
+    """A signed session to the gateway, as this person."""
+
+    def __init__(self, state: dict):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        self.state = state
+        self.key = Ed25519PrivateKey.from_private_bytes(base64.b64decode(state["session_key"]))
+        self.lock = threading.Lock()
+        self.sock = None
+        self.ids = itertools.count(1)
+
+    def _open(self):
+        host, port = self.state["gateway"].rsplit(":", 1)
+        self.sock = connect(host, int(port), self.state["certificate"])
+        self.challenge = base64.b64decode(recv_frame(self.sock)["challenge"])
+        self.seq = 0
+
+    def call(self, op: str, handle: str | None = None, **args) -> dict:
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.sock is None:
+                        self._open()
+                    req = {"v": 1, "id": f"device-{next(self.ids)}", "op": op, "args": args}
+                    if handle:
+                        req["handle"] = handle
+                    text = json.dumps(req)
+                    self.seq += 1
+                    peer = self.state["peer"]
+                    message = b"".join([REMOTE_PREFIX, base64.b64encode(self.challenge), b"\n",
+                                        str(self.seq).encode(), b"\n", peer.encode(), b"\n",
+                                        text.encode()])
+                    send_frame(self.sock, {"req": text, "proof": {
+                        "peer": peer, "seq": self.seq, "sig": b64(self.key.sign(message))}})
+                    return recv_frame(self.sock)
+                except (OSError, ConnectionError):
+                    self.sock = None
+                    if attempt == 2:
+                        raise
+
+    @property
+    def handle(self) -> str:
+        return self.state["handles"][0]["handle"]
+
+
+# ---- the pages ----------------------------------------------------------------
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Purser approvals</title>
+<style>
+ :root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6a65; --line:#dedbd2; --accent:#2f5d50; --warn:#9a3b2f; }
+ @media (prefers-color-scheme: dark) { :root { --bg:#161614; --fg:#ecebe6; --muted:#a3a19a; --line:#34332f; --accent:#7fb8a6; --warn:#e08b7d; } }
+ body { background:var(--bg); color:var(--fg); font:16px/1.5 -apple-system, system-ui, sans-serif; margin:0; padding:24px 16px; }
+ main { max-width:720px; margin:0 auto; }
+ h1 { font-size:20px; margin:0 0 4px; } p.sub { color:var(--muted); margin:0 0 20px; }
+ .item { border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin:8px 0; cursor:pointer; }
+ .item:hover { border-color:var(--accent); }
+ pre { white-space:pre-wrap; word-break:break-word; border:1px solid var(--line); border-radius:10px; padding:14px; font:14px/1.45 ui-monospace, Menlo, monospace; }
+ button { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); margin-right:8px; cursor:pointer; }
+ button.yes { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+ .msg { margin-top:14px; } .err { color:var(--warn); }
+</style></head><body><main>
+<h1>Purser approvals</h1><p class="sub" id="who"></p>
+<div id="view"></div>
+<script>
+const MODE = "__MODE__";
+const b64u = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((s.length+3)%4)), c => c.charCodeAt(0));
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const b64url = buf => b64(buf).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
+const view = document.getElementById('view');
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+
+async function enroll() {
+  const info = await (await fetch('/info')).json();
+  document.getElementById('who').textContent = 'Create a passkey for ' + info.person + ' on this device.';
+  const b = el('button', 'Create passkey with Touch ID', 'yes'); view.append(b);
+  const msg = el('p', '', 'msg'); view.append(msg);
+  b.onclick = async () => {
+    try {
+      const cred = await navigator.credentials.create({publicKey: {
+        rp: {id: 'localhost', name: 'Purser'},
+        user: {id: crypto.getRandomValues(new Uint8Array(16)), name: info.person, displayName: info.person},
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        pubKeyCredParams: [{type: 'public-key', alg: -7}],
+        authenticatorSelection: {authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred'},
+        attestation: 'none', timeout: 120000}});
+      const r = await fetch('/enrolled', {method: 'POST', body: JSON.stringify({
+        credential_id: b64url(cred.rawId), public_key: b64(cred.response.getPublicKey())})});
+      msg.textContent = (await r.json()).message;
+    } catch (e) { msg.textContent = 'Passkey creation failed: ' + e; msg.className = 'msg err'; }
+  };
+}
+
+async function list() {
+  const r = await (await fetch('/pending')).json();
+  document.getElementById('who').textContent = 'Signed in as ' + r.person + '. Waiting for you: ' + r.pending.length;
+  view.replaceChildren();
+  if (!r.pending.length) view.append(el('p', 'Nothing waiting. This page checks every few seconds.', 'sub'));
+  for (const p of r.pending) {
+    const d = el('div', '', 'item');
+    d.append(el('strong', p.op), el('div', 'Asked by ' + p.requested_by.join(' > '), 'sub'));
+    d.onclick = () => show(p.approval); view.append(d);
+  }
+}
+
+async function show(id) {
+  clearInterval(timer);
+  const r = await (await fetch('/approval?id=' + encodeURIComponent(id))).json();
+  view.replaceChildren(el('pre', r.display));
+  const yes = el('button', 'Approve with Touch ID', 'yes'), no = el('button', 'Decline'), back = el('button', 'Back');
+  const msg = el('p', '', 'msg');
+  view.append(yes, no, back, msg);
+  back.onclick = () => { list(); timer = setInterval(list, 4000); };
+  const decide = async approve => {
+    try {
+      const c = await (await fetch('/challenge?id=' + encodeURIComponent(id) + '&approve=' + approve)).json();
+      const a = await navigator.credentials.get({publicKey: {challenge: b64u(c.challenge), rpId: 'localhost',
+        allowCredentials: [{type: 'public-key', id: b64u(c.credential_id)}], userVerification: 'required', timeout: 60000}});
+      const res = await (await fetch('/decide', {method: 'POST', body: JSON.stringify({id, approve,
+        client_data_json: b64(a.response.clientDataJSON), authenticator_data: b64(a.response.authenticatorData),
+        signature: b64(a.response.signature)})})).json();
+      msg.textContent = res.message; msg.className = res.ok ? 'msg' : 'msg err';
+    } catch (e) { msg.textContent = 'Not decided: ' + e; msg.className = 'msg err'; }
+  };
+  yes.onclick = () => decide(true); no.onclick = () => decide(false);
+}
+
+let timer;
+if (MODE === 'enroll') enroll(); else { list(); timer = setInterval(list, 4000); }
+</script></main></body></html>"""
+
+
+class Pages(http.server.BaseHTTPRequestHandler):
+    device = None  # set to the Device serving these pages
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status: int, body, kind="application/json"):
+        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            status, body = self.device.get(url.path, q)
+        except Exception as exc:  # report, don't crash the page server
+            status, body = 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+        kind = "text/html" if isinstance(body, str) else "application/json"
+        self._send(status, body, kind)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            status, body = self.device.post(urlparse(self.path).path, payload)
+        except Exception as exc:
+            status, body = 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+        self._send(status, body)
+
+
+class Device:
+    """The person's side: pairing, then showing and deciding approvals."""
+
+    def __init__(self, state: dict | None = None, port: int = PAGE_PORT):
+        self.state = state or {}
+        self.port = port
+        self.shown: dict[str, dict] = {}  # approval id -> exactly what the page displayed
+        self.enrolled = threading.Event()
+        self.enrollment: dict = {}
+        self.gateway = Gateway(self.state) if "session_key" in self.state else None
+
+    # Pages ask for these.
+    def get(self, path, q):
+        if path == "/":
+            return 200, PAGE.replace("__MODE__", "run" if self.gateway else "enroll")
+        if path == "/info":
+            return 200, {"person": self.state.get("person", "you")}
+        if path == "/pending":
+            r = self.gateway.call("approval.pending", self.gateway.handle)
+            return 200, {"person": self.state["peer"], "pending": r.get("result", {}).get("pending", [])}
+        if path == "/approval":
+            r = self.gateway.call("approval.show", self.gateway.handle, approval=q["id"])
+            if not r.get("ok"):
+                return 400, {"ok": False, "message": str(r.get("error"))}
+            self.shown[q["id"]] = r["result"]  # the page shows exactly this
+            return 200, {"display": r["result"]["display"]}
+        if path == "/challenge":
+            rec = self.shown[q["id"]]
+            approve = q.get("approve") == "true"
+            challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"],
+                                              rec["display"], approve)
+            return 200, {"challenge": b64url(challenge), "credential_id": self.state["credential_id"]}
+        return 404, {"ok": False, "message": "not found"}
+
+    def post(self, path, p):
+        if path == "/enrolled":
+            self.enrollment = p
+            self.enrolled.set()
+            return 200, {"ok": True, "message": "Passkey created. Finishing pairing; see the terminal."}
+        if path == "/decide":
+            rec = self.shown[p["id"]]
+            _, digest = approval_challenge(p["id"], rec["op"], rec["fingerprint"], rec["display"],
+                                           bool(p["approve"]))
+            r = self.gateway.call("approval.decide", self.gateway.handle, approval=p["id"],
+                                  approve=bool(p["approve"]), display_sha256=digest, passkey={
+                                      k: p[k] for k in ("client_data_json", "authenticator_data",
+                                                        "signature")})
+            if r.get("ok"):
+                return 200, {"ok": True, "message": f"Done: {r['result']['status']}."}
+            return 200, {"ok": False, "message": f"Refused: {r['error']['reason']}"}
+        return 404, {"ok": False, "message": "not found"}
+
+    def serve(self) -> http.server.ThreadingHTTPServer:
+        handler = type("Handler", (Pages,), {"device": self})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def pair(self, gateway: str, code: str, cert_pem: str, person: str = "you",
+             timeout: float = 300) -> dict:
+        """Wait for the page to create the passkey, then enroll with the code."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        self.state["person"] = person
+        if not self.enrolled.wait(timeout):
+            raise TimeoutError("no passkey was created")
+        session = Ed25519PrivateKey.generate()
+        host, port = gateway.rsplit(":", 1)
+        sock = connect(host, int(port), cert_pem)
+        recv_frame(sock)  # the connection's challenge; pairing doesn't need it
+        send_frame(sock, {"pair": {
+            "code": code, "credential_id": self.enrollment["credential_id"],
+            "public_key": self.enrollment["public_key"], "rp_id": "localhost", "origin": ORIGIN,
+            "session_key": b64(session.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))}})
+        reply = recv_frame(sock)
+        sock.close()
+        if "paired" not in reply:
+            raise RuntimeError(f"pairing refused: {reply.get('error')}")
+        from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
+        self.state.update({
+            "gateway": gateway, "certificate": cert_pem, "peer": reply["paired"],
+            "handles": reply["handles"], "credential_id": self.enrollment["credential_id"],
+            "session_key": b64(session.private_bytes(Encoding.Raw, PrivateFormat.Raw,
+                                                     NoEncryption()))})
+        self.gateway = Gateway(self.state)
+        return self.state
+
+
+def fetch_certificate(gateway: str) -> tuple[str, str]:
+    """The gateway's certificate and its SHA-256 fingerprint, before trusting it."""
+    host, port = gateway.rsplit(":", 1)
+    pem = ssl.get_server_certificate((host, int(port)))
+    return pem, hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+
+
+def save(state: dict) -> None:
+    STATE.write_text(json.dumps(state, indent=1))
+    os.chmod(STATE, 0o600)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("pair")
+    p.add_argument("--gateway", required=True, help="host:port of the gateway")
+    p.add_argument("--code", required=True, help="the one-time code the gateway showed")
+    p.add_argument("--name", default="you", help="your name, for the passkey")
+    sub.add_parser("run")
+    args = ap.parse_args()
+
+    if args.cmd == "pair":
+        pem, fingerprint = fetch_certificate(args.gateway)
+        print("Gateway certificate fingerprint:")
+        print("  " + " ".join(fingerprint[i:i + 4] for i in range(0, 64, 4)))
+        if input("Does this match the fingerprint on the gateway's screen? (yes/no) ").strip() != "yes":
+            sys.exit("Not paired: the fingerprints didn't match.")
+        device = Device()
+        device.serve()
+        print(f"Opening {ORIGIN} to create your passkey...")
+        webbrowser.open(ORIGIN)
+        state = device.pair(args.gateway, args.code, pem, args.name)
+        save(state)
+        print(f"Paired as {state['peer']}. Run: python3 {sys.argv[0]} run")
+    else:
+        if not STATE.exists():
+            sys.exit("Not paired yet. Run the pair command first.")
+        device = Device(json.loads(STATE.read_text()))
+        device.serve()
+        print(f"Approvals page: {ORIGIN}  (Ctrl-C to stop)")
+        webbrowser.open(ORIGIN)
+        threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

@@ -8,8 +8,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** [step 8](gateway/reports/gateway-8-display-keys-tls.md). A person now signs the exact text they were shown; document changes are shown as diffs; a person's key can be rotated or revoked (revocation voids unused approvals); remote agents connect over pinned TLS 1.3. 290 tests pass.
-> - **Waiting on Matt:** run note 44's revised reader cards with one person (the one open item that needs a person); pick what's next; rename the top-level folder when convenient.
+> - **Last session (2026-10-16):** [step 9](gateway/reports/gateway-9-passkey.md). The person's key can be a passkey on their own device (Touch ID): a one-time pairing code over pinned TLS, decisions checked as WebAuthn assertions, and a device helper with an approvals page. Tested with a software passkey; 319 tests pass.
+> - **Waiting on Matt:** run the Mac demo ([device/README.md](gateway/device/README.md)) for the real Touch ID; run note 44's revised reader cards with one person; pick what's next; rename the top-level folder when convenient.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
 ## What Purser adds

@@ -132,7 +132,8 @@ class Puppet:
 
 class Lab:
     def __init__(self, root: Path, vulns=(), ack_timeout: float = 0.5,
-                 broker_command: list[str] | None = None, tls: bool = False):
+                 broker_command: list[str] | None = None, tls: bool = False,
+                 remote_host: str = "127.0.0.1", remote_port: int = 0):
         self.root = Path(root)
         self.observer = Observer(self.root)
         self._ids = itertools.count(1)
@@ -143,7 +144,7 @@ class Lab:
         self._broker_argv = [
             *(broker_command or [sys.executable, "-m", "purser.broker_server"]),
             "--root", str(self.root), "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout),
-            "--remote",
+            "--remote", "--remote-host", remote_host, "--remote-port", str(remote_port),
         ]
         self.tls_ca: Path | None = None  # the gateway's certificate, for clients to pin
         if tls:
