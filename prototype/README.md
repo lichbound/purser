@@ -17,6 +17,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 | Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
+| Gateway 3. Concurrency | **Done 2026-10-15.** One thread per connection, one broker lock released while waiting. A lost-update bug from earlier phases was found and fixed. 211 tests pass. See [the concurrency report](reports/gateway-3-concurrency.md) |
 | Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
 
 ## Running it (WSL2, Ubuntu 24.04)

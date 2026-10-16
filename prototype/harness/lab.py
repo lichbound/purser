@@ -205,6 +205,11 @@ class Lab:
         send_frame(self.receiver_cmd, {"mode": mode})
         recv_frame(self.receiver_cmd)
 
+    def receiver_refuse(self, recipients: list[str]) -> None:
+        """The receiver refuses these recipients and accepts the rest."""
+        send_frame(self.receiver_cmd, {"refuse": list(recipients)})
+        recv_frame(self.receiver_cmd)
+
     def puppet(self, name: str) -> Puppet:
         """Start a confined peer and bind its broker connection to `name`."""
         # stderr is a pipe, not a host file: an inherited file can be reopened

@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** gateway step 2 done: [key-bound remote sessions](prototype/reports/gateway-2-remote.md). Remote agents sign every request; stolen handles, forged proofs, and replayed or tampered requests are refused. 200 tests pass. Note 61 is updated.
-> - **Waiting on Matt:** pick the next step (concurrency, a human approval step, tool adapters outside the broker); run note 44's revised cards with one person.
-> - **Next session:** whichever step Matt picks. Keep note 61 current. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** gateway step 3 done: [concurrency](prototype/reports/gateway-3-concurrency.md). Parallel requests keep every guarantee; a stalled or slow peer no longer blocks others; a lost-update bug from earlier phases was found and fixed. 211 tests pass.
+> - **Waiting on Matt:** naming and directory reorganization around the agent gateway (in progress); run note 44's revised cards with one person.
+> - **Next session:** finish the rename and reorganization Matt chooses. Keep note 61 current. Run tests with `wsl -d Ubuntu-24.04`. Don't add new proposal notes.
 
 **Start with [note 61, the specification in one place](design/61-specification.md).** It brings together every decision, the agent-gateway direction, and what the prototype has shown. The older reading path below is kept for the detailed notes.
 

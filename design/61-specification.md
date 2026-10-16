@@ -189,6 +189,7 @@ Labels are from [note 34](../proposals/34-enforcement-and-evidence-map.md): *spe
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over loopback TCP; no transport encryption |
+| Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](../prototype/reports/gateway-3-concurrency.md)) |
 | Pausing on an uncertain clock | Modeled |
 | Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
 
@@ -206,7 +207,7 @@ How the evidence was checked:
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](../proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
 - **The broker is the largest trusted component,** and grows with every tool's interpretation. A possible mitigation: tool adapters as separate, untrusted processes whose output the broker checks by reading it back.
-- **The prototype** is single-threaded, untested against power loss, and has no real mail server, human interface, or transport encryption for remote sessions.
+- **The prototype** serializes all checks and commits under one lock, is untested against power loss, has no connection limits, and has no real mail server, human interface, or transport encryption for remote sessions.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](../reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
 ## 9. Open questions
@@ -215,7 +216,6 @@ How the evidence was checked:
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](../prototype/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
-| Concurrency: non-blocking broker, real parallel tests | Note 59 |
 | A human approval step for actions outside a task's grant | Notes 44, 59 |
 | Tool adapters outside the trusted broker | Mail report |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |

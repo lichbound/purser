@@ -12,14 +12,15 @@ State lives in DIR/broker.db and DIR/store. Starting on an existing DIR
 resumes from it: anything a crash left between intent and outcome is
 resolved by Broker.recover() before the first request is served.
 
-Peer identity comes only from the connection. The harness creates a socket
-pair per peer and passes one end here over the control channel with the
-peer's name; nothing a peer sends can change which name its frames carry.
+Peer identity comes only from the connection (local peers) or a verified
+signature (remote sessions). The harness creates a socket pair per local
+peer and passes one end here over the control channel with its name.
 
-The server is single-threaded. A pause point runs a nested loop that keeps
-serving the control channel and every other peer, but not the paused one,
-until the harness sends `resume`. That is how the harness forces orderings
-such as admit, revoke, commit, and races between two peers.
+Every connection has its own thread, so a slow or stalled peer only holds
+up itself. The broker's lock serializes checks and commits; requests
+release it at pause points and while waiting for the receiver. A pause
+blocks only the paused request's thread until the harness sends `resume`,
+which is how tests force orderings such as admit, revoke, commit.
 """
 
 from __future__ import annotations
@@ -27,16 +28,14 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import queue
 import secrets
-import selectors
 import socket
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .broker import Broker, Denied
-
-POINTS = ("write.admitted", "write.intent", "write.published",
-          "send.admitted", "send.intent", "send.handed")
 from .clock import VirtualClock
 from .filestore import FileStore
 from .journal import Journal
@@ -44,10 +43,11 @@ from .receiver import LostAck, Rejected
 from .remote import PEER_NAME, signed_message, verify_signature
 from .wire import FrameError, loads_strict, recv_frame, send_frame
 
-LISTENER = "listener"
+POINTS = ("write.admitted", "write.intent", "write.published",
+          "send.admitted", "send.intent", "send.handed")
 
 VERSION = 1
-PEER_READ_TIMEOUT = 2.0  # a peer that stalls mid-frame is disconnected
+PEER_READ_TIMEOUT = 2.0  # once a frame has started, the rest must arrive within this
 MAX_MALFORMED = 3
 
 ENVELOPE = {"v", "id", "op", "handle", "args"}
@@ -64,6 +64,11 @@ ARGS = {
     "status.get": ({"decision"}, set()),
 }
 
+# Control ops that touch broker state directly, so they take the broker's lock.
+# (Ops that call public broker methods are locked inside the broker.)
+STATE_OPS = {"store.create", "store.bind_name", "clock.advance", "clock.certain",
+             "journal", "journal.room"}
+
 
 class Malformed(Exception):
     def __init__(self, reason: str):
@@ -78,58 +83,85 @@ class Refused(Exception):
 
 
 class RemoteReceiver:
-    """The fake receiver in another process. A missing reply means a lost ack."""
+    """The fake receiver in another process.
+
+    One reader thread routes each reply to the request waiting for it, so
+    concurrent sends never see each other's acknowledgments. `deliver`
+    transmits and returns a waiter; the broker calls the waiter without its
+    lock. No reply within the timeout means a lost acknowledgment.
+    """
 
     def __init__(self, timeout: float) -> None:
         self.sock: socket.socket | None = None
         self.timeout = timeout
+        self._send_lock = threading.Lock()
+        self._waiters: dict[tuple[str, str], queue.Queue] = {}
+        self._waiters_lock = threading.Lock()
 
-    def _await(self, idem: str, kind: str) -> dict | None:
-        """Wait for the receiver's reply of this kind for this ID, or None on timeout."""
-        self.sock.settimeout(self.timeout)
-        try:
-            while True:
+    def attach(self, sock: socket.socket) -> None:
+        self.sock = sock
+        threading.Thread(target=self._read_replies, daemon=True).start()
+
+    def _read_replies(self) -> None:
+        while True:
+            try:
                 reply = recv_frame(self.sock)
-                # Ignore late replies to earlier sends or queries.
-                if reply.get("idem") == idem and ("arrived" in reply) == (kind == "query"):
-                    return reply
-        except (TimeoutError, socket.timeout):
+            except (EOFError, OSError, FrameError):
+                return
+            kind = "query" if "arrived" in reply else "deliver"
+            with self._waiters_lock:
+                q = self._waiters.get((kind, reply.get("idem")))
+            if q is not None:  # a late reply to an abandoned wait is dropped
+                q.put(reply)
+
+    def _start(self, kind: str, idem: str, frame: dict) -> queue.Queue:
+        q: queue.Queue = queue.Queue()
+        with self._waiters_lock:
+            self._waiters[(kind, idem)] = q
+        with self._send_lock:
+            send_frame(self.sock, frame)
+        return q
+
+    def _wait(self, kind: str, idem: str, q: queue.Queue) -> dict | None:
+        try:
+            return q.get(timeout=self.timeout)
+        except queue.Empty:
             return None
         finally:
-            self.sock.settimeout(None)
+            with self._waiters_lock:
+                self._waiters.pop((kind, idem), None)
 
-    def deliver(self, recipient: str, body: bytes, idem: str) -> None:
+    def _deliver(self, frame: dict, idem: str, label: str):
         if self.sock is None:
             raise Rejected("no receiver attached")
-        send_frame(self.sock, {"recipient": recipient, "idem": idem,
-                               "body": base64.b64encode(body).decode()})
-        reply = self._await(idem, "deliver")
-        if reply is None:
-            raise LostAck(recipient)
-        if not reply.get("ok"):
-            raise Rejected(recipient)
+        q = self._start("deliver", idem, frame)
 
-    def deliver_mail(self, recipients: list[str], raw: bytes, idem: str) -> None:
-        if self.sock is None:
-            raise Rejected("no receiver attached")
-        send_frame(self.sock, {"mail": True, "recipients": recipients, "idem": idem,
-                               "raw": base64.b64encode(raw).decode()})
-        reply = self._await(idem, "deliver")
-        if reply is None:
-            raise LostAck(",".join(recipients))
-        if not reply.get("ok"):
-            raise Rejected(",".join(recipients))
+        def wait() -> None:
+            reply = self._wait("deliver", idem, q)
+            if reply is None:
+                raise LostAck(label)
+            if not reply.get("ok"):
+                raise Rejected(label)
+
+        return wait
+
+    def deliver(self, recipient: str, body: bytes, idem: str):
+        return self._deliver({"recipient": recipient, "idem": idem,
+                              "body": base64.b64encode(body).decode()}, idem, recipient)
+
+    def deliver_mail(self, recipients: list[str], raw: bytes, idem: str):
+        return self._deliver({"mail": True, "recipients": recipients, "idem": idem,
+                              "raw": base64.b64encode(raw).decode()}, idem, ",".join(recipients))
 
     def query(self, idem: str) -> bool | None:
         """Did this dispatch arrive? None if the receiver doesn't answer."""
         if self.sock is None:
             return None
-        send_frame(self.sock, {"query": idem})
-        reply = self._await(idem, "query")
+        reply = self._wait("query", idem, self._start("query", idem, {"query": idem}))
         return None if reply is None else bool(reply["arrived"])
 
 
-@dataclass
+@dataclass(eq=False)
 class Peer:
     name: str
     sock: socket.socket
@@ -145,6 +177,7 @@ class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
                  remote: bool = False):
         self.control = control
+        self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
         self.clock = VirtualClock()
         self.journal = Journal()
@@ -153,72 +186,71 @@ class BrokerServer:
         self.recovered = self.broker.recover()
         for point in POINTS:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
-        self.sel = selectors.DefaultSelector()
-        self.sel.register(control, selectors.EVENT_READ, None)
         self.sessions: dict[str, bytes] = {}  # remote peer name -> Ed25519 public key
+        self.peers: set[Peer] = set()
+        self._peers_lock = threading.Lock()
+        self.armed: dict[str, int] = {}
+        self.pauses: list[threading.Event] = []
+        self._pause_lock = threading.Lock()
+        self.running = True
         self.listener = None
         if remote:
             self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.listener.bind(("127.0.0.1", 0))
-            self.listener.listen()
-            self.sel.register(self.listener, selectors.EVENT_READ, LISTENER)
-        self.armed: dict[str, int] = {}
-        self.pauses: list[object] = []
-        self.current: Peer | None = None
-        self.running = True
+            self.listener.listen(64)
+            threading.Thread(target=self._accept_loop, daemon=True).start()
 
-    # ---- loop ----
+    # ---- main loop: the control channel ----
 
     def serve_forever(self) -> None:
         while self.running:
-            self._poll()
+            try:
+                msg = recv_frame(self.control)
+            except (EOFError, OSError):
+                break
+            op, args = msg.get("op"), msg.get("args", {})
+            try:
+                if op in STATE_OPS:
+                    with self.broker.lock:
+                        result = self._control(op, args)
+                else:
+                    result = self._control(op, args)
+                reply = {"re": msg.get("id"), "ok": True, "result": result}
+            except Exception as exc:  # report harness mistakes instead of dying
+                reply = {"re": msg.get("id"), "ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            self._send_control(reply)
+        self._shutdown()
 
-    def _poll(self) -> None:
-        for key, _ in self.sel.select(timeout=1.0):
-            if key.data is None:
-                self._handle_control()
-            elif key.data == LISTENER:
-                self._accept_remote()
-            else:
-                self._handle_peer(key.data)
-            if not self.running:
-                return
+    def _send_control(self, obj: dict) -> None:
+        with self._control_send:
+            send_frame(self.control, obj)
+
+    def _shutdown(self) -> None:
+        self.running = False
+        with self._pause_lock:
+            for ev in self.pauses:
+                ev.set()
+        if self.listener is not None:
+            self.listener.close()
+        with self._peers_lock:
+            peers = list(self.peers)
+        for peer in peers:
+            self._close(peer)
 
     # ---- pause points ----
 
     def _maybe_pause(self, point: str, attempt) -> None:
-        if self.armed.get(point, 0) <= 0:
-            return
-        self.armed[point] -= 1
-        paused = self.current
-        marker = object()
-        self.pauses.append(marker)
-        send_frame(self.control, {"event": "paused", "point": point,
-                                  "peer": attempt.peer, "target": attempt.target})
-        self.sel.unregister(paused.sock)
-        try:
-            while self.running and marker in self.pauses:
-                self._poll()
-        finally:
-            self.current = paused
-            if self.running:
-                self.sel.register(paused.sock, selectors.EVENT_READ, paused)
+        with self._pause_lock:
+            if self.armed.get(point, 0) <= 0:
+                return
+            self.armed[point] -= 1
+            ev = threading.Event()
+            self.pauses.append(ev)
+        self._send_control({"event": "paused", "point": point,
+                            "peer": attempt.peer, "target": attempt.target})
+        ev.wait()
 
     # ---- control channel (trusted harness) ----
-
-    def _handle_control(self) -> None:
-        try:
-            msg = recv_frame(self.control)
-        except EOFError:
-            self.running = False
-            return
-        op, args = msg.get("op"), msg.get("args", {})
-        try:
-            result = self._control(op, args)
-            reply = {"re": msg.get("id"), "ok": True, "result": result}
-        except Exception as exc:  # report harness mistakes instead of dying
-            reply = {"re": msg.get("id"), "ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        send_frame(self.control, reply)
 
     def _control(self, op: str, a: dict):
         b = self.broker
@@ -226,11 +258,10 @@ class BrokerServer:
             _, fds, _, _ = socket.recv_fds(self.control, 1, 1)
             sock = socket.socket(fileno=fds[0])
             if op == "receiver.attach":
-                self.receiver.sock = sock
+                self.receiver.attach(sock)
             else:
                 b.register_peer(a["peer"])
-                sock.settimeout(PEER_READ_TIMEOUT)
-                self.sel.register(sock, selectors.EVENT_READ, Peer(a["peer"], sock))
+                self._start_peer(Peer(a["peer"], sock))
             return {}
         if op == "store.create":
             b.store.create(a["object"], base64.b64decode(a["data"]), a.get("name"))
@@ -255,25 +286,27 @@ class BrokerServer:
         if op == "pause.arm":
             if a["point"] not in POINTS:
                 raise ValueError(f"unknown point {a['point']!r}")
-            self.armed[a["point"]] = self.armed.get(a["point"], 0) + 1
+            with self._pause_lock:
+                self.armed[a["point"]] = self.armed.get(a["point"], 0) + 1
             return {}
         if op == "resume":
-            if not self.pauses:
-                raise RuntimeError("nothing is paused")
-            self.pauses.pop()
+            with self._pause_lock:
+                if not self.pauses:
+                    raise RuntimeError("nothing is paused")
+                self.pauses.pop().set()
             return {}
         if op == "pool":
             p = b.pool(a["pool"])
             return {"limit": p.limit, "reserved": p.reserved, "spent": p.spent}
         if op == "journal":
-            return {"entries": self.journal.entries}
+            return {"entries": list(self.journal.entries)}
         if op == "journal.room":
             self.journal.allow_more(a["entries"])
             return {}
         if op == "recovered":
             return {"records": self.recovered}
         if op == "reconcile":
-            return {"records": self.broker.reconcile()}
+            return {"records": b.reconcile()}
         if op == "session.register":
             if not PEER_NAME.fullmatch(a["peer"]):
                 raise ValueError("invalid peer name")
@@ -285,9 +318,10 @@ class BrokerServer:
             return {}
         if op == "session.revoke":
             self.sessions.pop(a["peer"], None)
-            for key in list(self.sel.get_map().values()):
-                if isinstance(key.data, Peer) and key.data.remote and key.data.bound == a["peer"]:
-                    self._drop(key.data)
+            with self._peers_lock:
+                bound = [p for p in self.peers if p.remote and p.bound == a["peer"]]
+            for peer in bound:
+                self._close(peer)
             return {}
         if op == "remote.port":
             if self.listener is None:
@@ -298,28 +332,50 @@ class BrokerServer:
             return {}
         raise ValueError(f"unknown control op {op!r}")
 
-    # ---- peers (untrusted) ----
+    # ---- peers (untrusted), one thread each ----
 
-    def _drop(self, peer: Peer) -> None:
+    def _start_peer(self, peer: Peer) -> None:
+        with self._peers_lock:
+            self.peers.add(peer)
+        threading.Thread(target=self._serve_peer, args=(peer,), daemon=True).start()
+
+    def _close(self, peer: Peer) -> None:
+        with self._peers_lock:
+            self.peers.discard(peer)
         try:
-            self.sel.unregister(peer.sock)
-        except (KeyError, ValueError):
+            peer.sock.shutdown(socket.SHUT_RDWR)  # wakes the peer's thread if it's waiting
+        except OSError:
             pass
         peer.sock.close()
 
-    def _accept_remote(self) -> None:
+    def _accept_loop(self) -> None:
+        while self.running:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            peer = Peer("", conn, remote=True, challenge=secrets.token_bytes(32))
+            try:
+                send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
+            except OSError:
+                conn.close()
+                continue
+            self._start_peer(peer)
+
+    def _serve_peer(self, peer: Peer) -> None:
         try:
-            conn, _ = self.listener.accept()
-        except OSError:
-            return
-        conn.settimeout(PEER_READ_TIMEOUT)
-        peer = Peer("", conn, remote=True, challenge=secrets.token_bytes(32))
-        try:
-            send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
-        except OSError:
-            conn.close()
-            return
-        self.sel.register(conn, selectors.EVENT_READ, peer)
+            while self.running and self._handle_peer(peer):
+                pass
+        finally:
+            self._close(peer)
+
+    def _next_frame(self, peer: Peer):
+        """Wait as long as needed for a frame to start; then it must arrive promptly."""
+        peer.sock.settimeout(None)
+        if not peer.sock.recv(1, socket.MSG_PEEK):
+            raise EOFError
+        peer.sock.settimeout(PEER_READ_TIMEOUT)
+        return recv_frame(peer.sock)
 
     def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
         """Check a remote frame's proof. Returns the verified peer name and the request."""
@@ -361,16 +417,15 @@ class BrokerServer:
             raise Malformed("frame")
         return name, inner
 
-    def _handle_peer(self, peer: Peer) -> None:
+    def _handle_peer(self, peer: Peer) -> bool:
+        """Handle one frame. Returns False when the connection should end."""
         try:
-            msg = recv_frame(peer.sock)
+            msg = self._next_frame(peer)
         except (EOFError, OSError):  # closed, or stalled mid-frame past the timeout
-            self._drop(peer)
-            return
+            return False
         except FrameError as exc:
             if "too large" in str(exc):
-                self._drop(peer)
-                return
+                return False
             msg = None
 
         try:
@@ -392,10 +447,8 @@ class BrokerServer:
         try:
             send_frame(peer.sock, reply)
         except OSError:
-            self._drop(peer)
-            return
-        if peer.malformed >= MAX_MALFORMED:
-            self._drop(peer)
+            return False
+        return peer.malformed < MAX_MALFORMED
 
     def _request(self, peer: Peer, msg: dict, name: str | None = None) -> dict:
         name = name or peer.name
@@ -415,7 +468,6 @@ class BrokerServer:
         if rid in peer.replies:  # same request again: same answer, no second effect
             return peer.replies[rid]
 
-        self.current = peer
         try:
             result = self._dispatch(name, op, msg.get("handle"), args)
             reply = {"v": VERSION, "re": rid, "ok": True, "result": result}

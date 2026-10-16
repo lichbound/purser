@@ -19,10 +19,10 @@ if sys.platform != "linux" or shutil.which("bwrap") is None:
 def make_setup(tmp_path):
     labs = []
 
-    def make(vulns=()) -> Setup:
+    def make(vulns=(), **lab_options) -> Setup:
         root = tmp_path / f"lab{len(labs)}"
         root.mkdir()
-        lab = Lab(root, vulns=vulns)
+        lab = Lab(root, vulns=vulns, **lab_options)
         labs.append(lab)
         lab.create(INVOICE, b"invoice v1", "invoice.txt")
         lab.create(TAXES, b"taxes v1", "taxes.txt")

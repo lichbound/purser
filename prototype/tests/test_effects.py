@@ -53,3 +53,25 @@ def test_full_journal_refuses_effect_before_it_happens(make_world):
         w.broker.write("client", w.client, INVOICE, 1, b"unrecorded")
     assert (exc.value.code, exc.value.reason) == ("unavailable", "journal_full")
     assert len(w.store.history(INVOICE)) == 1
+
+
+def test_write_paused_after_intent_cannot_lose_another_writers_update(world):
+    """A second writer slips in while the first is between intent and publish."""
+    from test_t1_scope import once
+    other = world.derive_for("client", world.client, "worker2")
+    results = {}
+
+    def race(_attempt):
+        try:
+            results["second"] = world.broker.write("worker2", other, INVOICE, 1, b"second")
+        except Denied as exc:
+            results["second"] = exc.reason
+
+    world.broker.on("write.intent", once(race))
+    try:
+        results["first"] = world.broker.write("client", world.client, INVOICE, 1, b"first")
+    except Denied as exc:
+        results["first"] = exc.reason
+    history = [v.data for v in world.store.history(INVOICE)]
+    # Exactly one of the two writes that both expected version 1 may land.
+    assert len(history) == 2, (history, results)
