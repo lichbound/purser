@@ -212,7 +212,7 @@ How the evidence was checked:
 
 | Question | Where |
 |---|---|
-| Identity for agents running on other machines (proof of possession, not bearer tokens) | Note 59; prior art: Macaroons, Biscuit, UCAN |
+| Identity for agents running on other machines (proof of possession, not bearer tokens) | [Review 62](../reviews/62-prior-art-delegated-authority.md) recommends key-bound sessions, DPoP- or UCAN-style |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
 | Concurrency: non-blocking broker, real parallel tests | Note 59 |
 | A human approval step for actions outside a task's grant | Notes 44, 59 |

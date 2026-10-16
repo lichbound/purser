@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** wrote [note 61](design/61-specification.md), the distilled specification: every decision, the authority model, the gateway, the evidence, limits, and open questions. It supersedes older notes where they disagree. 184 tests pass.
-> - **Waiting on Matt:** read note 61; decide whether to move superseded notes to an archive folder; pick the next step from its open questions; run note 44's revised cards with one person.
-> - **Next session:** whichever step Matt picks. Keep note 61 current when decisions or evidence change. Run tests with `wsl -d Ubuntu-24.04`. Don't add new proposal notes.
+> - **Last session (2026-10-15):** archived the historical reviews (deferred proposals stay in place), and wrote [review 62](reviews/62-prior-art-delegated-authority.md) on prior art. Recommendation: keep the gateway's own state, bind remote agent sessions to keys DPoP- or UCAN-style, and borrow the discharge pattern for human approval.
+> - **Waiting on Matt:** read review 62; decide whether to prototype key-bound remote sessions (its proposed next step); run note 44's revised cards with one person.
+> - **Next session:** whichever step Matt picks. Keep note 61 current. Run tests with `wsl -d Ubuntu-24.04`. Don't add new proposal notes.
 
 **Start with [note 61, the specification in one place](design/61-specification.md).** It brings together every decision, the agent-gateway direction, and what the prototype has shown. The older reading path below is kept for the detailed notes.
 
@@ -160,6 +160,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [48-enforcement-foundation-comparison.md](reviews/48-enforcement-foundation-comparison.md) | Source-backed host/capability primitives, their limits, and the questions required before choosing a foundation |
 | [56-handoff-review-2026-10-03.md](archive/reviews/56-handoff-review-2026-10-03.md) | Handoff review: decision debt, scope drift, missing prior art, and a freeze-decide-consolidate plan |
 | [60-reader-cards-ai-pilot-2026-10-15.md](reviews/60-reader-cards-ai-pilot-2026-10-15.md) | Note 44's cards answered by two AI models: no dangerous misreadings, three wording gaps, proposed fixes |
+| [62-prior-art-delegated-authority.md](reviews/62-prior-art-delegated-authority.md) | Macaroons, Biscuit, UCAN, and DPoP compared with the gateway: borrow identity and attenuation, keep state, and what's actually new |
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](design/07-open-questions.md).
 
