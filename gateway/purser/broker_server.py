@@ -43,6 +43,7 @@ from pathlib import Path
 
 from .broker import INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
+from .http_tool import HttpClient
 from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
@@ -83,7 +84,8 @@ ENVELOPE = {"v", "id", "op", "handle", "args"}
 ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
-                      {"objects", "recipients", "max_sends", "max_recipients"}),
+                      {"objects", "recipients", "max_sends", "max_recipients", "endpoints"}),
+    "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
@@ -98,7 +100,8 @@ ARGS = {
     "person.act": ({"nonce"}, {"signature", "passkey"}),
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
-                     {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds"}),
+                     {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
+                      "endpoints"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": ({"decision"}, set()),
 }
@@ -256,7 +259,8 @@ class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
                  remote: bool = False, tls: ssl.SSLContext | None = None,
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
-                 certificate_sha256: str | None = None, real_clock: bool = False):
+                 certificate_sha256: str | None = None, real_clock: bool = False,
+                 http_timeout: float = 5.0):
         self.control = control
         self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
@@ -264,7 +268,9 @@ class BrokerServer:
         self.clock = ElapsedClock() if real_clock else VirtualClock()
         self.journal = Journal()
         self.broker = Broker(FileStore(root / "store"), self.receiver, self.clock,
-                             self.journal, vulnerabilities=vulns, db_path=root / "broker.db")
+                             self.journal, vulnerabilities=vulns, db_path=root / "broker.db",
+                             http_client=HttpClient(http_timeout,
+                                                    follow_redirects="follow_redirects" in vulns))
         self.recovered = self.broker.recover()
         for point in POINTS:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
@@ -376,7 +382,12 @@ class BrokerServer:
             return {"handle": b.issue_root(a["holder"], ops=a["ops"], objects=a.get("objects", ()),
                                            recipients=a.get("recipients", ()),
                                            expires_in=a["expires_in"], pools=a.get("pools"),
-                                           max_recipients=a.get("max_recipients"))}
+                                           max_recipients=a.get("max_recipients"),
+                                           endpoints=a.get("endpoints", ()))}
+        if op == "http.credential":
+            b.set_http_credential(a["origin"], a["header"], a["value"],
+                                  bool(a.get("idempotent", False)))
+            return {}
         if op == "revoke_grant":
             b.revoke_grant(a["handle"])
             return {}
@@ -729,7 +740,8 @@ class BrokerServer:
                                        objects=a.get("objects", ()),
                                        recipients=a.get("recipients", ()),
                                        expires_in=a["expires_in"], max_sends=a.get("max_sends"),
-                                       max_recipients=a.get("max_recipients"))}
+                                       max_recipients=a.get("max_recipients"),
+                                       endpoints=a.get("endpoints", ()))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -738,7 +750,8 @@ class BrokerServer:
                                   objects=a.get("objects", ()), recipients=a.get("recipients", ()),
                                   expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                   max_recipients=a.get("max_recipients"),
-                                  invite_seconds=a.get("invite_seconds", INVITE_TTL))
+                                  invite_seconds=a.get("invite_seconds", INVITE_TTL),
+                                  endpoints=a.get("endpoints", ()))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":
@@ -763,12 +776,17 @@ class BrokerServer:
                                  attachments=a.get("attachments", ()), idem=a["idem"],
                                  approval=a.get("approval"))
             return {"status": status}
+        if op == "http.send":
+            return b.http_send(name, handle, method=a["method"], url=a["url"],
+                               headers=a.get("headers", {}),
+                               body=base64.b64decode(a.get("body", ""), validate=True),
+                               idem=a["idem"], approval=a.get("approval"))
         if op == "approval.request":
             effect, args = a["op"], a["args"]
             if not isinstance(args, dict):
                 raise Malformed("schema")
             # Bytes travel as base64 on the wire, as they do for the effects themselves.
-            field = {"dispatch.send": "body", "obj.write": "data"}.get(effect)
+            field = {"dispatch.send": "body", "obj.write": "data", "http.send": "body"}.get(effect)
             if field and field in args:
                 args = {**args, field: base64.b64decode(args[field], validate=True)}
             return b.approval_request(name, handle, effect, args)
@@ -806,6 +824,7 @@ def main() -> None:
     ap.add_argument("--ack-timeout", type=float, default=1.0)
     ap.add_argument("--remote", action="store_true")
     ap.add_argument("--clock", choices=("virtual", "real"), default="virtual")
+    ap.add_argument("--http-timeout", type=float, default=5.0)
     ap.add_argument("--remote-host", default="127.0.0.1")
     ap.add_argument("--remote-port", type=int, default=0)
     ap.add_argument("--tls-cert", type=Path)
@@ -824,7 +843,7 @@ def main() -> None:
     vulns = [v for v in args.vulns.split(",") if v]
     BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls,
                  args.remote_host, args.remote_port, fingerprint,
-                 args.clock == "real").serve_forever()
+                 args.clock == "real", args.http_timeout).serve_forever()
 
 
 if __name__ == "__main__":

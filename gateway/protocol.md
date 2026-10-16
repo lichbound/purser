@@ -83,6 +83,7 @@ Response:
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
+| `http.send` | `{"method", "url", "headers"?, "body"?, "idem", "approval"?}` | `{"status", "response": {"status", "headers", "body", "truncated"} \| null}` | The HTTP tool; see below. Requires `http`. `body` is base64 both ways |
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
@@ -110,6 +111,30 @@ Agents never supply a raw message. The broker composes it from the structured fi
 - **Message-ID** is `<decision-id@gateway.invalid>`.
 - **Before handoff**, the broker reads the composed message back with a standard mail parser. Its recipient headers must name exactly To and Cc, with no Bcc or Resent headers. If they don't, the send is cancelled (`compose_mismatch`) and its reservation released. Any other failure while composing is also a cancellation (`prepare_failed`). A failure *during* handoff is `uncertain`.
 - **Budget:** one unit per message, whatever the number of recipients (D14). A grant may set `max_recipients`, the most distinct recipients one message may have; exceeding it is `denied`/`too_many_recipients`. `handle.derive` and `issue_root` take an optional `max_recipients`. A child can only lower it and inherits it if unset.
+
+## The HTTP tool
+
+A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`, for example `POST https://api.example.com/v1/invoices`. `issue_root`, `handle.derive`, and `agent.invite` take an optional `endpoints` list, and `handle.describe` shows it.
+
+- **Scope.** A request is in scope if its method, scheme, host, and port equal an endpoint's, and its path is the endpoint's path or lies under it at a segment boundary. `/v1/invoices` covers `/v1/invoices/7`, not `/v1/invoices-admin`. A derived grant's endpoints must each lie under one of its parent's (`not_narrower`). Out of scope is `denied`/`out_of_scope`.
+- **URLs** are parsed strictly. Anything else is `malformed`:
+  - absolute `http` or `https`, ASCII only;
+  - no user or password, no fragment, no backslash (`bad_url`);
+  - no `.`, `..`, or empty path segments, and no percent-encoded `.`, `/`, or `\` (`bad_path`);
+  - plain `http` only to `127.0.0.1` or `localhost` (`plaintext_not_loopback`).
+- **Headers.** An agent may send only `Content-Type` and `Accept` (`header_not_allowed`), with no control characters (`header_injection`). The gateway adds the origin's credential, which the operator stores with `http.credential`; the agent never sees it. It also adds `Idempotency-Key: <decision ID>`.
+- **Commit path.** The same as a send:
+  - one unit from every pool;
+  - a durable intent;
+  - a final check before handoff;
+  - and an operation ID that returns the first response again, or `replay_mismatch` for a different request.
+- **Outcomes.**
+  - A refused connection is `failed`, and its reservation released: nothing was sent.
+  - Any HTTP response is `accepted`, and the response goes back to the agent.
+  - No response is `uncertain`, and the reservation is kept.
+- **The response** carries the status, `Content-Type`, `Location`, and `Retry-After`, and the body up to 64,000 bytes. The credential is replaced with `[redacted]`, as is each part of it 8 characters or longer (the token in `Bearer <token>`). **Redirects are never followed:** the agent sees the 3xx and its `Location`.
+- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain.
+- **Approvals.** `http.send` is approvable like the other effects. The request must hold `http`, and the approver's grant must cover the endpoint.
 
 ## The approval step
 
@@ -217,7 +242,7 @@ The broker reads the result back in full: recipients, sender, subject, one body 
 
 ## Control channel (harness to broker)
 
-The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, `--ack-timeout SECONDS`, and `--clock virtual|real`. Tests use the virtual clock, which moves only on `clock.advance`. A gateway left running uses `real` (see "Elapsed time" below). The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
+The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, `--ack-timeout SECONDS`, `--clock virtual|real`, and `--http-timeout SECONDS` (default 5). Tests use the virtual clock, which moves only on `clock.advance`. A gateway left running uses `real` (see "Elapsed time" below). The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
 
 Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error"}`. Events are `{"event": "paused", "point", "peer", "target"}` and can arrive between replies.
 
@@ -228,6 +253,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `store.create` | `{"object", "data", "name"?}` | Fixture object, version 1 |
 | `store.bind_name` | `{"name", "object"}` | Rebind a name, as when a path is replaced |
 | `issue_root` | `{"holder", "ops", "objects"?, "recipients"?, "expires_in", "pools"?}` | Root handle, standing in for an owner-signed rule |
+| `http.credential` | `{"origin", "header", "value", "idempotent"?}` | Store the credential the gateway adds to requests for `origin` (`scheme://host[:port]`). `idempotent` says the origin honors `Idempotency-Key`, so an uncertain request may be resent |
 | `revoke_grant` | `{"handle"}` | Trusted revocation |
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
 | `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |

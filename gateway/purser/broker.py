@@ -53,7 +53,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
-from . import display, mail
+from . import display, http_tool, mail
 from .remote import PEER_NAME, approval_message, person_message, verify_signature
 from .webauthn import check_assertion
 from .clock import ElapsedClock, VirtualClock
@@ -61,7 +61,7 @@ from .journal import Journal
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
-OPS = frozenset({"read", "write", "send", "derive"})
+OPS = frozenset({"read", "write", "send", "derive", "http"})
 
 VULNERABILITIES = frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
@@ -86,6 +86,9 @@ VULNERABILITIES = frozenset({
     "invite_reusable",    # an invitation's code works again after it was redeemed
     "invite_claims_names",  # an invitation may name a peer that already exists
     "invite_wider",       # an invitation isn't held to the inviter's own bounds
+    "leak_credentials",   # an HTTP response goes back to the agent without redaction
+    "loose_paths",        # an HTTP path matches an endpoint by plain prefix, unchecked
+    "follow_redirects",   # the gateway follows redirects, credential and all
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -106,6 +109,7 @@ APPROVABLE = {
     "mail.send": ({"to", "subject", "body"}, {"cc", "bcc", "attachments"}, "send"),
     "dispatch.send": ({"recipient", "body"}, set(), "send"),
     "obj.write": ({"object", "expect_version", "data"}, set(), "write"),
+    "http.send": ({"method", "url"}, {"headers", "body"}, "http"),
 }
 
 
@@ -129,7 +133,7 @@ CREATE TABLE IF NOT EXISTS grants (
     gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
     ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
     expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
-    max_recipients INTEGER);
+    max_recipients INTEGER, endpoints TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS pools (
     pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
     reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
@@ -148,6 +152,11 @@ CREATE TABLE IF NOT EXISTS devices (
     credential_id TEXT, rp_id TEXT, origin TEXT, session_key BLOB,
     added_at REAL NOT NULL, added_by TEXT NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS http_credentials (
+    origin TEXT PRIMARY KEY, header TEXT NOT NULL, value TEXT NOT NULL,
+    idempotent INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS http_exchanges (
+    decision TEXT PRIMARY KEY, request TEXT NOT NULL, response TEXT);
 CREATE TABLE IF NOT EXISTS invites (
     iid TEXT PRIMARY KEY, code_sha256 TEXT UNIQUE NOT NULL, inviter TEXT NOT NULL,
     peer TEXT NOT NULL, bounds TEXT NOT NULL, expires_at REAL NOT NULL, status TEXT NOT NULL,
@@ -198,19 +207,22 @@ class Grant:
     pools: tuple[str, ...]
     revoked: bool = False
     max_recipients: int | None = None  # per message; None means only the global limit
+    endpoints: frozenset[str] = frozenset()  # HTTP: "METHOD scheme://host/path" (http_tool)
 
     @classmethod
     def from_row(cls, row) -> Grant:
         (gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked,
-         max_recipients) = row
+         max_recipients, endpoints) = row
         return cls(gid, token, holder, parent, frozenset(json.loads(ops)),
                    frozenset(json.loads(objects)), frozenset(json.loads(recipients)),
-                   expires_at, tuple(json.loads(pools)), bool(revoked), max_recipients)
+                   expires_at, tuple(json.loads(pools)), bool(revoked), max_recipients,
+                   frozenset(json.loads(endpoints)))
 
     def bounds(self) -> dict:
         return {"ops": sorted(self.ops), "objects": sorted(self.objects),
-                "recipients": sorted(self.recipients), "expires_at": self.expires_at,
-                "pools": list(self.pools), "max_recipients": self.max_recipients}
+                "recipients": sorted(self.recipients), "endpoints": sorted(self.endpoints),
+                "expires_at": self.expires_at, "pools": list(self.pools),
+                "max_recipients": self.max_recipients}
 
 
 @dataclass
@@ -242,6 +254,7 @@ class Broker:
         vulnerabilities: Iterable[str] = (),
         db_path: str | Path = ":memory:",
         adapters: Mapping[str, Any] | None = None,
+        http_client: http_tool.HttpClient | None = None,
     ) -> None:
         vulns = frozenset(vulnerabilities)
         if unknown := vulns - VULNERABILITIES:
@@ -253,6 +266,8 @@ class Broker:
         self.vulns = vulns
         # Untrusted renderers by tool name. Each has render(request, files, decision_id) -> bytes.
         self.adapters: dict[str, Any] = dict(adapters or {})
+        self.http = http_client or http_tool.HttpClient(
+            follow_redirects="follow_redirects" in vulns)
         # One lock guards all broker state. Requests release it at pause points
         # and while waiting for a receiver, never while checking or committing.
         self.lock = threading.Lock()
@@ -329,10 +344,11 @@ class Broker:
 
     def _insert_grant(self, g: Grant) -> None:
         self.db.execute(
-            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (g.gid, g.token, g.holder, g.parent, json.dumps(sorted(g.ops)),
              json.dumps(sorted(g.objects)), json.dumps(sorted(g.recipients)),
-             g.expires_at, json.dumps(list(g.pools)), int(g.revoked), g.max_recipients))
+             g.expires_at, json.dumps(list(g.pools)), int(g.revoked), g.max_recipients,
+             json.dumps(sorted(g.endpoints))))
 
     def _new_pool(self, pid: str, limit: int) -> None:
         self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
@@ -752,6 +768,7 @@ class Broker:
         expires_in: float,
         pools: Mapping[str, int] | None = None,
         max_recipients: int | None = None,
+        endpoints: Iterable[str] = (),
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -761,6 +778,9 @@ class Broker:
         ops = frozenset(ops)
         if not ops <= OPS:
             raise ValueError(f"unknown operations: {sorted(ops - OPS)}")
+        endpoints = frozenset(endpoints)
+        for e in endpoints:
+            http_tool.parse_endpoint(e)  # raises on a malformed endpoint
         self.register_peer(holder)
         with self._tx():
             for pid, limit in (pools or {}).items():
@@ -771,7 +791,8 @@ class Broker:
                     raise ValueError(f"pool {pid} already has limit {existing.limit}")
             grant = Grant(self._next_gid(), _new_token(), holder, None, ops, frozenset(objects),
                           frozenset(recipients), self.clock.now() + expires_in,
-                          tuple((pools or {}).keys()), max_recipients=max_recipients)
+                          tuple((pools or {}).keys()), max_recipients=max_recipients,
+                          endpoints=endpoints)
             self._insert_grant(grant)
         return grant.token
 
@@ -816,22 +837,26 @@ class Broker:
         expires_in: float,
         max_sends: int | None = None,
         max_recipients: int | None = None,
+        endpoints: Iterable[str] = (),
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         if not self._known_peer(for_peer):
             self._deny("denied", "unknown_peer", peer=peer, op="derive")
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
+        endpoints = frozenset(endpoints)
         expires_at = self.clock.now() + expires_in
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
-                             max_sends, max_recipients)
+                             max_sends, max_recipients, endpoints)
         with self._tx():
             return self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
-                                      max_sends, max_recipients).token
+                                      max_sends, max_recipients, endpoints).token
 
     def _check_narrower(self, parent: Grant, peer: str, op: str, ops, objects, recipients,
-                        expires_at: float, max_sends, max_recipients) -> None:
+                        expires_at: float, max_sends, max_recipients,
+                        endpoints=frozenset()) -> None:
         if (
             not ops <= parent.ops
+            or not http_tool.endpoints_within(parent.endpoints, endpoints)
             or not objects <= parent.objects
             or not recipients <= parent.recipients
             or expires_at <= self.clock.now()
@@ -844,7 +869,8 @@ class Broker:
             self._deny("denied", "not_narrower", peer=peer, op=op, grant=parent.gid)
 
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
-                      expires_at: float, max_sends, max_recipients) -> Grant:
+                      expires_at: float, max_sends, max_recipients,
+                      endpoints=frozenset()) -> Grant:
         """Inside a transaction."""
         child_gid = self._next_gid()
         if "per_grant_budget" in self.vulns:
@@ -857,7 +883,8 @@ class Broker:
             pools += (own,)
         cap = parent.max_recipients if max_recipients is None else max_recipients
         child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
-                      recipients, expires_at, pools, max_recipients=cap)
+                      recipients, expires_at, pools, max_recipients=cap,
+                      endpoints=frozenset(endpoints))
         self._insert_grant(child)
         self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
                             bounds=child.bounds())
@@ -881,7 +908,7 @@ class Broker:
     def invite(self, peer: str, token: str, *, name: str, ops: Iterable[str],
                objects: Iterable[str] = (), recipients: Iterable[str] = (), expires_in: float,
                max_sends: int | None = None, max_recipients: int | None = None,
-               invite_seconds: float = INVITE_TTL) -> dict:
+               invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = ()) -> dict:
         """Invite a remote agent under this handle. Returns the invitation and its code."""
         op = "agent.invite"
         parent = self._grant_for(peer, token, "derive")
@@ -891,14 +918,16 @@ class Broker:
         if not self._name_free(name):
             self._deny("denied", "name_taken", peer=peer, op=op, grant=parent.gid)
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
+        endpoints = frozenset(endpoints)
         now = self.clock.now()
         expires_at = now + expires_in
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
-                                 max_sends, max_recipients)
+                                 max_sends, max_recipients, endpoints)
         code = secrets.token_urlsafe(24)
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
-                  "recipients": sorted(recipients), "expires_at": expires_at,
+                  "recipients": sorted(recipients), "endpoints": sorted(endpoints),
+                  "expires_at": expires_at,
                   "max_sends": max_sends, "max_recipients": max_recipients}
         with self._tx():
             n = self._meta("invite_seq", 0) + 1
@@ -953,16 +982,17 @@ class Broker:
         b = json.loads(bounds)
         ops, objects, recipients = (frozenset(b["ops"]), frozenset(b["objects"]),
                                     frozenset(b["recipients"]))
+        endpoints = frozenset(b.get("endpoints", ()))
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
-                                 b["max_sends"], b["max_recipients"])
+                                 b["max_sends"], b["max_recipients"], endpoints)
         with self._tx():
             self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
                             (hashlib.sha256(session_key).hexdigest(), iid))
             self.db.execute("INSERT OR REPLACE INTO sessions (peer, key) VALUES (?, ?)",
                             (name, session_key))
             child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
-                                       b["max_sends"], b["max_recipients"])
+                                       b["max_sends"], b["max_recipients"], endpoints)
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)
@@ -1003,6 +1033,7 @@ class Broker:
             "ops": sorted(grant.ops),
             "objects": sorted(grant.objects),
             "recipients": sorted(grant.recipients),
+            "endpoints": sorted(grant.endpoints),
             "max_recipients": grant.max_recipients,
             "sends_left": min(p.available() for p in pools) if pools else None,
             "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
@@ -1108,6 +1139,111 @@ class Broker:
             prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
             also_live=grant, admit=use.still_usable, in_tx=use.mark_used,
         )
+
+    # ---- the HTTP tool ------------------------------------------------------------
+
+    def set_http_credential(self, origin: str, header: str, value: str,
+                            idempotent: bool = False) -> None:
+        """The operator stores an origin's credential. Agents never see it."""
+        if not http_tool.HOST.fullmatch(header.lower()) or not value.isascii() or any(
+                ord(c) < 32 for c in value):
+            raise ValueError("bad credential")
+        with self.lock, self._tx():
+            self.db.execute("INSERT OR REPLACE INTO http_credentials VALUES (?, ?, ?, ?)",
+                            (origin, header, value, int(idempotent)))
+
+    def _credential(self, origin: str) -> http_tool.Credential | None:
+        row = self.db.execute("SELECT header, value, idempotent FROM http_credentials "
+                              "WHERE origin = ?", (origin,)).fetchone()
+        return None if row is None else http_tool.Credential(row[0], row[1], bool(row[2]))
+
+    def _http_request(self, method, url, headers, body, peer, op, grant) -> http_tool.HttpRequest:
+        try:
+            return http_tool.parse_request(method, url, headers, body,
+                                           loose="loose_paths" in self.vulns)
+        except http_tool.HttpError as e:
+            self._deny("malformed", e.reason, peer=peer, op=op, grant=grant.gid)
+
+    def _http_exchange(self, did: str) -> dict | None:
+        row = self.db.execute("SELECT request, response FROM http_exchanges WHERE decision = ?",
+                              (did,)).fetchone()
+        return None if row is None else {"request": json.loads(row[0]),
+                                         "response": json.loads(row[1]) if row[1] else None}
+
+    def _http_result(self, got: dict, origin: str) -> dict:
+        shown = http_tool.finish(got, self._credential(origin),
+                                 redacting="leak_credentials" not in self.vulns)
+        return {**shown, "body": base64.b64encode(shown["body"]).decode()}
+
+    def _http_reconcile(self, did: str, exchange: dict) -> dict | None:
+        """Resend with the same Idempotency-Key, only to an origin that honors it."""
+        r = exchange["request"]
+        req = http_tool.parse_request(r["method"], r["url"], r["headers"],
+                                      base64.b64decode(r["body"]))
+        cred = self._credential(req.origin)
+        if cred is None or not cred.idempotent:
+            return None  # a resend could do it twice: stay uncertain
+        try:
+            with self._unlocked():
+                got = self.http.send(req, cred, did)()
+        except (Rejected, LostAck):
+            return None
+        result = self._http_result(got, req.origin)
+        self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
+                        (json.dumps(result), did))
+        return result
+
+    @_locked
+    def http_send(self, peer: str, token: str, *, method: str, url: str, headers=None,
+                  body: bytes = b"", idem: str, approval: str | None = None) -> dict:
+        """The gateway makes an HTTP request for the agent, adding the origin's credential.
+
+        Returns the effect's status and, when there is one, the response, with
+        the credential redacted. Repeating an operation ID returns the same.
+        """
+        grant = self._grant_for(peer, token, "http")
+        req = self._http_request(method, url, headers if headers is not None else {}, body,
+                                 peer, "http.send", grant)
+        fingerprint = req.fingerprint()
+        seen: dict = {}
+
+        def prepare(did: str):
+            seen["did"] = did
+            self.db.execute("INSERT INTO http_exchanges VALUES (?, ?, NULL)", (did, json.dumps(
+                {**req.summary(), "headers": req.headers,
+                 "body": base64.b64encode(req.body).decode()})))
+            cred = self._credential(req.origin)
+
+            def handoff():
+                wait = self.http.send(req, cred, did)
+
+                def waiter():
+                    seen["got"] = wait()
+                return waiter
+            return handoff
+
+        attempt = Attempt("send", peer, grant, req.url)
+        if approval is None:
+            if not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
+                self._deny("denied", "out_of_scope", peer=peer, op="http.send", grant=grant.gid)
+            status = self._dispatch(peer, grant, idem, fingerprint, attempt,
+                                    record={"http": req.summary()}, prepare=prepare)
+        else:
+            use = self._use_approval(peer, grant, approval, "http.send", fingerprint)
+            status = self._dispatch(peer, use.approver, idem, fingerprint,
+                                    Attempt("send", peer, use.approver, req.url),
+                                    record={"http": req.summary(), **use.extra},
+                                    prepare=prepare, also_live=grant, admit=use.still_usable,
+                                    in_tx=use.mark_used)
+        if "got" in seen:
+            response = self._http_result(seen["got"], req.origin)
+            self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
+                            (json.dumps(response), seen["did"]))
+        else:  # a repeat of an earlier operation, or no answer: what was recorded, if anything
+            row = self._send_row((self._chain(grant)[0].gid, idem))
+            exchange = self._http_exchange(row["decision"]) if row else None
+            response = exchange["response"] if exchange else None
+        return {"status": status, "response": response}
 
     @_locked
     def mail_send(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str, body: str,
@@ -1245,6 +1381,10 @@ class Broker:
             summary = {"recipient": recipient, "body_sha256": hashlib.sha256(body).hexdigest(),
                        "size": len(body)}
             return _send_fingerprint(recipient, body), summary, {"body": _preview(body)}
+        if op == "http.send":
+            req = self._http_request(args["method"], args["url"], args.get("headers", {}),
+                                     args.get("body", b""), peer, where, grant)
+            return req.fingerprint(), req.summary(), {"body": _preview(req.body)}
         # obj.write
         oid = self._resolve_any(args["object"], peer, where, grant)
         expect, data = args["expect_version"], args["data"]
@@ -1345,6 +1485,11 @@ class Broker:
 
         if op == "obj.write":
             if "write" not in grant.ops or summary["object"] not in grant.objects:
+                refuse()
+            return
+        if op == "http.send":
+            req = http_tool.parse_request(summary["method"], summary["url"], {}, b"")
+            if "http" not in grant.ops or not http_tool.in_scope(req, grant.endpoints):
                 refuse()
             return
         if "send" not in grant.ops:
@@ -1584,6 +1729,13 @@ class Broker:
         made = []
         rows = self.db.execute("SELECT decision, pools FROM sends WHERE status = 'uncertain'").fetchall()
         for did, pools in rows:
+            exchange = self._http_exchange(did)
+            if exchange is not None:
+                if (got := self._http_reconcile(did, exchange)) is None:
+                    continue
+                self._resolve_send(did, json.loads(pools), "accepted", reconciled=True)
+                made.append({"decision": did, "status": "accepted", "http_status": got["status"]})
+                continue
             with self._unlocked():
                 arrived = self.receiver.query(did)
             if arrived is None or self._send_status(did) != "uncertain":

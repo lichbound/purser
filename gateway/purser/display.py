@@ -52,6 +52,11 @@ def render(op: str, summary: dict, preview: dict, requested_by: list[str]) -> st
     elif op == "dispatch.send":
         lines = ["Approve sending this message?", asked, "To: " + summary["recipient"], "",
                  _content(preview["body"])]
+    elif op == "http.send":
+        lines = ["Approve this request to a web service?", asked,
+                 f"{summary['method']} {summary['url']}"]
+        lines += [f"{k}: {v}" for k, v in summary["headers"].items()]
+        lines += ["", _content(preview["body"])]
     else:  # obj.write
         v = summary["expect_version"]
         lines = ["Approve this change to a document?", asked,
