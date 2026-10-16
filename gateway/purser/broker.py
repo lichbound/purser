@@ -1296,7 +1296,14 @@ class Broker:
         result = self._http_result(got, req.origin)
         self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
                         (json.dumps(result), did))
+        self._record_http_answer(did, result)
         return result
+
+    def _record_http_answer(self, did: str, response: dict) -> None:
+        """Journal what the service answered, so status.get shows it beside the outcome."""
+        with self._tx():
+            self.journal.record("http_answer", protected=True, decision=did,
+                                http_status=response["status"], service=response["service"])
 
     @_locked
     def http_send(self, peer: str, token: str, *, method: str, url: str, headers=None,
@@ -1344,6 +1351,7 @@ class Broker:
             response = self._http_result(seen["got"], req.origin)
             self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
                             (json.dumps(response), seen["did"]))
+            self._record_http_answer(seen["did"], response)
         else:  # a repeat of an earlier operation, or no answer: what was recorded, if anything
             row = self._send_row((self._chain(grant)[0].gid, idem))
             exchange = self._http_exchange(row["decision"]) if row else None

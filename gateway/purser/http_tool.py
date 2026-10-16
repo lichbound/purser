@@ -273,11 +273,26 @@ class HttpClient:
         return wait
 
 
+def service_outcome(status: int) -> str:
+    """What the service said, as distinct from whether the request was delivered.
+
+    A delivered request (`accepted`) can still have been refused or failed by
+    the service. Callers must not read `accepted` as success.
+    """
+    if 200 <= status < 300:
+        return "succeeded"
+    if 300 <= status < 400:
+        return "redirected"
+    if 400 <= status < 500:
+        return "refused"
+    return "failed"
+
+
 def finish(got: dict, credential: Credential | None, redacting: bool = True) -> dict:
     """What the agent sees: status, a few headers, and the body, without the credential."""
     secret = credential.value if (credential and redacting) else None
     body = got["body"]
-    return {"status": got["status"],
+    return {"status": got["status"], "service": service_outcome(got["status"]),
             "headers": {k: redact(v.encode(), secret).decode("latin-1")
                         for k, v in got["headers"].items()},
             "body": redact(body[:MAX_RESPONSE], secret), "truncated": len(body) > MAX_RESPONSE}

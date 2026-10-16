@@ -9,6 +9,7 @@ Paths with special behavior:
     /echo-auth/...  answers with the Authorization header it received
     /redirect/...   answers 302 to `redirect_to`
     /slow/...       waits `slow_seconds` before answering
+    /status/NNN     answers with HTTP status NNN
 """
 
 from __future__ import annotations
@@ -70,6 +71,9 @@ class Service:
                 {"you_sent": seen}).encode()
         if path.startswith("/redirect"):
             return 302, {"Location": self.redirect_to}, b""
+        if path.startswith("/status/"):
+            code = int(path.split("/")[2])
+            return code, {"Content-Type": "application/json"}, json.dumps({"status": code}).encode()
         if path.startswith("/slow"):
             time.sleep(self.slow_seconds)
         return 200, {"Content-Type": "application/json"}, json.dumps(
