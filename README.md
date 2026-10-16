@@ -8,9 +8,11 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** added `handle.describe` (a holder can see its own limits) and environment variables for sandboxed processes. The tool-call front end was **not** built; that step stopped before its main module was written. 184 tests pass.
-> - **Waiting on Matt:** choose the next step (see the end of the last session); run note 44's revised cards with one person.
-> - **Next session:** whichever step Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** wrote [note 61](design/61-specification.md), the distilled specification: every decision, the authority model, the gateway, the evidence, limits, and open questions. It supersedes older notes where they disagree. 184 tests pass.
+> - **Waiting on Matt:** read note 61; decide whether to move superseded notes to an archive folder; pick the next step from its open questions; run note 44's revised cards with one person.
+> - **Next session:** whichever step Matt picks. Keep note 61 current when decisions or evidence change. Run tests with `wsl -d Ubuntu-24.04`. Don't add new proposal notes.
+
+**Start with [note 61, the specification in one place](design/61-specification.md).** It brings together every decision, the agent-gateway direction, and what the prototype has shown. The older reading path below is kept for the detailed notes.
 
 The expanded packet has a short reading path:
 
@@ -80,6 +82,7 @@ The numbered notes retain their original identities. Their folders group them by
 | [57-decision-sheet.md](design/57-decision-sheet.md) | The 12 decisions and 3 batch dispositions, all accepted 2026-10-04 |
 | [58-test-plan.md](design/58-test-plan.md) | How to test the first claim: environment, architecture, phases, and the reader-card exercise |
 | [59-service-experiment-results.md](design/59-service-experiment-results.md) | What the prototype established, the decisions against the evidence, and the agent-gateway direction |
+| [61-specification.md](design/61-specification.md) | **The current specification in one place:** decisions, authority model, gateway, evidence, limits, open questions |
 
 ### Authority, delegation, and sessions
 
@@ -184,6 +187,7 @@ Review 15 is no longer present in the project. Its existing response is retained
 - Notes grouped into design, proposals, and reviews; the root README is the entry point.
 - 2026-10-04: Matt accepted every recommendation in note 57. Test plan written in note 58.
 - 2026-10-15: Prototype phases 0–4 built and tested (121 tests). The D2 claim is enforced in a bounded experiment. Matt leans toward an agent gateway (D13). Results in note 59.
+- 2026-10-15: Note 61 written: the specification in one place.
 - To pick up:
   - Follow the five uncertainty-reducing questions in note 37.
   - Keep the accepted owner-only and held-data rules; all later recommendations remain proposed.
