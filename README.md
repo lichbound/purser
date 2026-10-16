@@ -52,6 +52,7 @@ wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m
 
 | Path | What's there |
 |---|---|
+| [AGENTS.md](AGENTS.md) | How to work here: the ideas, invariants that must not regress, testing discipline, conventions |
 | [SPEC.md](SPEC.md) | The specification: decisions, authority model, gateway, evidence, limits, open questions |
 | [gateway/](gateway/README.md) | The code: the `purser` package, [wire protocol](gateway/protocol.md), test harness, red-team kit, and [reports](gateway/reports/) |
 | [docs/decisions.md](docs/decisions.md) | Every decision, dated |

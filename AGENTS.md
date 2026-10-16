@@ -1,0 +1,142 @@
+# AGENTS.md
+
+Instructions for AI coding agents and new contributors working in this repository. Read this first, then the handoff block at the top of [README.md](README.md), then [SPEC.md](SPEC.md).
+
+## What this project is
+
+**Purser** is an authority gateway for AI agents. It sits between agents and the tools that act for them: mail, documents, plain messages, and HTTP APIs. Each agent task gets explicit, bounded, expiring, revocable authority. The gateway performs every effect itself and records who authorized it.
+
+It's a **research prototype in Python**, tested against sandboxed, hostile agents. It is not production software. It grew out of an operating-system design called "Fourth OS", which is why the folder still has that name. The OS design is background now; the gateway is the project.
+
+**Matt is the sole decision-maker.** Decisions are logged in [docs/decisions.md](docs/decisions.md) as D1, D2, and so on. Don't make a design decision that belongs to him. Propose it, with a recommendation, and wait.
+
+## The ideas you need
+
+| Idea | In one line | Where |
+|---|---|---|
+| **Grant / handle** | A grant is a bounded piece of authority: operations, objects, recipients, endpoints, an expiry, and budget pools. A handle is the secret token that names it, bound to one peer | `purser/broker.py` (`Grant`) |
+| **Narrowing** | A derived grant can only be narrower than its parent, never wider. Every grant in the chain must stay live | `_check_narrower` |
+| **Shared budgets** | Pools are shared down a whole delegation tree. "One email" means one, across sub-agents, retries, and crashes | `pools` table |
+| **The commit path** | Every external effect goes through: admit → pause point → recheck → reserve and record a durable intent (one transaction) → prepare → final check → hand off → settle. A failure during handoff is `uncertain`, never assumed harmless | `Broker._dispatch` |
+| **Operation IDs** | `idem` makes a request safe to repeat: the same ID returns the first result; the same ID with different content is `replay_mismatch` | `_replayed` |
+| **Approvals** | An agent can ask for one exact effect outside its grant. Only a delegating *person* can approve it, signing the exact text they were shown with their key or passkey. It's single use, and never widens which operations a grant has (D18, D19) | `approval_*`, `display.py` |
+| **People and devices** | People are enrolled with keys or passkeys on their own devices. They add and remove devices with signed actions. The operator can enroll only a first key; after that, recovery waits 72 hours and any device can cancel it (D20) | `register_human*`, `person_*`, `begin_enrollment` |
+| **Remote sessions** | Remote agents sign every request with a session key, over TLS with a pinned certificate. A delegator invites one with a single-use code | `broker_server.py`, `remote.py`, `invite` |
+| **Elapsed time** | Two counts (D7). `now()` is for deadlines that end authority and takes the larger estimate. `measured()` is for waits that grant authority and counts only measured time. An uncertain clock pauses deadline work | `purser/clock.py` |
+| **Tools** | Mail (the gateway composes and reads back every message), plain sends, document writes, and HTTP (the gateway holds the credential and redacts it) | `mail.py`, `http_tool.py`, `adapters/` |
+
+## Layout
+
+```
+README.md          gateway-first overview; the handoff block at the top is replaced each session
+SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
+AGENTS.md          this file
+docs/decisions.md  every decision, dated (D1–D20 so far)
+docs/              numbered design notes, proposals, and reviews (background)
+archive/           historical reviews only
+gateway/
+  purser/          the package
+    broker.py        all authority checks, the commit path, approvals, people, invitations, HTTP
+    broker_server.py the broker as a process: wire protocol, control channel, remote/TLS listener,
+                     pairing and enrollment frames, pause points
+    clock.py         VirtualClock (tests) and ElapsedClock (a real gateway)
+    http_tool.py     endpoints, strict URL parsing, the HTTP client, redaction
+    mail.py          address grammar, composition, read-back check
+    display.py       the exact text a person approves
+    remote.py        signed messages: remote requests, approvals, person actions
+    webauthn.py      passkey assertion checks
+    store.py, filestore.py, journal.py, receiver.py, wire.py, sandbox.py
+  harness/         the lab: starts the broker process, sandboxed puppets, receiver, observer,
+                   test web service. Never imports broker code
+  adapters/        untrusted tool renderers, run sandboxed
+  device/          the person's device helper, a remote agent CLI, the Mac demo
+  redteam/         attack scripts and outside red-team rounds
+  tests/           model tests (in-process broker)
+  tests/process/   tests across real processes, sandboxes, TLS, crashes
+  reports/         one short report per step (gateway-1 … gateway-13)
+  protocol.md      the wire protocol, kept exact
+```
+
+## Running the tests
+
+Purser runs on Linux. On Windows, use WSL2 with Ubuntu 24.04:
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest python3-cryptography
+```
+
+```bash
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -p no:cacheprovider"
+```
+
+From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. A full run takes about three minutes. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
+
+The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.md).
+
+## Invariants that must never regress
+
+If a change would weaken any of these, stop and ask.
+
+1. **Agents never set their own identity.** The peer name comes from the connection, or from a verified session signature, never from anything the agent sends.
+2. **Authority only narrows.** Derive, invite, and approve can never produce authority wider than the source. An approval never adds an operation.
+3. **Every check is repeated at commit and again before handoff.** Admission alone proves nothing.
+4. **Nothing is refunded on a guess.** A failure during or after handoff is `uncertain`, and keeps its budget until the receiver's own answer settles it.
+5. **The gateway builds every effect itself** and checks it before handoff: composed mail is read back in full; HTTP requests are parsed strictly. Agent-supplied raw messages or headers are refused.
+6. **Credentials and keys stay where they belong.** Agents never see HTTP credentials. A person's private key never leaves their device. An agent's session key never passes through its inviter.
+7. **Only a person approves, and they sign what they saw.** An agent never approves, not even its own delegate's request.
+8. **State survives a crash.** Grants, budgets, intents, people, devices, sessions, invitations, and the clock are all in SQLite. A restart never revives revoked authority or resets a wait.
+9. **Estimated time can end authority, never grant it.** Waits count only measured time.
+10. **Denials don't leak.** An unknown object and an out-of-scope object get the same answer.
+
+## How work is done here
+
+**Each step follows the same discipline. Keep it.**
+
+1. **Vulnerable builds.** Each protection has a named switch in `VULNERABILITIES` (in `broker.py`) that turns off exactly that protection. Tests run the attack on the real build *and* on that switch. The attack must fail on one and succeed on the other. That's how a test proves it can see the failure.
+2. **Planted bugs.** After a change, plant small bugs one at a time (a script in your scratch space that edits, runs the relevant tests, and restores) and confirm each is caught. **Run the unmodified tests first and stop if they fail**: a collection error once made every planted bug look "caught". When one survives, add a test, or explain why it's equivalent.
+3. **Independent observation.** Process tests check outcomes through the observer (the store files and the receiver's log) or the test web service's log, not through what the broker says it did.
+4. **The full suite three times in a row** before committing. Concurrency bugs show up as flakes.
+5. **Write it down.**
+   - A short report in `gateway/reports/`.
+   - Update `SPEC.md` (evidence, limits, open questions) and `gateway/protocol.md` (exact wire behavior).
+   - Replace the handoff block in `README.md`, and add the step's row to `gateway/README.md`.
+6. **Commit** (below).
+
+## Conventions
+
+- **Python**, idiomatic, matching the surrounding code. Matt is fluent; don't explain basics.
+- **Test file basenames must be unique** across `tests/` and `tests/process/`. pytest can't collect two files with the same name.
+- **Harness code never imports `purser.broker`** or anything behind it. It talks to the broker only through the control channel and the wire protocol.
+- **New tests** prefer the existing fixtures: `Office` in `tests/test_approval.py`, `make_setup` in `tests/process/conftest.py`, `Lab` in `harness/lab.py`.
+- **Line endings are LF.** When editing files from Windows, write with `newline="\n"`.
+- **For multi-line edits from a shell**, write a small Python edit script to your scratch space and run it, rather than inline heredocs with nested quotes. Have it assert each old string occurs exactly once.
+
+## Git
+
+- **Commit with explicit paths.** Never `git add -A` or `git add .`.
+- **Never commit `.obsidian/workspace.json`.** Matt keeps the folder open in Obsidian, and that file always changes.
+- **Commit message:** a short summary line ("Gateway step N: …"), a paragraph on what changed and why, the test and planted-bug results, then the attribution line the session asks for.
+- **Commit only when the step is done and verified,** or when Matt asks.
+
+## Don't
+
+- **Don't add new proposal notes** under `docs/proposals/` unless Matt asked for the decision they serve. Writing once outran deciding (review 56).
+- **Don't change system or security settings** (firewall, WSL networking, certificates outside the lab). Give Matt the command and let him run it.
+- **Don't weaken a check to make something work.** An example: the Mac's Python lacked TLS 1.3; the fix was a better Python, not TLS 1.2.
+- **Don't force-kill Matt's apps.** If a folder is locked (VS Code, an Explorer window), ask him to close it.
+
+## Where things stand
+
+The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
+
+- **Steps:** 13 are done, 438 tests pass, and every protection has a vulnerable build.
+- **On real hardware:** Matt approved a real mail with Touch ID on his Mac.
+- **Still open:**
+  - a trusted time source;
+  - trusted display;
+  - telling a person about a recovery when their devices are offline;
+  - encrypting stored credentials;
+  - certificate issuance and renewal;
+  - attesting what code a remote agent runs;
+  - trying the HTTP tool against a real API;
+  - an outside human security review.
