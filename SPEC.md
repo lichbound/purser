@@ -6,6 +6,8 @@
 
 **Purser is an authority gateway for AI agents** (D16). It sits between agents and the tools that act for them. Each agent task gets explicit, bounded, expiring, revocable authority. The gateway performs every effect itself, so that authority survives being handed from one agent or service to another, and every effect can be traced to whoever granted it.
 
+**Bosun** is the name of the planned agent orchestration service (D21). Its first implementation target is a remote report workflow: split inputs, assemble a report, approve it, and deliver it (D22). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) proposes capabilities, Purser integration, remote work, and implementation milestones; the architecture and implementation remain open. [Review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) supplies the broader assessment.
+
 **What it adds** beyond allow-or-deny on each tool call:
 
 - budgets shared across a whole delegation tree;
@@ -260,6 +262,9 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D17 | The repository is organized gateway-first; the design notes are background |
 | D18 | Only the delegating person approves; parent agents delegate instead |
 | D19 | Approvals: within the approver's authority, paid by the approver, 5-minute lapse, both grants live |
+| D20 | Person-managed devices; later enrollment through signed device action or cancellable 72-hour recovery |
+| D21 | The planned agent orchestration service is named Bosun; architecture and implementation remain open |
+| D22 | Bosun's first implementation target is a remote report workflow: split inputs, assemble, approve, and deliver |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

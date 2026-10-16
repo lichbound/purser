@@ -4,13 +4,15 @@
 
 A purser is a ship's officer who keeps the accounts and pays out only what's authorized. That's the job here.
 
+The planned agent orchestration service is named **Bosun** (D21). Its first implementation target is a remote report workflow (D22). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) proposes its capabilities, Purser integration, remote agents, and implementation milestones; architectural choices remain open.
+
 ## Continue here
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** steps [9](gateway/reports/gateway-9-passkey.md) (a passkey; Matt approved a real mail with Touch ID), [10](gateway/reports/gateway-10-devices-recovery.md) (durable identity, person-managed devices, recovery with a 72-hour wait, D20), [11](gateway/reports/gateway-11-real-clock.md) (a real elapsed-time clock: deadlines pass on their own; estimates end authority but never shorten a wait), [12](gateway/reports/gateway-12-invitations.md) (invitations: a delegator invites a remote agent with a single-use code; `device/purser_agent.py` is a command-line agent), and [13](gateway/reports/gateway-13-http-tool.md): the HTTP tool. Grants name endpoints; the gateway makes the request and adds the API credential, which the agent never sees; paths, headers, redirects, and responses are checked. 438 tests pass.
-> - **Waiting on Matt:** run the Mac demo again (real clock; it now also prints an invitation for a remote agent on the Mac) and collect a list of remote-client things to try; pick what's next; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
-> - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
+> - **Last session (2026-10-16):** Matt requested Bosun planning and chose a remote report workflow as its first implementation target (D22; name D21). Wrote [note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md): capabilities, proposed broker-enforced workflow contract, remote agents and approvals, interface recommendations, recovery, milestones, and adversarial evidence. Architecture remains proposed. No gateway behavior changed; tests were not rerun for documentation-only work. Purser remains at step [13](gateway/reports/gateway-13-http-tool.md), whose report records 438 passing tests. [Review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) is the broader assessment; the Mac Touch ID demo, durable devices/recovery, real clock, and invitations are already implemented.
+> - **Waiting on Matt:** resolve note 64's trust-boundary and interface choices, then choose the first real service and remote-input privacy boundary. The Mac demo rerun and remote-client trials remain available; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
+> - **Next session:** after Matt resolves the architecture choices, begin note 64's B0/B1 contracts and durable compute workflow. The report workload is decided; the remaining recommendations are not. Keep SPEC.md and protocol.md exact as implementation changes. Don't add further proposal notes without a requested decision.
 
 ## What Purser adds
 

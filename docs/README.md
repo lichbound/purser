@@ -72,6 +72,7 @@ The numbered notes retain their original identities. Their folders group them by
 | [58-test-plan.md](design/58-test-plan.md) | How to test the first claim: environment, architecture, phases, and the reader-card exercise |
 | [59-service-experiment-results.md](design/59-service-experiment-results.md) | What the prototype established, the decisions against the evidence, and the agent-gateway direction |
 | [61-specification.md](../SPEC.md) | **The current specification in one place:** decisions, authority model, gateway, evidence, limits, open questions |
+| [64-bosun-capabilities-and-purser-integration.md](proposals/64-bosun-capabilities-and-purser-integration.md) | Proposed Bosun plan: remote report workflow, trust boundary, Purser interfaces, remote agents and approvals, recovery, implementation milestones, and adversarial evidence |
 
 ### Authority, delegation, and sessions
 
@@ -149,6 +150,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [56-handoff-review-2026-10-03.md](../archive/reviews/56-handoff-review-2026-10-03.md) | Handoff review: decision debt, scope drift, missing prior art, and a freeze-decide-consolidate plan |
 | [60-reader-cards-ai-pilot-2026-10-15.md](reviews/60-reader-cards-ai-pilot-2026-10-15.md) | Note 44's cards answered by two AI models: no dangerous misreadings, three wording gaps, proposed fixes |
 | [62-prior-art-delegated-authority.md](reviews/62-prior-art-delegated-authority.md) | Macaroons, Biscuit, UCAN, and DPoP compared with the gateway: borrow identity and attenuation, keep state, and what's actually new |
+| [63-gateway-usefulness-and-orchestration-review-2026-10-16.md](reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) | Core assessment, real uses, remote workers and approvals, orchestration, broker improvements, and OS authorization; recommendations remain proposed |
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](decisions.md).
 
