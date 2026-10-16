@@ -64,6 +64,8 @@
 | 2026-10-04 | Batch C (note 57): notes 06, 22 (details), 24, 25, 26, 27, 30, 35, 36, 47, 48, 52, 53, 54, 55 deferred. | Matt |
 | 2026-10-15 | The prototype is written in Python; processes communicate only through a language-neutral wire protocol, so a later broker rewrite can reuse the attack suite (note 58). | Matt |
 | 2026-10-15 | D13: lean toward an agent gateway, an authority layer between AI agents and the tools that act for them, as D1's first concrete workload (note 59). | Matt |
+| 2026-10-15 | D14: a send budget counts messages, not recipients; a grant may cap recipients per message, and a delegate can only lower the cap. | Matt |
+| 2026-10-15 | D15: mail addresses are compared and delivered in one canonical form, lowercased in full. | Matt |
 
 ## Dispositions
 

@@ -46,7 +46,8 @@ MAX_MALFORMED = 3
 ENVELOPE = {"v", "id", "op", "handle", "args"}
 ARGS = {
     "hello": (set(), set()),
-    "handle.derive": ({"ops", "expires_in", "for"}, {"objects", "recipients", "max_sends"}),
+    "handle.derive": ({"ops", "expires_in", "for"},
+                      {"objects", "recipients", "max_sends", "max_recipients"}),
     "handle.revoke": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, set()),
@@ -211,7 +212,8 @@ class BrokerServer:
         if op == "issue_root":
             return {"handle": b.issue_root(a["holder"], ops=a["ops"], objects=a.get("objects", ()),
                                            recipients=a.get("recipients", ()),
-                                           expires_in=a["expires_in"], pools=a.get("pools"))}
+                                           expires_in=a["expires_in"], pools=a.get("pools"),
+                                           max_recipients=a.get("max_recipients"))}
         if op == "revoke_grant":
             b.revoke_grant(a["handle"])
             return {}
@@ -324,7 +326,8 @@ class BrokerServer:
             return {"handle": b.derive(name, handle, for_peer=a["for"], ops=a["ops"],
                                        objects=a.get("objects", ()),
                                        recipients=a.get("recipients", ()),
-                                       expires_in=a["expires_in"], max_sends=a.get("max_sends"))}
+                                       expires_in=a["expires_in"], max_sends=a.get("max_sends"),
+                                       max_recipients=a.get("max_recipients"))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}

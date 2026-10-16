@@ -68,7 +68,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS grants (
     gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
     ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
-    expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+    expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+    max_recipients INTEGER);
 CREATE TABLE IF NOT EXISTS pools (
     pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
     reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
@@ -107,18 +108,20 @@ class Grant:
     expires_at: float
     pools: tuple[str, ...]
     revoked: bool = False
+    max_recipients: int | None = None  # per message; None means only the global limit
 
     @classmethod
     def from_row(cls, row) -> Grant:
-        gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked = row
+        (gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked,
+         max_recipients) = row
         return cls(gid, token, holder, parent, frozenset(json.loads(ops)),
                    frozenset(json.loads(objects)), frozenset(json.loads(recipients)),
-                   expires_at, tuple(json.loads(pools)), bool(revoked))
+                   expires_at, tuple(json.loads(pools)), bool(revoked), max_recipients)
 
     def bounds(self) -> dict:
         return {"ops": sorted(self.ops), "objects": sorted(self.objects),
                 "recipients": sorted(self.recipients), "expires_at": self.expires_at,
-                "pools": list(self.pools)}
+                "pools": list(self.pools), "max_recipients": self.max_recipients}
 
 
 @dataclass
@@ -211,10 +214,10 @@ class Broker:
 
     def _insert_grant(self, g: Grant) -> None:
         self.db.execute(
-            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (g.gid, g.token, g.holder, g.parent, json.dumps(sorted(g.ops)),
              json.dumps(sorted(g.objects)), json.dumps(sorted(g.recipients)),
-             g.expires_at, json.dumps(list(g.pools)), int(g.revoked)))
+             g.expires_at, json.dumps(list(g.pools)), int(g.revoked), g.max_recipients))
 
     def _new_pool(self, pid: str, limit: int) -> None:
         self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
@@ -254,6 +257,7 @@ class Broker:
         recipients: Iterable[str] = (),
         expires_in: float,
         pools: Mapping[str, int] | None = None,
+        max_recipients: int | None = None,
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -273,7 +277,7 @@ class Broker:
                     raise ValueError(f"pool {pid} already has limit {existing.limit}")
             grant = Grant(self._next_gid(), _new_token(), holder, None, ops, frozenset(objects),
                           frozenset(recipients), self.clock.now() + expires_in,
-                          tuple((pools or {}).keys()))
+                          tuple((pools or {}).keys()), max_recipients=max_recipients)
             self._insert_grant(grant)
         return grant.token
 
@@ -310,6 +314,7 @@ class Broker:
         recipients: Iterable[str] = (),
         expires_in: float,
         max_sends: int | None = None,
+        max_recipients: int | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         if for_peer not in self._peers:
@@ -323,6 +328,9 @@ class Broker:
             or expires_in <= 0
             or expires_at > parent.expires_at
             or (max_sends is not None and max_sends < 0)
+            or (max_recipients is not None and max_recipients < 1)
+            or (max_recipients is not None and parent.max_recipients is not None
+                and max_recipients > parent.max_recipients)
         ):
             self._deny("denied", "not_narrower", peer=peer, op="derive", grant=parent.gid)
 
@@ -336,8 +344,9 @@ class Broker:
                 own = f"grant:{child_gid}"
                 self._new_pool(own, max_sends)
                 pools += (own,)
+            cap = parent.max_recipients if max_recipients is None else max_recipients
             child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
-                          recipients, expires_at, pools)
+                          recipients, expires_at, pools, max_recipients=cap)
             self._insert_grant(child)
             self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
                                 bounds=child.bounds())
@@ -435,6 +444,9 @@ class Broker:
                 pass  # a grant entry that isn't a mail address authorizes no mail
         if not set(to + cc + bcc) <= authorized:
             self._deny("denied", "out_of_scope", peer=peer, op="mail.send", grant=grant.gid)
+        if grant.max_recipients is not None and len(set(to + cc + bcc)) > grant.max_recipients:
+            self._deny("denied", "too_many_recipients", peer=peer, op="mail.send",
+                       grant=grant.gid)
 
         # Attachments: in scope, readable, and pinned to an exact version now.
         pinned = []

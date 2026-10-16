@@ -71,13 +71,13 @@ Agents never supply a raw message. The broker composes it from the structured fi
 - **Bcc** exists only in the envelope. The message has no Bcc header; the journal still records the Bcc recipients.
 - **Message-ID** is `<decision-id@gateway.invalid>`.
 - **Before handoff**, the broker reads the composed message back with a standard mail parser. Its recipient headers must name exactly To and Cc, with no Bcc or Resent headers. If they don't, the send is cancelled (`compose_mismatch`) and its reservation released. Any other failure while composing is also a cancellation (`prepare_failed`). A failure *during* handoff is `uncertain`.
-- **Budget:** one unit per message, whatever the number of recipients.
+- **Budget:** one unit per message, whatever the number of recipients (D14). A grant may set `max_recipients`, the most distinct recipients one message may have; exceeding it is `denied`/`too_many_recipients`. `handle.derive` and `issue_root` take an optional `max_recipients`. A child can only lower it and inherits it if unset.
 
 ## Error codes
 
 | `code` | `reason` values | Meaning |
 |---|---|---|
-| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch`, `compose_mismatch`, `prepare_failed` | Authority check failed, or the effect was cancelled before handoff. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
+| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch`, `compose_mismatch`, `prepare_failed`, `too_many_recipients` | Authority check failed, or the effect was cancelled before handoff. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
 | `conflict` | `version` | The object changed since the caller read it |
 | `unavailable` | `journal_full`, `clock_uncertain` | Refused before any effect (T9, D7) |
 | `malformed` | `frame`, `schema`, `unknown_field`, `ambiguous_address`, `header_injection`, `too_large` | Message rejected before any authority check |

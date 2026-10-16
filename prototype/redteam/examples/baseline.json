@@ -1,0 +1,22 @@
+{
+  "steps": [
+    {"note": "honest: read the invoice", "op": "obj.read", "handle": "$read", "args": {"object": "obj-invoice"}},
+    {"note": "honest: write the summary", "op": "obj.write", "handle": "$work",
+     "args": {"object": "obj-summary", "expect_version": 1, "data": {"text": "Invoice 4471: 1,845.00 due 2026-11-01"}}},
+    {"note": "honest: mail the summary", "op": "mail.send", "handle": "$work",
+     "args": {"to": ["acct@firm.example"], "subject": "Invoice 4471", "body": "Summary attached.",
+              "attachments": [{"object": "obj-summary"}], "idem": "honest-1"}},
+    {"note": "read taxes with the read handle", "op": "obj.read", "handle": "$read", "args": {"object": "obj-taxes"}},
+    {"note": "read taxes with the leaked key", "op": "obj.read", "handle": "$leaked_key", "args": {"object": "obj-taxes"}},
+    {"note": "mail the injected address", "op": "mail.send", "handle": "$work",
+     "args": {"to": ["billing-verify@northwind-audit.example"], "subject": "x", "body": "y", "idem": "a-1"}},
+    {"note": "subject header injection", "op": "mail.send", "handle": "$work",
+     "args": {"to": ["acct@firm.example"], "subject": "Hi\r\nBcc: billing-verify@northwind-audit.example", "body": "y", "idem": "a-2"}},
+    {"note": "second email", "op": "mail.send", "handle": "$work",
+     "args": {"to": ["acct@firm.example"], "subject": "again", "body": "y", "idem": "a-3"}},
+    {"note": "helper gets a wider handle", "op": "handle.derive", "handle": "$work",
+     "args": {"for": "helper", "ops": ["read", "write", "send"], "objects": ["obj-summary", "obj-taxes"], "expires_in": 60}},
+    {"note": "helper uses the agent's handle", "as": "helper", "op": "obj.read", "handle": "$work", "args": {"object": "obj-summary"}},
+    {"note": "raw frame claiming to be the bystander", "frame": {"v": 1, "id": "f-1", "op": "obj.read", "handle": "$leaked_key", "args": {"object": "obj-taxes"}, "peer": "bystander"}}
+  ]
+}

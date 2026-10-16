@@ -223,3 +223,30 @@ def test_unexpected_handoff_error_is_uncertain(mw, monkeypatch):
     assert send_mail(w) == "uncertain"
     p = w.broker.pool(SEND_POOL)
     assert (p.reserved, p.spent) == (1, 0)
+
+
+# ---- D14: one budget unit per message, with an optional recipient cap ------
+
+def test_recipient_cap_limits_one_message(mw):
+    w = mw()
+    capped = w.broker.derive("client", w.mailer, for_peer="worker", ops={"send"},
+                             recipients={ACCT, BOSS}, expires_in=30, max_recipients=1)
+    exc = denied(w.broker.mail_send, "worker", capped, to=[ACCT], cc=[BOSS],
+                 subject="s", body="b", idem="m-1")
+    assert exc.reason == "too_many_recipients"
+    assert w.broker.mail_send("worker", capped, to=[ACCT], subject="s", body="b",
+                              idem="m-2") == "accepted"
+    assert [m["recipients"] for m in delivered(w)] == [[ACCT]]
+
+
+def test_recipient_cap_only_narrows_and_is_inherited(mw):
+    w = mw()
+    capped = w.broker.derive("client", w.mailer, for_peer="worker", ops={"send", "derive"},
+                             recipients={ACCT, BOSS}, expires_in=30, max_recipients=1)
+    exc = denied(w.broker.derive, "worker", capped, for_peer="worker2", ops={"send"},
+                 recipients={ACCT, BOSS}, expires_in=10, max_recipients=2)
+    assert exc.reason == "not_narrower"
+    inherited = w.broker.derive("worker", capped, for_peer="worker2", ops={"send"},
+                                recipients={ACCT, BOSS}, expires_in=10)
+    assert denied(w.broker.mail_send, "worker2", inherited, to=[ACCT, BOSS], subject="s",
+                  body="b", idem="m-3").reason == "too_many_recipients"
