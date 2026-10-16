@@ -4,6 +4,8 @@
 
 Every message that arrives is appended to the log (JSON lines) before any
 acknowledgment, so the log is the ground truth for what was dispatched.
+Mail frames ({"mail": true, "recipients", "raw", "idem"}) behave like a
+relay: the logged envelope is exactly who gets a copy.
 Modes, set over the command channel: accept, reject (refuse; nothing
 arrives), lose_ack (arrives, but no acknowledgment is sent).
 

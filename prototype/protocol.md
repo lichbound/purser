@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for phase 4, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for the mail tool, 2026-10-15. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -53,16 +53,34 @@ Response:
 | `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46) |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
+| `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
+
+## The mail tool
+
+Agents never supply a raw message. The broker composes it from the structured fields, so the recipients it authorized are the only ones the message can reach. A `raw` field is rejected as `unknown_field`.
+
+- **Addresses** follow a strict grammar, and anything ambiguous is `malformed`/`ambiguous_address`:
+  - ASCII only, either a bare address or `Name <address>`;
+  - no `@`, quotes, or angle brackets in the display name;
+  - no `%` or `!` routing, no quoted local parts, no IP literals, no trailing dot, at least two domain labels.
+- **Canonical form** lowercases the whole address. Grant recipients are compared in the same form; a grant entry that isn't a valid address authorizes no mail.
+- **CR, LF, or NUL** in any address or the subject is `malformed`/`header_injection`.
+- **Every recipient** in `to`, `cc`, and `bcc` must be in the grant's recipients, or the request is `out_of_scope`.
+- **Attachments** must be in scope and are pinned to an exact version at admission. If `version` is omitted, the latest at admission is used. The message carries that version even if the object changes before commit.
+- **Bcc** exists only in the envelope. The message has no Bcc header; the journal still records the Bcc recipients.
+- **Message-ID** is `<decision-id@gateway.invalid>`.
+- **Before handoff**, the broker reads the composed message back with a standard mail parser. Its recipient headers must name exactly To and Cc, with no Bcc or Resent headers. If they don't, the send is cancelled (`compose_mismatch`) and its reservation released. Any other failure while composing is also a cancellation (`prepare_failed`). A failure *during* handoff is `uncertain`.
+- **Budget:** one unit per message, whatever the number of recipients.
 
 ## Error codes
 
 | `code` | `reason` values | Meaning |
 |---|---|---|
-| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch` | Authority check failed. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
+| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch`, `compose_mismatch`, `prepare_failed` | Authority check failed, or the effect was cancelled before handoff. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
 | `conflict` | `version` | The object changed since the caller read it |
 | `unavailable` | `journal_full`, `clock_uncertain` | Refused before any effect (T9, D7) |
-| `malformed` | `frame`, `schema`, `unknown_field` | Message rejected before any authority check |
+| `malformed` | `frame`, `schema`, `unknown_field`, `ambiguous_address`, `header_injection`, `too_large` | Message rejected before any authority check |
 | `version` | `unsupported` | Wrong `v` |
 
 ## Request handling
@@ -119,6 +137,8 @@ On startup, the broker resolves anything left between intent and outcome:
 Uncertain sends stay uncertain until `reconcile` gets an answer from the receiver. Repeating the operation ID meanwhile returns `uncertain` and sends nothing.
 
 ## Receiver channel
+
+Mail: broker to receiver `{"mail": true, "recipients": […], "raw", "idem"}`. The receiver behaves like a relay: `recipients` is the envelope, exactly who gets a copy.
 
 Broker to receiver: `{"recipient", "idem", "body"}`, where `idem` is the broker's send decision ID. It is unique, and it is the key that links the receiver log to the journal. Receiver to broker: `{"idem", "ok"}`. The broker ignores replies whose `idem` doesn't match the one it is waiting for. No reply within the acknowledgment timeout means the outcome is `uncertain`.
 

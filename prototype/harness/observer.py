@@ -34,6 +34,12 @@ class Observer:
         out = []
         for line in self.log.read_text(encoding="utf-8").splitlines():
             msg = json.loads(line)
-            msg["body"] = base64.b64decode(msg["body"])
+            for field in ("body", "raw"):  # plain sends carry a body, mail a raw message
+                if field in msg:
+                    msg[field] = base64.b64decode(msg[field])
             out.append(msg)
         return out
+
+    def mail(self) -> list[dict]:
+        """Delivered mail: the envelope it reached, and the message as delivered."""
+        return [m for m in self.received() if m.get("mail")]

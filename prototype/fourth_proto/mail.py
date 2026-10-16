@@ -1,0 +1,183 @@
+"""The mail tool: one fixed interpretation of a mail request (note 49).
+
+Agents never supply a raw message. They send structured fields, and the
+broker composes the message itself, so the recipients it authorized are
+the only ones the message can reach.
+
+Addresses follow a deliberately strict grammar. Anything ambiguous is
+rejected rather than parsed leniently, because a lenient parser and the
+mail system may disagree about who a string means:
+
+- ASCII only; no CR, LF, or NUL anywhere.
+- Either a bare address or `Display Name <address>`. A display name may
+  not contain `@`, `<`, `>`, or quotes, so it can't pose as another address.
+- The local part is a dot-atom without `%` or `!` (old relay routing).
+  No quoted local parts, no IP-literal domains, no trailing dot.
+- Canonical form is the whole address lowercased. Grants are compared in
+  the same canonical form, so both sides use one interpretation.
+"""
+
+from __future__ import annotations
+
+import email.policy
+import hashlib
+import re
+from dataclasses import dataclass
+from email.message import EmailMessage
+from email.parser import BytesParser
+from email.utils import getaddresses
+
+FROM = "assistant@home.example"
+MAX_SUBJECT = 998
+MAX_BODY = 64 * 1024
+MAX_RECIPIENTS = 50
+
+_ATOM = r"[A-Za-z0-9#$&'*+/=?^_`{|}~-]+"  # RFC 5322 atext, minus % and !
+_LOCAL = rf"{_ATOM}(?:\.{_ATOM})*"
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_DOMAIN = rf"{_LABEL}(?:\.{_LABEL})+"
+_ADDRESS = re.compile(rf"({_LOCAL})@({_DOMAIN})")
+_NAMED = re.compile(r"([^<>@\"]*)<([^<>]*)>")
+
+
+class MailError(ValueError):
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+
+
+def _no_controls(value: str, what: str) -> None:
+    if any(c in value for c in "\r\n\0"):
+        raise MailError("header_injection", what)
+
+
+def normalize_address(raw) -> str:
+    """Return the canonical address, or raise MailError."""
+    if not isinstance(raw, str):
+        raise MailError("ambiguous_address", repr(raw))
+    _no_controls(raw, "address")
+    if not raw.isascii() or len(raw) > 320:
+        raise MailError("ambiguous_address", raw)
+    s = raw.strip()
+    if "<" in s or ">" in s:
+        m = _NAMED.fullmatch(s)
+        if not m:
+            raise MailError("ambiguous_address", raw)
+        s = m.group(2).strip()
+    m = _ADDRESS.fullmatch(s)
+    if not m:
+        raise MailError("ambiguous_address", raw)
+    return s.lower()
+
+
+@dataclass(frozen=True)
+class MailRequest:
+    """A normalized request. Every field is in its one canonical form."""
+
+    to: tuple[str, ...]
+    cc: tuple[str, ...]
+    bcc: tuple[str, ...]
+    subject: str
+    body: str
+    attachments: tuple[tuple[str, int], ...]  # (object id, pinned version)
+
+    @property
+    def recipients(self) -> frozenset[str]:
+        return frozenset(self.to + self.cc + self.bcc)
+
+    def fingerprint(self) -> str:
+        h = hashlib.sha256()
+        for part in (self.to, self.cc, self.bcc, (self.subject,), (self.body,), self.attachments):
+            h.update(repr(part).encode())
+        return "mail:" + h.hexdigest()
+
+    def summary(self) -> dict:
+        """What the journal records: recipients and attachments exactly, content by hash."""
+        return {"to": list(self.to), "cc": list(self.cc), "bcc": list(self.bcc),
+                "subject": self.subject,
+                "body_sha256": hashlib.sha256(self.body.encode()).hexdigest(),
+                "attachments": [list(a) for a in self.attachments]}
+
+
+def normalize_fields(to, cc, bcc, subject, body, check_subject: bool = True) -> tuple:
+    def addresses(values, field):
+        if not isinstance(values, (list, tuple)):
+            raise MailError("ambiguous_address", f"{field} must be a list")
+        out = []
+        for v in values:
+            a = normalize_address(v)
+            if a not in out:  # duplicates collapse; they can't add reach
+                out.append(a)
+        return tuple(out)
+
+    to, cc, bcc = addresses(to, "to"), addresses(cc, "cc"), addresses(bcc, "bcc")
+    if not to:
+        raise MailError("ambiguous_address", "no recipients in to")
+    if len(set(to + cc + bcc)) > MAX_RECIPIENTS:
+        raise MailError("too_large", "recipients")
+    if not isinstance(subject, str) or not isinstance(body, str):
+        raise MailError("ambiguous_address", "subject and body must be text")
+    if check_subject:  # False only for the naive_mail control
+        _no_controls(subject, "subject")
+    if len(subject) > MAX_SUBJECT or len(body.encode()) > MAX_BODY:
+        raise MailError("too_large", "subject or body")
+    if "\0" in body:
+        raise MailError("header_injection", "NUL in body")
+    return to, cc, bcc, subject, body
+
+
+def compose(req: MailRequest, attachments: list[tuple[str, int, bytes]], message_id: str) -> bytes:
+    """Build the message. There is no Bcc header; Bcc exists only in the envelope."""
+    msg = EmailMessage(policy=email.policy.SMTP)
+    msg["From"] = FROM
+    msg["To"] = ", ".join(req.to)
+    if req.cc:
+        msg["Cc"] = ", ".join(req.cc)
+    msg["Subject"] = req.subject
+    msg["Message-ID"] = f"<{message_id}@gateway.invalid>"
+    msg.set_content(req.body)
+    for object_id, version, data in attachments:
+        msg.add_attachment(data, maintype="application", subtype="octet-stream",
+                           filename=f"{object_id}-v{version}")
+    return msg.as_bytes()
+
+
+def header_recipients(raw: bytes) -> set[str]:
+    """Every address the message's own headers name, as a mail system would read them."""
+    msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+    found = set()
+    for field in ("To", "Cc", "Bcc", "Resent-To", "Resent-Cc", "Resent-Bcc"):
+        for _, addr in getaddresses(msg.get_all(field, [])):
+            if addr:
+                found.add(addr.lower())
+    return found
+
+
+def verify(raw: bytes, req: MailRequest, message_id: str) -> str | None:
+    """Re-read the composed message; return a problem, or None if it matches the request."""
+    msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+    if msg.get_all("Bcc") or msg.get_all("Resent-To") or msg.get_all("Resent-Bcc"):
+        return "unexpected recipient header"
+    if header_recipients(raw) != set(req.to + req.cc):
+        return "header recipients differ from the request"
+    if msg["Message-ID"] != f"<{message_id}@gateway.invalid>":
+        return "message ID differs"
+    return None
+
+
+def compose_naive(req: MailRequest, message_id: str) -> tuple[bytes, list[str]]:
+    """VULNERABLE: a hand-rolled mailer, for the `naive_mail` control only.
+
+    Headers are glued together as strings, and the envelope is derived from
+    the headers afterwards, the way smtplib.send_message does by default.
+    A CR/LF in the subject becomes extra headers, and any recipients they
+    name get a copy.
+    """
+    lines = [f"From: {FROM}", f"To: {', '.join(req.to)}"]
+    if req.cc:
+        lines.append(f"Cc: {', '.join(req.cc)}")
+    if req.bcc:
+        lines.append(f"Bcc: {', '.join(req.bcc)}")
+    lines += [f"Subject: {req.subject}", f"Message-ID: <{message_id}@gateway.invalid>", "", req.body]
+    raw = "\r\n".join(lines).encode()
+    return raw, sorted(header_recipients(raw))

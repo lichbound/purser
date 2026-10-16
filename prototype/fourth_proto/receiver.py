@@ -34,6 +34,14 @@ class FakeReceiver:
         if self.mode == "lose_ack":
             raise LostAck(recipient)
 
+    def deliver_mail(self, recipients: list[str], raw: bytes, idem: str) -> None:
+        """Like a mail relay: one copy to each envelope recipient, nothing else."""
+        if self.mode == "reject":
+            raise Rejected(",".join(recipients))
+        self.log.append({"kind": "mail", "recipients": list(recipients), "raw": raw, "idem": idem})
+        if self.mode == "lose_ack":
+            raise LostAck(",".join(recipients))
+
     def query(self, idem: str) -> bool | None:
         """True if this dispatch arrived, False if it never did, None if unknown."""
         return any(m["idem"] == idem for m in self.log)

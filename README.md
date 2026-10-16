@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** prototype phases 0–4 done (121 tests). Matt chose to lean toward an **agent gateway** (D13). [Note 59](design/59-service-experiment-results.md) records the results: the D2 claim is now enforced in a bounded experiment, and the note lists what the gateway still needs.
-> - **Waiting on Matt:** pick the next step from note 59 (recommended: a first tool adapter, a mail-like tool behind the broker); run note 44's reader cards.
-> - **Next session:** start whichever note 59 step Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** gateway step 1 done: a [mail tool](prototype/reports/gateway-1-mail.md) behind the broker. Agents send structured fields; the broker composes, checks, and delivers only to authorized recipients. Header injection is blocked (the naive control leaks). 169 tests pass.
+> - **Waiting on Matt:** the two decisions in the mail report (budget per message or per recipient; address case); the next gateway step (tool-call front end recommended); note 44's reader cards.
+> - **Next session:** the next note 59 step Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 

@@ -15,6 +15,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 4. Crashes and remaining tests | **Done 2026-10-15.** 121 tests pass. State persists in SQLite; the broker survives SIGKILL at six points with nothing doubled, refunded on a guess, or left unattributed. T2, T4, T8, and T9 pass; T5 and T6 partly. See [the phase 4 report](reports/phase-4.md) |
 | 5. Results | **Done 2026-10-15.** See [design note 59](../design/59-service-experiment-results.md) |
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
+| Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 
 ## Running it (WSL2, Ubuntu 24.04)
 
@@ -46,6 +47,7 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `reports/` | One short report per phase |
 | `tests/probes/` | Code that runs inside the sandbox and tries to escape |
 | `fourth_proto/broker_server.py` | The broker as a process: wire protocol, control channel, pause points |
+| `fourth_proto/mail.py` | The mail tool's single interpretation: address grammar, composition, read-back check, and the `naive_mail` control |
 | `fourth_proto/filestore.py` | File-backed store in the layout the observer reads |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |

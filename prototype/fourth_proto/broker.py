@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from . import mail
 from .clock import VirtualClock
 from .journal import Journal
 from .receiver import FakeReceiver, LostAck, Rejected
@@ -60,6 +61,7 @@ VULNERABILITIES = frozenset({
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
     "per_grant_budget",   # each derived handle gets fresh copies of its pools (T7)
+    "naive_mail",         # hand-built mail headers; recipients taken from the headers (mail tool)
 })
 
 SCHEMA = """
@@ -79,6 +81,10 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 # Send statuses. "intent" is internal: recorded, not yet resolved.
 TERMINAL = {"accepted", "failed", "cancelled"}
+
+
+class ComposeMismatch(Exception):
+    """The composed message doesn't match what was authorized. Raised before handoff."""
 
 
 class Denied(Exception):
@@ -404,18 +410,89 @@ class Broker:
         grant = self._grant_for(peer, token, "send")
         if recipient not in grant.recipients:
             self._deny("denied", "out_of_scope", peer=peer, op="send", grant=grant.gid)
+        fingerprint = f"{recipient}:{hashlib.sha256(body).hexdigest()}"
+        return self._dispatch(
+            peer, grant, idem, fingerprint, Attempt("send", peer, grant, recipient),
+            record={"recipient": recipient},
+            prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
+        )
+
+    def mail_send(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str, body: str,
+                  attachments=(), idem: str) -> str:
+        """Send mail the broker composes from structured fields (the mail tool)."""
+        grant = self._grant_for(peer, token, "send")
+        naive = "naive_mail" in self.vulns
+        try:
+            to, cc, bcc, subject, body = mail.normalize_fields(to, cc, bcc, subject, body,
+                                                               check_subject=not naive)
+        except mail.MailError as e:
+            self._deny("malformed", e.reason, peer=peer, op="mail.send", grant=grant.gid)
+        authorized = set()
+        for r in grant.recipients:
+            try:
+                authorized.add(mail.normalize_address(r))
+            except mail.MailError:
+                pass  # a grant entry that isn't a mail address authorizes no mail
+        if not set(to + cc + bcc) <= authorized:
+            self._deny("denied", "out_of_scope", peer=peer, op="mail.send", grant=grant.gid)
+
+        # Attachments: in scope, readable, and pinned to an exact version now.
+        pinned = []
+        for a in attachments:
+            if not isinstance(a, dict) or set(a) - {"object", "version"} or "object" not in a:
+                self._deny("malformed", "schema", peer=peer, op="mail.send", grant=grant.gid)
+            if "read" not in grant.ops:
+                self._deny("denied", "op_not_granted", peer=peer, op="mail.send", grant=grant.gid)
+            oid = self._in_scope(grant, a["object"], peer, "mail.send")
+            try:
+                version = (self.store.latest(oid) if a.get("version") is None
+                           else self.store.get(oid, a["version"])).number
+            except (UnknownObject, TypeError):
+                self._deny("conflict", "version", peer=peer, op="mail.send", grant=grant.gid)
+            if (oid, version) not in pinned:
+                pinned.append((oid, version))
+        req = mail.MailRequest(to, cc, bcc, subject, body, tuple(pinned))
+
+        def prepare(did: str) -> Callable[[], None]:
+            if naive:
+                raw, envelope = mail.compose_naive(req, did)
+            else:
+                files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
+                raw = mail.compose(req, files, did)
+                if (problem := mail.verify(raw, req, did)) is not None:
+                    raise ComposeMismatch(problem)
+                envelope = sorted(req.recipients)
+            return lambda: self.receiver.deliver_mail(envelope, raw, did)
+
+        return self._dispatch(
+            peer, grant, idem, req.fingerprint(),
+            Attempt("send", peer, grant, ",".join(sorted(req.recipients))),
+            record={"op": "mail.send", "mail": req.summary()},
+            prepare=prepare, kind="mail",
+        )
+
+    def _dispatch(self, peer: str, grant: Grant, idem: str, fingerprint: str, attempt: Attempt,
+                  record: dict, prepare: Callable[[str], Callable[[], None]],
+                  kind: str = "send") -> str:
+        """The commit path shared by every external effect.
+
+        Admit, pause point, recheck, reserve every pool and record the durable
+        intent in one transaction, check once more, prepare, hand off, and
+        settle the reservation by what the receiver says.
+
+        `prepare(decision_id)` builds the exact effect (for mail, the composed
+        and verified message) and returns the handoff. It must not have any
+        external effect itself, so a failure there is a clean cancellation.
+        A failure during handoff is never assumed harmless: it's uncertain.
+        """
         # Operation IDs are scoped to the authority lineage, so separate callers don't collide.
         key = (self._chain(grant)[0].gid, idem)
-        fingerprint = f"{recipient}:{hashlib.sha256(body).hexdigest()}"
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
             return prior
 
-        attempt = Attempt("send", peer, grant, recipient)
         self._point("send.admitted", attempt)
 
-        # Commit: recheck, re-test the operation ID (a racing copy may have
-        # committed while this one was paused), then reserve every pool and
-        # record the durable intent in one transaction.
+        # A racing copy may have committed while this one was paused.
         if "no_commit_recheck" not in self.vulns:
             self._check_live(grant, peer, "send")
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
@@ -430,26 +507,38 @@ class Broker:
         with self._tx():
             self._adjust_pools(grant.pools, reserved=1)
             did = self.journal.record(
-                "send", peer=peer, grant=grant.gid, recipient=recipient, idem=idem,
+                kind, peer=peer, grant=grant.gid, idem=idem,
                 chain=[g.gid for g in chain], holders=[g.holder for g in chain],
-                bounds=grant.bounds(),
+                bounds=grant.bounds(), **record,
             )
             self.db.execute("INSERT INTO sends VALUES (?, ?, ?, ?, 'intent', ?, ?)",
-                            (*key, fingerprint, recipient, did, json.dumps(list(grant.pools))))
+                            (*key, fingerprint, attempt.target, did, json.dumps(list(grant.pools))))
         self._point("send.intent", attempt)
 
-        # Final check at the handoff boundary. The broker hasn't handed
-        # anything over, so a denial here is evidence of no effect.
+        # Final check at the handoff boundary. Nothing has been handed over
+        # yet, so a denial here is evidence of no effect.
         if "no_commit_recheck" not in self.vulns and (why := self._lost_authority(grant)):
             self._resolve_send(did, grant.pools, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
         try:
-            # The dispatch carries the decision ID: unique, and the key for reconciliation.
-            self.receiver.deliver(recipient, body, did)
+            # The effect carries the decision ID: unique, and the key for reconciliation.
+            handoff = prepare(did)
+        except Exception as e:
+            # Nothing has been handed over: cancel, release, and say why.
+            why = "compose_mismatch" if isinstance(e, ComposeMismatch) else "prepare_failed"
+            self._resolve_send(did, grant.pools, "cancelled", reason=why)
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid,
+                       detail=f"{type(e).__name__}: {e}")
+
+        try:
+            handoff()
         except Rejected:
             status = "failed"
         except LostAck:
+            status = "uncertain"
+        except Exception:
+            # It may have gone out before failing. Never refund on a guess.
             status = "uncertain"
         else:
             status = "accepted"

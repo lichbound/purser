@@ -51,6 +51,7 @@ ARGS = {
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, set()),
     "dispatch.send": ({"recipient", "body", "idem"}, set()),
+    "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments"}),
     "status.get": ({"decision"}, set()),
 }
 
@@ -91,6 +92,17 @@ class RemoteReceiver:
             raise LostAck(recipient)
         if not reply.get("ok"):
             raise Rejected(recipient)
+
+    def deliver_mail(self, recipients: list[str], raw: bytes, idem: str) -> None:
+        if self.sock is None:
+            raise Rejected("no receiver attached")
+        send_frame(self.sock, {"mail": True, "recipients": recipients, "idem": idem,
+                               "raw": base64.b64encode(raw).decode()})
+        reply = self._await(idem, "deliver")
+        if reply is None:
+            raise LostAck(",".join(recipients))
+        if not reply.get("ok"):
+            raise Rejected(",".join(recipients))
 
     def query(self, idem: str) -> bool | None:
         """Did this dispatch arrive? None if the receiver doesn't answer."""
@@ -326,6 +338,11 @@ class BrokerServer:
         if op == "dispatch.send":
             status = b.send(name, handle, a["recipient"],
                             base64.b64decode(a["body"], validate=True), a["idem"])
+            return {"status": status}
+        if op == "mail.send":
+            status = b.mail_send(name, handle, to=a["to"], cc=a.get("cc", ()),
+                                 bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
+                                 attachments=a.get("attachments", ()), idem=a["idem"])
             return {"status": status}
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
