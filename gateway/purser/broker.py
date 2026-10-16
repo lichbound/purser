@@ -89,6 +89,7 @@ VULNERABILITIES = frozenset({
     "leak_credentials",   # an HTTP response goes back to the agent without redaction
     "loose_paths",        # an HTTP path matches an endpoint by plain prefix, unchecked
     "follow_redirects",   # the gateway follows redirects, credential and all
+    "open_status",        # status.get answers for any decision, whoever asks
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -1684,7 +1685,32 @@ class Broker:
 
     @_locked
     def status(self, decision: str) -> list[dict]:
+        """A decision's journal entries, unfiltered: for trusted callers (tests, the harness)."""
         return self.journal.find(decision)
+
+    @_locked
+    def status_for(self, peer: str, token: str, decision: str) -> list[dict]:
+        """A decision's record and outcome, for a caller in its lineage (`status.get`).
+
+        The presented handle must be held by the caller, and its grant must be
+        the acting grant or one above it (for an approved effect, the
+        requester's or one above). A revoked or expired handle still counts,
+        so a caller can reconcile after losing its authority. Anything else,
+        including an ID that doesn't exist, gets the same answer.
+        """
+        op = "status.get"
+        grant = self._grant_by_token(token)
+        if grant is None or grant.holder != peer:
+            self._deny("denied", "wrong_peer" if grant else "unknown_handle", peer=peer, op=op)
+        entries = self.journal.find(decision) if isinstance(decision, str) else []
+        if "open_status" in self.vulns:
+            return entries
+        head = entries[0] if entries and entries[0]["id"] == decision else None
+        actors = [head.get("grant"), head.get("requester_grant")] if head else []
+        if not any(isinstance(gid, str) and grant.gid in [g.gid for g in self._chain(self._grant(gid))]
+                   for gid in actors):
+            self._deny("denied", "unknown_decision", peer=peer, op=op, grant=grant.gid)
+        return entries
 
     # ---- recovery -------------------------------------------------------
 

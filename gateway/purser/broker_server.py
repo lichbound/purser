@@ -799,7 +799,7 @@ class BrokerServer:
         if op == "approval.pending":
             return {"pending": b.approval_pending(name, handle)}
         if op == "status.get":
-            return {"entries": b.status(a["decision"])}
+            return {"entries": b.status_for(name, handle, a["decision"])}
         raise Malformed("schema")
 
 

@@ -66,10 +66,10 @@ wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest pyth
 ```
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -p no:cacheprovider"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
 ```
 
-From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. A full run takes about three minutes. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
+From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. A full run takes about three minutes. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
 
 The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.md).
 
