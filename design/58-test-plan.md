@@ -37,7 +37,15 @@ The experiment needs Linux, for user namespaces and seccomp. This Windows machin
 | Hyper-V or VirtualBox VM | Install a Linux distribution | Cleaner kernel control, more setup |
 | Spare Linux machine | — | Fine if one is available |
 
-Tools: Python 3.12+, pytest, bubblewrap (`bwrap`), and SQLite (part of Python).
+Tools: Python 3.12+, pytest, bubblewrap (`bwrap`), and SQLite (part of Python). Standard library first; add a dependency only when it replaces substantial hand-written code.
+
+## Language and protocol
+
+**Decided 2026-10-15 (Matt):** the broker, service, harness, and attack suite are written in Python. Matt is fluent in it, and it is the fastest language for the pause-and-race harness. The security boundary comes from the kernel sandbox and from the broker performing every effect, not from the language.
+
+**Rule: processes talk only through a language-neutral wire protocol.** Messages are JSON, length-prefixed, over Unix sockets, with a version field and a schema documented in `prototype/protocol.md`. The attack suite and the observer use only that protocol and the observer's direct reads of the store and receiver. They never import broker code.
+
+This keeps the evidence reusable. If the experiment passes and the authority layer goes further (D1), only the broker is rewritten, probably in Rust. The same attacks, broken-build checks, and observer then run against it unchanged.
 
 ## Architecture
 
@@ -79,7 +87,7 @@ This is deliberate. A raw file descriptor can't be revoked once handed out (note
 
 | Phase | Work | Done when |
 |---|---|---|
-| 0. Setup | Linux environment; `prototype/` folder in this repo; bubblewrap smoke test | A process in the sandbox can talk on its socket and can't open a file outside or connect to the network |
+| 0. Setup | Linux environment; `prototype/` folder in this repo; draft `prototype/protocol.md`; bubblewrap smoke test | A process in the sandbox can talk on its socket and can't open a file outside or connect to the network |
 | 1. Model | Broker logic in one process: handles, narrowing, virtual clock, pools, evaluation order; unit tests | Evaluation order and state changes match notes 18 and 19. *Not security evidence.* |
 | 2. Confinement | Split into real processes under bubblewrap. Breakout suite: open the store path, connect out, signal or ptrace the broker, read another client's socket | Every breakout attempt fails, as checked by the observer |
 | 3. First tests | T1 (scope and confused deputy), T3 (revocation at commit), T7 (shared budget), each with its vulnerable build | Each attack fails on the good build **and succeeds on its vulnerable build** |
