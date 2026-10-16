@@ -1,6 +1,6 @@
 # 06. Substrate: layer on Linux, or start from scratch
 
-> **Status 2026-10-04 ([note 57](57-decision-sheet.md)):** Deferred until a build decision (Batch C); note 58 describes the test environment. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred until a build decision (Batch C); note 58 describes the test environment. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Status: Proposed.** Matt has not decided. The project is conceptual for now, so this note records the trade-off for later.
 
@@ -28,7 +28,7 @@ Most of the novel policy in notes 02 to 05 can live above the kernel: principals
 
 The Landlock documentation describes permissions associated with opened descriptors, rather than rechecking ordinary reads/writes, and network rules keyed by port. These do not directly provide this design's live grant expiry or exact remote recipient. [Kernel documentation](https://docs.kernel.org/userspace-api/landlock.html). The cgroup delegation rules likewise matter if membership is used as evidence. [Control Group v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).
 
-The experiment may need broker-mediated operations rather than exporting raw handles that remain usable after revocation. Whatever mechanism is chosen must establish that property, including inherited descriptors and alternate IPC routes. [Note 34](../proposals/34-enforcement-and-evidence-map.md) maps the required evidence.
+The experiment may need broker-mediated operations rather than exporting raw handles that remain usable after revocation. Whatever mechanism is chosen must establish that property, including inherited descriptors and alternate IPC routes. [Note 34](../../proposals/34-enforcement-and-evidence-map.md) maps the required evidence.
 
 **Against:**
 

@@ -58,7 +58,7 @@ A save-new capability binds a chosen destination slot and its expected occupancy
 
 Replacing an existing document requires the appropriate write/publication authority for that object and the expected conflict contract. It need not confer general parent-directory powers. A trusted adapter can translate a legacy temporary-file/rename save pattern into the authorized object operation only if it confines all actual effects.
 
-Current-version write permission also does not imply that silently overwriting intervening edits is correct. The conflict/version contract in [note 36](36-audit-and-selective-undo.md) should protect later work or require a visible resolution. Authority to write and safe concurrency behavior are separate conditions.
+Current-version write permission also does not imply that silently overwriting intervening edits is correct. The conflict/version contract in [note 36](../archive/proposals/36-audit-and-selective-undo.md) should protect later work or require a visible resolution. Authority to write and safe concurrency behavior are separate conditions.
 
 ## Paper traces
 

@@ -1,8 +1,8 @@
 # 47. Ownership handoff and reset
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-03.** Develops transferable ownership in [note 03](../design/03-authority-and-declaration.md) and data/key disposition in [note 22](22-keys-and-recovery.md). It preserves the accepted owner-only transfer/key boundary, the separate registered recovery route, and the rule that an unauthenticated ownership reset must not reveal old protected data.
+**Proposed — 2026-10-03.** Develops transferable ownership in [note 03](../../design/03-authority-and-declaration.md) and data/key disposition in [note 22](../../proposals/22-keys-and-recovery.md). It preserves the accepted owner-only transfer/key boundary, the separate registered recovery route, and the rule that an unauthenticated ownership reset must not reveal old protected data.
 
 The recommendation is an exact handoff with three explicit choices: who becomes owner, which data carries forward, and which enforcement base the recipient trusts. Changing the owner name or wrapping a key does not settle all three.
 
@@ -29,7 +29,7 @@ An old owner or recovery holder who retained plaintext or sufficient keys cannot
 
 Clean handoff is an access claim about the newly provisioned hierarchy. It is not proof that every old plaintext remnant, backup, peripheral, or outside copy has been physically sanitized. Any requested destruction of keys, protected history, or nonversioned storage retains its actual approval/effect classification.
 
-On a managed machine, handoff of stored work data uses the owner-with-notice contract. It does not carry human-interface consent into the new ownership/session context. A departing person's notice access still needs the route discussed in [note 29](29-everyday-workflows.md#departed-user-takeover).
+On a managed machine, handoff of stored work data uses the owner-with-notice contract. It does not carry human-interface consent into the new ownership/session context. A departing person's notice access still needs the route discussed in [note 29](../../proposals/29-everyday-workflows.md#departed-user-takeover).
 
 ## Proposed handoff sequence
 

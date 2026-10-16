@@ -4,7 +4,7 @@
 
 ## Why this is the centre of the design
 
-**Proposed refinement — 2026-10-02.** The central research question is whether delegated authority can remain explicit and enforceable across processes and services. Existing platforms have capability and sandbox mechanisms; the opportunity is a consistent contract joining those mechanisms to expiry, revocation, human approval, and provenance. Incumbents being unable to follow is not an established premise. See [the concept assessment](../reviews/21-concept-assessment.md).
+**Proposed refinement — 2026-10-02.** The central research question is whether delegated authority can remain explicit and enforceable across processes and services. Existing platforms have capability and sandbox mechanisms; the opportunity is a consistent contract joining those mechanisms to expiry, revocation, human approval, and provenance. Incumbents being unable to follow is not an established premise. See [the concept assessment](../archive/reviews/21-concept-assessment.md).
 
 Historical contrast from the initial draft, not independently verified in the resumed work:
 
@@ -87,7 +87,7 @@ Conditions when the owner turns the third case on:
 2. The record marks the change as agent-ratified, so a person can review those in bulk later.
 3. It applies to reversible changes only, as already decided.
 
-**Proposed graph precision:** [note 53](../proposals/53-delegation-graphs-and-ratifier-independence.md) recommends also excluding ratifiers that share an agent ancestor with a contributor to the change. It distinguishes this extra guard from the accepted chain ban, and distinguishes structural independence from sound or non-colluding judgment.
+**Proposed graph precision:** [note 53](../archive/proposals/53-delegation-graphs-and-ratifier-independence.md) recommends also excluding ratifiers that share an agent ancestor with a contributor to the change. It distinguishes this extra guard from the accepted chain ban, and distinguishes structural independence from sound or non-colluding judgment.
 
 Why not simply forbid it: every agent-made change would then need a rule or a person. Where no rule can be written, the person's queue grows, and a long queue turns review into a reflex. That is failure mode 2 from note 04.
 
@@ -101,7 +101,7 @@ Why not simply allow it: a change could then be made, kept, and eventually made 
 - On a managed machine they are leases like anyone else's.
 - If a delegation expires mid-task, the changes so far stay, stamped, and can be undone as a set. The program can ask for more time before expiry. It cannot grant it.
 
-**Proposed execution detail:** grouping changes for undo does not guarantee that restoring whole old files is safe after later edits. [Note 36](../proposals/36-audit-and-selective-undo.md) preserves intervening work, detects conflicts, and records reversals as new authorized changes. External effects remain outside local undo.
+**Proposed execution detail:** grouping changes for undo does not guarantee that restoring whole old files is safe after later edits. [Note 36](../archive/proposals/36-audit-and-selective-undo.md) preserves intervening work, detects conflicts, and records reversals as new authorized changes. External effects remain outside local undo.
 
 ## Capabilities instead of accounts
 

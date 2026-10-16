@@ -8,7 +8,7 @@ A principal is anything the system will attribute an action to.
 
 **Proposed framing:** make ownership, operation, human use, and delegated software authority explicit in one model. Conventional process identities are useful, but a process's account alone does not explain its current task scope or the delegation carried through a shared service.
 
-Existing systems have richer authorization and confinement mechanisms than the initial admin/user comparison suggested. The project should demonstrate its integrated contract rather than assume those systems have no way to represent software authority. See [the concept assessment](../reviews/21-concept-assessment.md).
+Existing systems have richer authorization and confinement mechanisms than the initial admin/user comparison suggested. The project should demonstrate its integrated contract rather than assume those systems have no way to represent software authority. See [the concept assessment](../archive/reviews/21-concept-assessment.md).
 
 ## Four principals
 
@@ -90,7 +90,7 @@ Note 04 covers the problems with applying that rule to everything, and the propo
 
 ## Open
 
-[Note 53](../proposals/53-delegation-graphs-and-ratifier-independence.md) proposes multiple independent operator grants, bounded immutable delegation graphs, and a common-agent-ancestor test for ratifier independence. Those answers remain proposed; supplier trust remains separate from runtime role assignment.
+[Note 53](../archive/proposals/53-delegation-graphs-and-ratifier-independence.md) proposes multiple independent operator grants, bounded immutable delegation graphs, and a common-agent-ancestor test for ratifier independence. Those answers remain proposed; supplier trust remains separate from runtime role assignment.
 
 - Operator approval outside a pre-approved envelope: the recommended answer is no, as specified in [note 18](../proposals/18-policy-evaluation-contract.md). It remains proposed.
 - Can there be more than one operator on a machine, and how do their grants interact?

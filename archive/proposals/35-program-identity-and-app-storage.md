@@ -1,8 +1,8 @@
 # 35. Program identity and an app's own storage
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Makes "a program starts with its own storage" in [note 12](../design/12-apps.md) precise. It also develops identity continuity from [note 25](25-updates-and-rollback.md), without selecting a signing or launch protocol.
+**Proposed — 2026-10-02.** Makes "a program starts with its own storage" in [note 12](../../design/12-apps.md) precise. It also develops identity continuity from [note 25](25-updates-and-rollback.md), without selecting a signing or launch protocol.
 
 ## Own storage needs a context
 
@@ -57,7 +57,7 @@ For a sensitive unattended script, bind the approval to a defined source identit
 
 Loading a script is not a human picking event for all resources it later requests. Synthetic input from that script also cannot approve a broader grant. Helper launch retains the initiating lineage and the appropriate actor mode.
 
-[Note 41](41-authority-contexts-and-human-intent.md) separates program identity from protected authority contexts. A narrow assistant worker cannot share an editor's unrelated manual handles and still claim narrow task confinement. The actual isolation and transfer route, rather than an app-supplied task label, must preserve that boundary.
+[Note 41](../../proposals/41-authority-contexts-and-human-intent.md) separates program identity from protected authority contexts. A narrow assistant worker cannot share an editor's unrelated manual handles and still claim narrow task confinement. The actual isolation and transfer route, rather than an app-supplied task label, must preserve that boundary.
 
 Current grants apply across script invocations only where their signed rule says so. Issuance and aggregate budgets remain shared; changing the script path or invocation label does not mint a new allowance.
 

@@ -2,7 +2,7 @@
 
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-03.** Refines the normalized attempt in [note 18](18-policy-evaluation-contract.md), service vocabulary in [note 32](32-action-vocabulary.md), and immutable confirmations in [note 30](30-trusted-input-and-lock.md). It does not select a wire format or cryptographic encoding.
+**Proposed — 2026-10-03.** Refines the normalized attempt in [note 18](18-policy-evaluation-contract.md), service vocabulary in [note 32](32-action-vocabulary.md), and immutable confirmations in [note 30](../archive/proposals/30-trusted-input-and-lock.md). It does not select a wire format or cryptographic encoding.
 
 The recommendation: authorization, trusted presentation, and the final enforcer must use the same defined effect. Signing or hashing a raw payload is insufficient if two components interpret that payload differently.
 

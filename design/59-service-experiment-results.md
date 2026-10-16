@@ -4,7 +4,7 @@
 
 ## The claim and where it now stands
 
-The D2 claim, from [note 37](../reviews/37-research-focus-2026-10-03.md):
+The D2 claim, from [note 37](../archive/reviews/37-research-focus-2026-10-03.md):
 
 > A confined hostile caller and worker cannot make a mediated service read or publish an unauthorized system object, substitute another caller's authority, or dispatch more than the current shared policy budget permits.
 

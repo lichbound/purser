@@ -2,7 +2,7 @@
 
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D10). Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-03.** Refines the per-access tool/agent distinction in [note 12](../design/12-apps.md), program identity in [note 35](35-program-identity-and-app-storage.md), and the trusted origin contract in [note 30](30-trusted-input-and-lock.md). It preserves the accepted rules: agents cannot impersonate humans, and ordinary picking grants access without another routine prompt.
+**Proposed — 2026-10-03.** Refines the per-access tool/agent distinction in [note 12](../design/12-apps.md), program identity in [note 35](../archive/proposals/35-program-identity-and-app-storage.md), and the trusted origin contract in [note 30](../archive/proposals/30-trusted-input-and-lock.md). It preserves the accepted rules: agents cannot impersonate humans, and ordinary picking grants access without another routine prompt.
 
 The recommendation is to separate delegated tasks from a tool's unrelated manual permissions wherever task isolation is claimed. A signed program identity or an authentic earlier pick cannot, by itself, establish who chose a later effect.
 

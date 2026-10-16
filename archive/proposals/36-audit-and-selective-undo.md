@@ -1,8 +1,8 @@
 # 36. Audit integrity and selective undo
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Refines [note 09](../design/09-audit.md), attribution in notes 18 and 19, and the decided ability to group a delegation's local changes. No storage format or cryptographic log scheme is selected.
+**Proposed — 2026-10-02.** Refines [note 09](../../design/09-audit.md), attribution in notes 18 and 19, and the decided ability to group a delegation's local changes. No storage format or cryptographic log scheme is selected.
 
 ## A version needs an attributable publication
 

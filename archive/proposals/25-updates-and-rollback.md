@@ -1,8 +1,8 @@
 # 25. Update trust and the limits of rollback
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Develops G5 in [the threat model](../design/13-threat-model.md), the atomic-base premise, and app updates under held leases. Firmware, boot-chain/security-chip state, keys, and changes to authority retain their owner-only boundary in [note 16](16-authority-matrix.md).
+**Proposed — 2026-10-02.** Develops G5 in [the threat model](../../design/13-threat-model.md), the atomic-base premise, and app updates under held leases. Firmware, boot-chain/security-chip state, keys, and changes to authority retain their owner-only boundary in [note 16](../../proposals/16-authority-matrix.md).
 
 ## Name the party supplying the core
 

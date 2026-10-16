@@ -1,6 +1,6 @@
 # 55. Private outputs through backup and restore
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Extends note 28's stronger private-domain claim to independent storage. It is outside the baseline service experiment. No archive format, cryptographic protocol, or restore mechanism has been chosen or tested.
 

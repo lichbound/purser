@@ -40,13 +40,13 @@ The original framing below separates vendor product governance from owner contro
 2. **A small, versioned platform contract with published sunset dates.** Apps declare which contract version they target. Prior art: the Linux kernel's "don't break userspace" rule, extended above the syscall line.
 3. **Compatibility as a permanent tier, not an amnesty.** Old contracts keep running as sandboxed compat runtimes instead of living in the core. Prior art: Rosetta, Proton.
 
-The one-reboot description is an aspiration for compatible base changes, not a general recovery guarantee. [Note 25](../proposals/25-updates-and-rollback.md) separates code rollback from data migration, current authority state, and recovery after a malicious core. [Note 26](../proposals/26-storage-pressure-and-backup.md) makes its storage assumptions explicit.
+The one-reboot description is an aspiration for compatible base changes, not a general recovery guarantee. [Note 25](../archive/proposals/25-updates-and-rollback.md) separates code rollback from data migration, current authority state, and recovery after a malicious core. [Note 26](../archive/proposals/26-storage-pressure-and-backup.md) makes its storage assumptions explicit.
 
 ## Why a fourth option could exist at all
 
 **Proposed refinement — 2026-10-02.** The opening is a coherent contract for delegated software authority: explicit scope, expiry, revocation, attribution, and service handoffs, connected to owner policy and recoverable local changes.
 
-Existing systems can implement important parts. The claim worth testing is that this project can integrate them clearly enough to improve ordinary use and resist privilege laundering through services. It does not require incumbents to be technically incapable of following. [The concept assessment](../reviews/21-concept-assessment.md) records relevant prior art and the narrower research claim. See also note 05.
+Existing systems can implement important parts. The claim worth testing is that this project can integrate them clearly enough to improve ordinary use and resist privilege laundering through services. It does not require incumbents to be technically incapable of following. [The concept assessment](../archive/reviews/21-concept-assessment.md) records relevant prior art and the narrower research claim. See also note 05.
 
 ## Snapshot of the incumbents (October 2026)
 

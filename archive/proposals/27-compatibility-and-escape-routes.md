@@ -1,8 +1,8 @@
 # 27. Compatibility without quiet host authority
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Status 2026-10-04 ([note 57](../../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Develops the compatibility tier in [notes 01](../design/01-premise.md), [06](../design/06-substrate.md), and [12](../design/12-apps.md). No guest OS, virtualization mechanism, or Linux distribution is selected.
+**Proposed — 2026-10-02.** Develops the compatibility tier in [notes 01](../../design/01-premise.md), [06](../design/06-substrate.md), and [12](../../design/12-apps.md). No guest OS, virtualization mechanism, or Linux distribution is selected.
 
 ## The compatibility promise
 
@@ -26,7 +26,7 @@ Recommended first guest workflow: the person imports selected objects into the g
 
 A live bridge is a separate delegation. It names objects, operations, recipients, transfer behavior, session/background lifetime, and output destinations. A read-only mount reduces writes; it does not prevent disclosure of the readable data.
 
-Imports and exports must say whether they make a copy or preserve a live connection. Revoking a live connection stops future host reads and writes. It cannot erase a copy already delivered into the guest. [Note 28](28-retained-output-restrictions.md) examines the resulting output-policy problem.
+Imports and exports must say whether they make a copy or preserve a live connection. Revoking a live connection stops future host reads and writes. It cannot erase a copy already delivered into the guest. [Note 28](../../proposals/28-retained-output-restrictions.md) examines the resulting output-policy problem.
 
 ## The bridge ledger
 

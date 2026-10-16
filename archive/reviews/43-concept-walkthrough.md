@@ -72,4 +72,4 @@ If that claim holds and ordinary tasks remain understandable, the design deserve
 
 ## Continue reading
 
-[Note 37](37-research-focus-2026-10-03.md) gives the current research focus. [Note 44](../proposals/44-paper-workflow-review.md) supplies a small reader exercise. The detailed contracts begin with [the evaluator](../proposals/18-policy-evaluation-contract.md) and [service protocol](../proposals/19-capabilities-and-service-commits.md); the [decision log](../design/07-open-questions.md) distinguishes accepted choices from proposals.
+[Note 37](37-research-focus-2026-10-03.md) gives the current research focus. [Note 44](../../proposals/44-paper-workflow-review.md) supplies a small reader exercise. The detailed contracts begin with [the evaluator](../../proposals/18-policy-evaluation-contract.md) and [service protocol](../../proposals/19-capabilities-and-service-commits.md); the [decision log](../../design/07-open-questions.md) distinguishes accepted choices from proposals.

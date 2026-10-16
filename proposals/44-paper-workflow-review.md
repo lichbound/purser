@@ -1,6 +1,6 @@
 # 44. A paper review of three ordinary workflows
 
-**Proposed — 2026-10-03.** A ready-to-use exercise for the usability question in [note 37](../reviews/37-research-focus-2026-10-03.md). It does not record a user study or claim that anyone understood the interface. The text below is draft product wording; the underlying contracts remain conceptual.
+**Proposed — 2026-10-03.** A ready-to-use exercise for the usability question in [note 37](../archive/reviews/37-research-focus-2026-10-03.md). It does not record a user study or claim that anyone understood the interface. The text below is draft product wording; the underlying contracts remain conceptual.
 
 Give the three task cards to a reader before showing the answer key. Ask them to explain the scope and consequences in their own words. Record the actual answer and which wording caused uncertainty; do not coach the person with the architecture during their first response.
 

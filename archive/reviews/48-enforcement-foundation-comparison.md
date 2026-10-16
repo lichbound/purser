@@ -40,7 +40,7 @@ This does not claim that an AppContainer is immune to every host vulnerability o
 
 seL4's capability tutorial describes unforgeable resource authority, and its API includes operations to copy/mint capabilities and revoke children. These are useful primitives for explicit authority. See [Capabilities](https://docs.sel4.systems/Tutorials/capabilities.html) and [seL4 API reference](https://docs.sel4.systems/projects/sel4/api-doc.html).
 
-The IPC badge evidence discussed in [note 41](../proposals/41-authority-contexts-and-human-intent.md) can help bind a service request to the capability route used. The system still has to control which routes a hostile context can reach and interpret that evidence under the correct grant.
+The IPC badge evidence discussed in [note 41](../../proposals/41-authority-contexts-and-human-intent.md) can help bind a service request to the capability route used. The system still has to control which routes a hostile context can reach and interpret that evidence under the correct grant.
 
 **Design inference:** kernel capability revocation does not, by itself, supply the entire future-effect contract for work already admitted into an application service's queue. The service's current-state gate, dependencies, and commit ordering still matter. Nor does a kernel capability intrinsically describe "one email this day," an immutable report release, or a recoverable owner's declaration.
 
@@ -63,7 +63,7 @@ These are acceptance questions, not configuration instructions. A missing answer
 
 A deterministic state model can check logical transitions while trusting its own representation. Actual isolation requires a protected boundary against hostile code and observation of the real chosen store/receiver. A process is one possible boundary; a separately justified compartment/runtime boundary may be another.
 
-The two-stage brief in [note 20](../proposals/20-service-prototype-brief.md) currently names an isolated process experiment for that second stage. It does not rule out a different genuine isolation mechanism later. An ordinary mutable task label or cooperative API convention is insufficient in any foundation.
+The two-stage brief in [note 20](../../proposals/20-service-prototype-brief.md) currently names an isolated process experiment for that second stage. It does not rule out a different genuine isolation mechanism later. An ordinary mutable task label or cooperative API convention is insufficient in any foundation.
 
 ## What I would defer
 

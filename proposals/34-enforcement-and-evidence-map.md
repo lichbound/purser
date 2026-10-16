@@ -34,7 +34,7 @@ These responsibilities may share an implementation if that reduces complexity wi
 
 Item 8 summarizes the later decided ratification distinction rather than adding a new absolute ban. Owner-enabled independent agent ratification remains a policy choice, confined to reversible changes.
 
-[Note 53](53-delegation-graphs-and-ratifier-independence.md) adds a proposed guard against sibling ratification under a common agent ancestor and bounds graph verification at admission. It does not upgrade structural independence into proof of good judgment.
+[Note 53](../archive/proposals/53-delegation-graphs-and-ratifier-independence.md) adds a proposed guard against sibling ratification under a common agent ancestor and bounds graph verification at admission. It does not upgrade structural independence into proof of good judgment.
 
 ## Additional promises
 
@@ -51,7 +51,7 @@ Item 8 summarizes the later decided ratification distinction rather than adding 
 
 ## Route closure is part of the proof
 
-The later route packets include [resume and several sessions](54-sessions-and-resume.md), [private human-interface outputs](52-private-output-in-the-human-interface.md), and [private backup/restore](55-private-output-backup-and-restore.md). The latter two belong to the stronger G12 claim. Their appearance in a route inventory is not evidence that they have been closed.
+The later route packets include [resume and several sessions](../archive/proposals/54-sessions-and-resume.md), [private human-interface outputs](../archive/proposals/52-private-output-in-the-human-interface.md), and [private backup/restore](../archive/proposals/55-private-output-backup-and-restore.md). The latter two belong to the stronger G12 claim. Their appearance in a route inventory is not evidence that they have been closed.
 
 For a worker to be confined, enumerate inherited descriptors, filesystem views, process-control rights, shared memory, IPC endpoints, device access, networking, dynamic loading, and helper launch. Denying the intended API while leaving an equivalent raw route available is not confinement.
 
