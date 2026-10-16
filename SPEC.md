@@ -197,6 +197,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
+| Operation IDs on writes: a retry after a lost reply or a crash returns the first result instead of writing twice | Enforced ([report](gateway/reports/gateway-16-write-ids.md)) |
 | Object views: a write scope narrower than the read scope, and inputs pinned to one version; both inherited and never loosened by delegation | Enforced ([report](gateway/reports/gateway-15-object-views.md)) |
 | Reconciliation lookups (`status.get`) answer only the lineage that made a decision; anything else looks like an unknown ID | Enforced ([report](gateway/reports/gateway-14-status-access.md)) |
 | The HTTP tool: endpoints scoped by method and path at segment boundaries; strict URLs; the gateway holds and adds the credential and redacts it from responses; no redirects followed; budgets, idempotency, and uncertain outcomes as for any send | Enforced against a local web service ([report](gateway/reports/gateway-13-http-tool.md)); not tried against a real API |

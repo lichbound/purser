@@ -27,7 +27,7 @@ A grant can now carry an **object view**:
 ## Result
 
 - **470 tests pass** on three consecutive full runs; 21 are new.
-- **15 planted bugs:**
+- **14 planted bugs:**
   - 13 caught, one of them after a test was added (below);
   - one equivalent (below);
   - the caught ones: pinned objects writable; the write scope ignored; pins ignored; a pinned object read at another version on request; a child repinning; an explicit write scope outside the parent's; pins not inherited; the write scope not inherited; attachments ignoring pins; the approver's write scope ignored; an invitation dropping its pins; pins not persisted; pins outside the objects.

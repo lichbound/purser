@@ -90,7 +90,7 @@ ARGS = {
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
-    "obj.write": ({"object", "expect_version", "data"}, {"approval"}),
+    "obj.write": ({"object", "expect_version", "data"}, {"approval", "idem"}),
     "dispatch.send": ({"recipient", "body", "idem"}, {"approval"}),
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
     "approval.request": ({"op", "args"}, set()),
@@ -767,7 +767,8 @@ class BrokerServer:
             return {"version": n, "data": base64.b64encode(data).decode()}
         if op == "obj.write":
             n = b.write(name, handle, a["object"], a["expect_version"],
-                        base64.b64decode(a["data"], validate=True), approval=a.get("approval"))
+                        base64.b64decode(a["data"], validate=True), approval=a.get("approval"),
+                        idem=a.get("idem"))
             return {"version": n}
         if op == "dispatch.send":
             status = b.send(name, handle, a["recipient"],

@@ -92,6 +92,7 @@ VULNERABILITIES = frozenset({
     "open_status",        # status.get answers for any decision, whoever asks
     "flat_writes",        # a grant's write scope is ignored: every object in it is writable
     "unpinned_reads",     # a pinned object can be read at any version
+    "no_write_idem",      # a write's operation ID is ignored: a retry writes again
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -150,6 +151,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
     summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
     expires_at REAL NOT NULL, decided_by TEXT);
+CREATE TABLE IF NOT EXISTS write_ops (
+    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, decision TEXT NOT NULL,
+    status TEXT NOT NULL, version INTEGER, PRIMARY KEY (root, idem));
 CREATE TABLE IF NOT EXISTS persons (peer TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS devices (
     device TEXT PRIMARY KEY, peer TEXT NOT NULL, kind TEXT NOT NULL, key BLOB NOT NULL,
@@ -1106,8 +1110,12 @@ class Broker:
 
     @_locked
     def write(self, peer: str, token: str, ref: str, expect_version: int, data: bytes,
-              approval: str | None = None) -> int:
-        """Publish a new version. With `approval`, the object may lie outside this grant."""
+              approval: str | None = None, idem: str | None = None) -> int:
+        """Publish a new version. With `approval`, the object may lie outside this grant.
+
+        With `idem`, repeating the operation returns the version it published,
+        from any connection and after a restart, instead of writing again.
+        """
         grant = self._grant_for(peer, token, "write")
         use = None
         if approval is None:
@@ -1120,8 +1128,18 @@ class Broker:
             use = self._use_approval(peer, grant, approval, "obj.write",
                                      _write_fingerprint(oid, expect_version, data))
             authority = use.approver
+        op_key = None
+        if idem is not None and "no_write_idem" not in self.vulns:
+            if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
+                self._deny("malformed", "schema", peer=peer, op="write", grant=grant.gid)
+            op_key = (self._chain(grant)[0].gid, idem, _write_fingerprint(oid, expect_version, data))
+            if (prior := self._write_replayed(op_key, peer, grant)) is not None:
+                return prior
         attempt = Attempt("write", peer, authority, oid)
         self._point("write.admitted", attempt)
+        # A racing copy may have committed while this one was paused.
+        if op_key and (prior := self._write_replayed(op_key, peer, grant)) is not None:
+            return prior
 
         # Commit: recheck current authority, record intent, then publish.
         if "no_commit_recheck" not in self.vulns:
@@ -1140,11 +1158,35 @@ class Broker:
             use.still_usable()
         self._writing.add(target)
         try:
-            return self._write_reserved(peer, authority, attempt, target, latest, data, use)
+            return self._write_reserved(peer, authority, attempt, target, latest, data, use,
+                                        op_key)
         finally:
             self._writing.discard(target)
 
-    def _write_reserved(self, peer, grant, attempt, target, latest, data, use=None) -> int:
+    def _write_replayed(self, op_key, peer: str, grant: Grant) -> int | None:
+        """The version an earlier write with this operation ID published, if it did."""
+        root, idem, fingerprint = op_key
+        row = self.db.execute("SELECT fingerprint, decision, status, version FROM write_ops "
+                              "WHERE root = ? AND idem = ?", (root, idem)).fetchone()
+        if row is None:
+            return None
+        if row[0] != fingerprint:
+            self._deny("conflict", "replay_mismatch", peer=peer, op="write", grant=grant.gid)
+        if row[2] == "published":
+            return row[3]
+        outcome = self.journal.outcome(row[1])
+        if outcome is None:
+            self._deny("conflict", "in_progress", peer=peer, op="write", grant=grant.gid)
+        if outcome["status"] == "published":  # settled by recovery after a crash
+            self.db.execute("UPDATE write_ops SET status = 'published', version = ? "
+                            "WHERE root = ? AND idem = ?", (outcome["version"], root, idem))
+            return outcome["version"]
+        # Recovery found it never published: nothing happened, so it may run now.
+        self.db.execute("DELETE FROM write_ops WHERE root = ? AND idem = ?", (root, idem))
+        return None
+
+    def _write_reserved(self, peer, grant, attempt, target, latest, data, use=None,
+                        op_key=None) -> int:
         chain = self._chain(grant)
         extra = use.extra if use else {}
         with self._tx():
@@ -1155,6 +1197,9 @@ class Broker:
             )
             if use:
                 use.mark_used()
+            if op_key:
+                self.db.execute("INSERT INTO write_ops VALUES (?, ?, ?, ?, 'intent', NULL)",
+                                (*op_key, did))
         self._point("write.intent", attempt)
 
         version = self.store.publish(target, data, {
@@ -1169,6 +1214,10 @@ class Broker:
         with self._tx():
             self.journal.record("outcome", protected=True, decision=did, status="published",
                                 version=version.number)
+            if op_key:
+                self.db.execute("UPDATE write_ops SET status = 'published', version = ? "
+                                "WHERE root = ? AND idem = ?",
+                                (version.number, op_key[0], op_key[1]))
         return version.number
 
     @_locked
@@ -1795,12 +1844,13 @@ class Broker:
         for entry in list(self.journal.entries):
             if entry["kind"] != "write" or self.journal.outcome(entry["id"]) is not None:
                 continue
-            published = any(v.attribution.get("decision") == entry["id"]
-                            for v in self.store.history(entry["object"]))
-            status = "published" if published else "not_published"
+            found = [v.number for v in self.store.history(entry["object"])
+                     if v.attribution.get("decision") == entry["id"]]
+            status = "published" if found else "not_published"
             with self._tx():
                 self.journal.record("outcome", protected=True, decision=entry["id"],
-                                    status=status, recovered=True)
+                                    status=status, recovered=True,
+                                    **({"version": found[0]} if found else {}))
             made.append({"decision": entry["id"], "status": status})
         for (did,) in self.db.execute("SELECT decision FROM sends WHERE status = 'intent'").fetchall():
             with self._tx():
