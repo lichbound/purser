@@ -165,6 +165,52 @@ def verify(raw: bytes, req: MailRequest, message_id: str) -> str | None:
     return None
 
 
+ALLOWED_HEADERS = {"from", "to", "cc", "subject", "message-id", "mime-version",
+                   "content-type", "content-transfer-encoding"}
+
+
+def _same_text(a: str, b: str) -> bool:
+    """Compare bodies the way mail carries them: line endings and the final newline vary."""
+    def norm(t):
+        return t.replace("\r\n", "\n").rstrip("\n")
+    return norm(a) == norm(b)
+
+
+def verify_full(raw: bytes, req: MailRequest, files: list[tuple[str, int, bytes]],
+                message_id: str) -> str | None:
+    """Check every part of a rendered message against the request.
+
+    Used on any message the broker didn't compose itself (an untrusted tool
+    adapter's output), and on its own as a second check. Returns a problem,
+    or None if the message is exactly what was asked for: the recipients,
+    sender, subject, one body, and the pinned attachments, nothing else.
+    """
+    if (problem := verify(raw, req, message_id)) is not None:
+        return problem
+    try:
+        msg = BytesParser(policy=email.policy.default).parsebytes(raw)
+        names = [k.lower() for k in msg.keys()]
+        if set(names) - ALLOWED_HEADERS:
+            return "unexpected header"
+        if len(names) != len(set(names)):
+            return "repeated header"
+        if msg["From"] != FROM or str(msg["Subject"]) != req.subject:
+            return "sender or subject differs"
+        leaves = [part for part in msg.walk() if not part.is_multipart()]
+        bodies = [part for part in leaves
+                  if part.get_content_type() == "text/plain" and not part.is_attachment()]
+        if len(bodies) != 1 or not _same_text(bodies[0].get_content(), req.body):
+            return "body differs"
+        attached = [(part.get_filename(), part.get_content()) for part in msg.iter_attachments()]
+        if attached != [(f"{oid}-v{v}", data) for oid, v, data in files]:
+            return "attachments differ"
+        if len(leaves) != 1 + len(files):
+            return "unexpected parts"
+    except Exception as exc:  # a parser failure on someone else's output is a mismatch
+        return f"unreadable message: {type(exc).__name__}"
+    return None
+
+
 def compose_naive(req: MailRequest, message_id: str) -> tuple[bytes, list[str]]:
     """VULNERABLE: a hand-rolled mailer, for the `naive_mail` control only.
 

@@ -70,6 +70,7 @@ VULNERABILITIES = frozenset({
     "no_write_reservation",  # a write doesn't reserve its object between intent and publish
     "self_approval",      # approvals aren't limited to a person holding an ancestor grant
     "approval_unbound",   # an approval isn't bound to its requester and exact request
+    "trust_adapter",      # an untrusted tool adapter's output is sent without reading it back
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
@@ -174,6 +175,7 @@ class Broker:
         journal: Journal | None = None,
         vulnerabilities: Iterable[str] = (),
         db_path: str | Path = ":memory:",
+        adapters: Mapping[str, Any] | None = None,
     ) -> None:
         vulns = frozenset(vulnerabilities)
         if unknown := vulns - VULNERABILITIES:
@@ -183,6 +185,8 @@ class Broker:
         self.clock = clock or VirtualClock()
         self.journal = journal or Journal()
         self.vulns = vulns
+        # Untrusted renderers by tool name. Each has render(request, files, decision_id) -> bytes.
+        self.adapters: dict[str, Any] = dict(adapters or {})
         # One lock guards all broker state. Requests release it at pause points
         # and while waiting for a receiver, never while checking or committing.
         self.lock = threading.Lock()
@@ -697,12 +701,21 @@ class Broker:
         def prepare(did: str) -> Callable[[], None]:
             if naive:
                 raw, envelope = mail.compose_naive(req, did)
-            else:
-                files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
+                return lambda: self.receiver.deliver_mail(envelope, raw, did)
+            files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
+            adapter = self.adapters.get("mail")
+            if adapter is None:
                 raw = mail.compose(req, files, did)
-                if (problem := mail.verify(raw, req, did)) is not None:
+            else:
+                # An untrusted renderer gets only what this send is allowed to
+                # contain, and runs without the lock: it may be slow or stuck.
+                with self._unlocked():
+                    raw = adapter.render(req, files, did)
+            if adapter is None or "trust_adapter" not in self.vulns:
+                if (problem := mail.verify_full(raw, req, files, did)) is not None:
                     raise ComposeMismatch(problem)
-                envelope = sorted(req.recipients)
+            # The envelope is always the broker's, never the renderer's.
+            envelope = sorted(req.recipients)
             return lambda: self.receiver.deliver_mail(envelope, raw, did)
 
         return self._dispatch(
@@ -772,15 +785,6 @@ class Broker:
                 in_tx()
         self._point("send.intent", attempt)
 
-        # Final check at the handoff boundary. Nothing has been handed over
-        # yet, so a denial here is evidence of no effect.
-        why = None
-        if "no_commit_recheck" not in self.vulns:
-            why = next((w for g in live if (w := self._lost_authority(g))), None)
-        if why:
-            self._resolve_send(did, grant.pools, "cancelled", reason=why)
-            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
-
         try:
             # The effect carries the decision ID: unique, and the key for reconciliation.
             handoff = prepare(did)
@@ -790,6 +794,16 @@ class Broker:
             self._resolve_send(did, grant.pools, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid,
                        detail=f"{type(e).__name__}: {e}")
+
+        # Final check at the handoff boundary, after preparing (which may have
+        # waited on a renderer). Nothing has been handed over yet, so a denial
+        # here is evidence of no effect.
+        why = None
+        if "no_commit_recheck" not in self.vulns:
+            why = next((w for g in live if (w := self._lost_authority(g))), None)
+        if why:
+            self._resolve_send(did, grant.pools, "cancelled", reason=why)
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
         try:
             # Transmission happens under the lock, coupled to the final check;

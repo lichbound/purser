@@ -164,6 +164,45 @@ class RemoteReceiver:
         return None if reply is None else bool(reply["arrived"])
 
 
+class AdapterError(Exception):
+    pass
+
+
+class RemoteAdapter:
+    """An untrusted tool adapter in its own sandboxed process.
+
+    The broker sends it only what one effect may contain and reads back the
+    rendered bytes. It never chooses where anything goes. One render at a
+    time; an adapter that misses the deadline is treated as broken.
+    """
+
+    def __init__(self, sock: socket.socket, timeout: float) -> None:
+        self.sock = sock
+        self.timeout = timeout
+        self._lock = threading.Lock()
+        self.broken = False
+
+    def render(self, req, files, message_id: str) -> bytes:
+        job = {"message_id": message_id,
+               # Bcc is the broker's envelope business; the renderer never sees it.
+               "request": {"to": list(req.to), "cc": list(req.cc),
+                           "subject": req.subject, "body": req.body},
+               "attachments": [{"name": f"{oid}-v{v}", "data": base64.b64encode(data).decode()}
+                               for oid, v, data in files]}
+        with self._lock:
+            if self.broken:
+                raise AdapterError("adapter is unavailable")
+            try:
+                self.sock.settimeout(self.timeout)
+                send_frame(self.sock, job)
+                reply = recv_frame(self.sock)
+                return base64.b64decode(reply["raw"], validate=True)
+            except (OSError, EOFError, FrameError, KeyError, TypeError, binascii.Error) as exc:
+                # A late reply would be read as the next job's answer: stop using it.
+                self.broken = True
+                raise AdapterError(f"{type(exc).__name__}") from None
+
+
 @dataclass(eq=False)
 class Peer:
     name: str
@@ -265,6 +304,11 @@ class BrokerServer:
             else:
                 b.register_peer(a["peer"])
                 self._start_peer(Peer(a["peer"], sock))
+            return {}
+        if op == "adapter.attach":
+            _, fds, _, _ = socket.recv_fds(self.control, 1, 1)
+            b.adapters[a["tool"]] = RemoteAdapter(socket.socket(fileno=fds[0]),
+                                                  float(a.get("timeout", 2.0)))
             return {}
         if op == "human.register":
             b.register_human(a["peer"])

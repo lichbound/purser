@@ -17,6 +17,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 6 | Not started; now part of the agent-gateway steps in note 59 |
 | Gateway 1. Mail tool | **Done 2026-10-15.** 169 tests pass. Agents send structured mail; the broker composes it, checks it, and delivers it only to authorized recipients. See [the mail tool report](reports/gateway-1-mail.md) |
 | Red team 1 | **Done 2026-10-15.** An outside model attacked for two rounds; no goals reached; two hardening fixes. Both rounds are now regression tests. See [the red-team report](reports/redteam-1.md) |
+| Gateway 5. Tool adapters | **Done 2026-10-16.** Mail rendering runs in an untrusted, sandboxed adapter; the broker reads every part back before sending. 248 tests pass. See [the adapters report](reports/gateway-5-adapters.md) |
 | Gateway 4. Human approval | **Done 2026-10-16.** One exact effect outside a grant, approved by the delegating person: single-use, bound, expiring. 236 tests pass. See [the approval report](reports/gateway-4-approval.md) |
 | Gateway 3. Concurrency | **Done 2026-10-15.** One thread per connection, one broker lock released while waiting. A lost-update bug from earlier phases was found and fixed. 211 tests pass. See [the concurrency report](reports/gateway-3-concurrency.md) |
 | Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
@@ -55,6 +56,7 @@ Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows 
 | `purser/remote.py` | What a remote session signs, and the signature check |
 | `harness/remote_client.py` | A remote agent over TCP: honest client and attacker |
 | `purser/filestore.py` | File-backed store in the layout the observer reads |
+| `adapters/` | Untrusted tool renderers, run sandboxed (`mail_render.py`) |
 | `harness/` | Lab, puppet, receiver process, observer, probes. Never imports broker code |
 | `tests/process/` | Tests across real processes: wire, breakout, T1/T3/T7 scenarios, crashes (T8/T9), and T2/T4/T5/T6 |
 | `redteam/` | Attack-script runner, compromised-agent scenario, outside rounds kept exactly as sent, and summaries for the tester |

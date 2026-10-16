@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for the approval step, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for tool adapters, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -113,6 +113,12 @@ An agent that needs one mail outside its grant can ask for it. The approval is a
 
 Reasons: `unknown_approval`, `not_a_person`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).
 
+## Tool adapters
+
+A tool's rendering can run in an untrusted, sandboxed process. Broker to adapter: `{"message_id", "request": {"to", "cc", "subject", "body"}, "attachments": [{"name", "data"}]}`, with no Bcc ever sent. Adapter to broker: `{"raw"}`.
+
+The broker reads the result back in full: recipients, sender, subject, one body equal to the request, exactly the pinned attachments, only the expected headers, and no other parts. Anything else is `compose_mismatch`. An adapter that misses its deadline is `prepare_failed` and isn't used again. Either way, the send is cancelled before handoff and its budget released. The broker always delivers to its own envelope.
+
 ## Error codes
 
 | `code` | `reason` values | Meaning |
@@ -153,6 +159,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `journal.room` | `{"entries"}` | Allow exactly this many more unprotected entries. Revocations and outcomes may still use the protected reserve |
 | `recovered` | `{}` | What startup recovery resolved: `[{"decision", "status"}]` |
 | `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
+| `adapter.attach` | `{"tool", "timeout"?}` | Then one byte carrying the socket of an untrusted, sandboxed renderer for that tool |
 | `human.register` | `{"peer"}` | Mark a peer as a person's trusted surface, the only kind that can approve |
 | `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
 | `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |

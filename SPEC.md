@@ -15,7 +15,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 236 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 248 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -195,6 +195,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over loopback TCP; no transport encryption |
 | Human approval: only the delegating person approves; single use; bound to the exact request, attachment versions, and requester; both grants must stay live | Enforced for mail |
+| Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Pausing on an uncertain clock | Modeled |
 | Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
@@ -212,7 +213,7 @@ How the evidence was checked:
 - **A replaced trusted base** removes the consent guarantees (D11, G8).
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](docs/proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
-- **The broker is the largest trusted component,** and grows with every tool's interpretation. A possible mitigation: tool adapters as separate, untrusted processes whose output the broker checks by reading it back.
+- **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, has no connection limits, and has no real mail server, human interface, or transport encryption for remote sessions.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
@@ -223,7 +224,6 @@ How the evidence was checked:
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
 | Approval beyond mail; how a person's surface is authenticated and kept separate from agents | [Approval report](gateway/reports/gateway-4-approval.md) |
-| Tool adapters outside the trusted broker | Mail report |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |

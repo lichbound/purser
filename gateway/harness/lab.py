@@ -109,6 +109,7 @@ class Lab:
         self._ids = itertools.count(1)
         self._events: deque[dict] = deque()
         self.puppets: dict[str, Puppet] = {}
+        self.adapter_procs: list[subprocess.Popen] = []
 
         self._broker_argv = [
             *(broker_command or [sys.executable, "-m", "purser.broker_server"]),
@@ -225,6 +226,21 @@ class Lab:
         self.puppets[name] = p
         return p
 
+    def attach_adapter(self, tool: str = "mail", mode: str = "honest", timeout: float = 2.0):
+        """Start the untrusted adapter for `tool` in the sandbox and attach it to the broker.
+
+        `mode` selects a misbehavior for tests; "honest" renders correctly.
+        """
+        proc, socks = spawn_confined(
+            ["/usr/bin/python3", "-I", f"/opt/purser/adapters/{tool}_render.py"],
+            ro_binds=[(PROTO_ROOT, "/opt/purser")],
+            channels=(FD_ENV,),
+            stderr=subprocess.DEVNULL,
+            env={"PURSER_ADAPTER_MODE": mode},
+        )
+        self.adapter_procs.append(proc)
+        self._attach("adapter.attach", socks[FD_ENV], tool=tool, timeout=timeout)
+
     def register_session(self, peer: str):
         """Register a remote session under `peer` and return its private key."""
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -250,6 +266,9 @@ class Lab:
     def close(self) -> None:
         for p in self.puppets.values():
             p.close()
+        for proc in self.adapter_procs:
+            proc.kill()
+            proc.wait()
         try:
             self.control("shutdown")
         except (OSError, LabError, EOFError):
