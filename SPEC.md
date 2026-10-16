@@ -105,6 +105,7 @@ A user's rights are tied to an authenticated session:
 - Recovery through the system is always recorded. Copied recovery material can be used outside the system, and the system can't record that.
 - The default is immediate offline self-recovery.
 - After a restore, old grants never wake up.
+- **For the gateway's people (D20):** the operator may enroll a person's first key. Every later key comes from a signed action on one of the person's active devices, or from recovery: the operator starts it, it waits 72 hours of elapsed time, and any device the person still has can cancel it. D8's immediate offline self-recovery is about an owner and their own machine; a gateway person depends on an operator, so the wait is what stands in for the person's presence.
 
 ## 4. Agents
 
@@ -195,6 +196,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Human approval: only the delegating person approves, signing with their own key; single use; bound to the requester, the operation, and the exact effect; never widens operations or creates standing authority | Enforced for mail, plain sends, and writes ([report](gateway/reports/gateway-6-approval-beyond-mail.md)) |
+| A person's devices: kept across restarts; each device added only by the person's own signed action or by recovery after a cancellable 72-hour wait; a removed device stops at once, connections included, and its unused approvals are voided | Enforced ([report](gateway/reports/gateway-10-devices-recovery.md)) |
 | The person's key as a passkey on their own device: user-verified, bound to the decision, the page, and the site; enrolled by a one-time, rate-limited pairing code over pinned TLS | Enforced with a software passkey ([report](gateway/reports/gateway-9-passkey.md)); Matt approved a real mail with Touch ID on his Mac (2026-10-16) |
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
@@ -222,9 +224,9 @@ How the evidence was checked:
 
 | Question | Where |
 |---|---|
-| Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
+| Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). TLS 1.3 with a pinned certificate, and session keys kept across restarts. Still open: how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
-| Hardware that shows what it signs (trusted display, note 30): a passkey proves the person was there, not what they saw; who may open a pairing window or revoke a key, and recovery after a lost device (D8); certificate issuance and renewal | Reports for [step 8](gateway/reports/gateway-8-display-keys-tls.md) and [step 9](gateway/reports/gateway-9-passkey.md) |
+| Hardware that shows what it signs (trusted display, note 30): a passkey proves the person was there, not what they saw; how a person learns that a recovery has started when their devices are offline; certificate issuance and renewal | Reports for [step 8](gateway/reports/gateway-8-display-keys-tls.md), [step 9](gateway/reports/gateway-9-passkey.md), and [step 10](gateway/reports/gateway-10-devices-recovery.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |

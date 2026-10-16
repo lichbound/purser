@@ -43,6 +43,15 @@ python3 purser_person.py run
 
 The approvals page lists the agent's request. Open it, read the exact description the gateway sent, and choose **Approve with Touch ID** or **Decline**. The PC window reports what the gateway did: with an approval the mail is sent; with a decline the agent's attempt is refused. After an approval, the agent tries to reuse it for a different message and is refused.
 
+The demo ends with a recovery: someone at the operator's console asks to add a device for `matt`. The gateway doesn't give them a code, because Matt already has a device; it starts a 72-hour wait instead. The approvals page shows a warning, and **Cancel it with Touch ID** ends it.
+
+## Managing devices
+
+Below the approvals, the page lists your devices:
+
+- **Add a device** (Touch ID) shows a pairing code for your next device, with the gateway's fingerprint. No operator is involved. On the new device, run `pair` with that code.
+- **Remove** (Touch ID) stops a device at once: its connection closes, it can't speak for you or decide anything, and approvals it gave that haven't been used are voided.
+
 ## Afterwards
 
 - Stop the forwarder (Ctrl-C) and the demo (Enter).

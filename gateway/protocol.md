@@ -36,14 +36,15 @@ Agents that don't share the gateway's machine connect over TCP (the `--remote` l
    - the session is registered (`unknown_session`);
    - the connection hasn't already spoken for another session (`session_mismatch`);
    - `seq` is greater than any before it on this connection (`stale_proof`);
-   - the signature (`bad_proof`).
+   - the signature (`bad_proof`), against the session's key or, for a person, against each of their active devices' session keys. The key that matches fixes the device; one connection speaks for one device only (`session_mismatch`).
 
    Only then is `req` parsed, with the same strict rules as any frame, and handled as a request from `peer`. Refusals count toward the malformed-frame limit.
 5. **Revocation.** `session.revoke {"peer"}` removes the key and closes that session's open connections at once.
+6. **Durability.** Session keys, people, and their devices are kept in the gateway's database. After a restart, a paired device or a registered session reconnects and carries on, and anything revoked stays revoked.
 
 **TLS.** With `--tls-cert` and `--tls-key`, the remote listener speaks TLS 1.3 only, and clients pin the gateway's certificate. TLS adds confidentiality and authenticates the gateway; the session proof above still decides who is speaking.
 
-Handles stay bound to the peer name, so a stolen handle needs the session's key too. A captured signed request can't be replayed on another connection (the challenge differs), or replayed or reordered on the same one (`seq`). **Not provided:** transport encryption. A real deployment would run this over TLS, because the prototype's TCP is plaintext on loopback.
+Handles stay bound to the peer name, so a stolen handle needs the session's key too. A captured signed request can't be replayed on another connection (the challenge differs), or replayed or reordered on the same one (`seq`).
 
 ## Envelope
 
@@ -85,6 +86,9 @@ Response:
 | `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
+| `device.list` | `{}` | `{"devices": [{"device", "kind", "added_by", "status", "current"}], "recoveries": [{"recovery", "ready_in"}]}` | For a person: their devices (`active`, `revoked`, or `retired`), which one is asking, and any recovery waiting on them |
+| `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
+| `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
 | `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
@@ -131,13 +135,36 @@ Reasons: `unknown_approval`, `not_a_person`, `bad_signature`, `not_delegator`, `
 
 ## Pairing a person's device
 
-The operator opens a window with `pair.open` (control channel). Within it, a device connects to the remote port, reads the challenge frame, and sends one frame instead of a signed request:
+A window opens one of two ways (D20):
+
+- **The operator** calls `pair.open` (control channel). For a person's **first** key it opens at once. For anyone who has ever had a key, it's **recovery**: the first call starts a 72-hour wait (elapsed time) and returns `{"status": "waiting", "recovery", "ready_in"}` with no code. The person's devices see it in `device.list` and any of them can cancel it. Once the wait has passed, `pair.open` returns `{"status": "ready", ...}` with a code; a ready recovery stays usable for 24 hours. On an uncertain clock it reports `clock_uncertain` and opens nothing.
+- **One of the person's active devices** signs a `pair` action (below) and gets the code itself. No wait.
+
+Within a window, a device connects to the remote port, reads the challenge frame, and sends one frame instead of a signed request:
 
 ```
 {"pair": {"code", "session_key", "credential_id", "public_key", "rp_id", "origin"}}
 ```
 
-`session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too, registers the session key for the window's person, enrolls the passkey, and returns `{"paired": peer, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests.
+`session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too. The enrollment is then checked once more against what opened the window: a recovery cancelled or used meanwhile is `denied`/`recovery_closed`, and a device removed meanwhile is `denied`/`device_revoked`. If it holds, the gateway adds the device, with its own session key and passkey, and returns `{"paired": peer, "device": id, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests. A person can have several devices; each decides with its own passkey.
+
+## A person's own devices
+
+A person changes their devices by signing an action on one of their active devices. `person.challenge` returns a single-use `nonce` (valid 300 seconds) and a `display` text. The device signs, with its Ed25519 key or its passkey (as the SHA-256 challenge, like an approval):
+
+```
+purser-person-v1
+["<peer>","<nonce>","<action>","<target>"]
+```
+
+| Action | Target | Effect |
+|---|---|---|
+| `pair` | `""` | Opens a pairing window for this person and returns `{"code", "expires_in", "certificate_sha256"}` to the device that asked |
+| `revoke_device` | a device ID | That device stops: its session key, its connections (closed at once), and its key's decisions. Approvals it gave that haven't been used are voided. Returns `{"voided"}` |
+| `replace_key` | a new Ed25519 public key (base64) | The signing device is retired and the new key added. Decided approvals stay valid |
+| `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
+
+Reasons: `not_a_person`, `unknown_action` (no such nonce, or another person's), `bad_signature`, `action_used`, `action_expired`, `unknown_device`, `unknown_recovery`, and `malformed`/`schema` for a target of the wrong kind. The target is checked again when the action is carried out.
 
 ## Tool adapters
 
@@ -186,12 +213,11 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `recovered` | `{}` | What startup recovery resolved: `[{"decision", "status"}]` |
 | `reconcile` | `{}` | Ask the receiver about every uncertain send and settle those it answers |
 | `adapter.attach` | `{"tool", "timeout"?}` | Then one byte carrying the socket of an untrusted, sandboxed renderer for that tool |
-| `human.register` | `{"peer", "public_key"}` | Mark a peer as a person's surface, the only kind that can approve, with the person's Ed25519 public key (32 bytes, base64) |
-| `human.rotate` | `{"peer", "public_key"}` | Routine key rotation; decided approvals stay valid |
-| `human.revoke` | `{"peer"}` | The person's key is lost: decisions stop, and approvals they granted that are still unused are voided. Returns `{"voided"}` |
+| `human.register` | `{"peer", "public_key"}` | Mark a peer as a person's surface, the only kind that can approve, and enroll their **first** Ed25519 public key (32 bytes, base64). For a person who has had a key, this fails: a new key comes from their device or from recovery (D20) |
+| `human.revoke` | `{"peer"}` | All of a person's keys are lost: every device stops and its connections close, and approvals they granted that are still unused are voided. Returns `{"voided"}`. A new key after this is recovery |
 | `session.register` | `{"peer", "public_key"}` | Register a remote session's Ed25519 public key |
 | `session.revoke` | `{"peer"}` | Remove a remote session's key and close its connections |
-| `pair.open` | `{"peer", "seconds"?}` | Open a pairing window for a person: one at a time, 300 seconds (`seconds` may only shorten it), five tries. Returns `{"code", "expires_in", "certificate_sha256"}`; the code is kept only as a hash |
+| `pair.open` | `{"peer", "seconds"?}` | Enroll a device for a person. For a first key, or a recovery whose wait has passed, opens a pairing window: one at a time, 300 seconds (`seconds` may only shorten it), five tries, and returns `{"status", "code", "expires_in", "certificate_sha256"}`; the code is kept only as a hash. Otherwise starts or reports a recovery: `{"status": "waiting"\|"clock_uncertain", "recovery", "ready_in"?}` |
 | `remote.port` | `{}` | The TCP port of the remote listener |
 | `shutdown` | `{}` | Exit |
 

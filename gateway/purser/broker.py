@@ -38,6 +38,8 @@ tests can prove they would catch that failure (note 58, vulnerable builds).
 
 from __future__ import annotations
 
+import base64
+import binascii
 import functools
 import hashlib
 import json
@@ -52,7 +54,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
 from . import display, mail
-from .remote import approval_message, verify_signature
+from .remote import approval_message, person_message, verify_signature
 from .webauthn import check_assertion
 from .clock import VirtualClock
 from .journal import Journal
@@ -76,10 +78,21 @@ VULNERABILITIES = frozenset({
     "trust_adapter",      # an untrusted tool adapter's output is sent without reading it back
     "unsigned_approval",  # a decision isn't checked against the person's key
     "unbound_display",    # the text the person was shown isn't checked against the record
+    "no_recovery_wait",   # the operator enrolls a new key at once for anyone (D20)
+    "unsigned_person_action",  # a person's device action isn't checked against their keys
+    "forget_revocations",  # device revocations are kept in memory only
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
+RECOVERY_WAIT = 72 * 3600.0  # elapsed seconds before a recovery can enroll a key (D20)
+RECOVERY_VALID = 24 * 3600.0  # how long after that it stays usable
+ACTION_TTL = 300.0  # how long a person has to sign an action they started
+
+# Actions a person signs on one of their active devices. The target is "" for
+# pair, a new Ed25519 public key (base64) for replace_key, a device ID for
+# revoke_device, and a recovery ID for cancel_recovery.
+PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery"}
 
 # Effects a person can approve: (required args, optional args, operation the requester must hold).
 APPROVABLE = {
@@ -121,7 +134,19 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals (
     aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
     summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
-    expires_at REAL NOT NULL);
+    expires_at REAL NOT NULL, decided_by TEXT);
+CREATE TABLE IF NOT EXISTS persons (peer TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS devices (
+    device TEXT PRIMARY KEY, peer TEXT NOT NULL, kind TEXT NOT NULL, key BLOB NOT NULL,
+    credential_id TEXT, rp_id TEXT, origin TEXT, session_key BLOB,
+    added_at REAL NOT NULL, added_by TEXT NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS recoveries (
+    rid TEXT PRIMARY KEY, peer TEXT NOT NULL, started_at REAL NOT NULL, ready_at REAL NOT NULL,
+    status TEXT NOT NULL, closed_by TEXT);
+CREATE TABLE IF NOT EXISTS person_actions (
+    nonce TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+    expires_at REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 """
 
 # Send statuses. "intent" is internal: recorded, not yet resolved.
@@ -228,10 +253,8 @@ class Broker:
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
-        # Peers that are a person's approval surface, with that person's credential:
-        # {"kind": "ed25519", "key"} or {"kind": "webauthn", "spki", "credential_id",
-        # "rp_id", "origin"}, or None when they have no usable key.
-        self._humans: dict[str, dict | None] = {}
+        # Devices revoked under the `forget_revocations` control: memory only.
+        self._forgotten: set[str] = set()
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
 
     # ---- persistence helpers --------------------------------------------
@@ -321,56 +344,357 @@ class Broker:
     def register_peer(self, peer: str) -> None:
         self._peers.add(peer)
 
+    def _known_peer(self, peer: str) -> bool:
+        return (peer in self._peers or self._is_person(peer) or self.db.execute(
+            "SELECT 1 FROM sessions WHERE peer = ?", (peer,)).fetchone() is not None)
+
+    # ---- people, their devices, and remote sessions --------------------------
+    #
+    # All of it is in the database, so a restart forgets nothing: a paired
+    # device keeps working, and a revoked one stays revoked. A person's first
+    # key may come from the operator. Every later key needs a signed action on
+    # one of the person's active devices, or recovery: the operator starts it,
+    # it waits RECOVERY_WAIT of elapsed time, and any of the person's devices
+    # can cancel it (D20).
+
+    def _is_person(self, peer: str) -> bool:
+        return self.db.execute("SELECT 1 FROM persons WHERE peer = ?",
+                               (peer,)).fetchone() is not None
+
+    def _require_person(self, peer: str, op: str) -> None:
+        if not self._is_person(peer):
+            self._deny("denied", "not_a_person", peer=peer, op=op)
+
+    def _ever_enrolled(self, peer: str) -> bool:
+        return self.db.execute("SELECT 1 FROM devices WHERE peer = ?",
+                               (peer,)).fetchone() is not None
+
+    def _device(self, did) -> dict | None:
+        if not isinstance(did, str):
+            return None
+        cur = self.db.execute("SELECT * FROM devices WHERE device = ?", (did,))
+        row = cur.fetchone()
+        return None if row is None else dict(zip([c[0] for c in cur.description], row))
+
+    def _devices(self, peer: str, *, active: bool = True) -> list[dict]:
+        cur = self.db.execute("SELECT * FROM devices WHERE peer = ? ORDER BY added_at, rowid",
+                              (peer,))
+        cols = [c[0] for c in cur.description]
+        out = [dict(zip(cols, row)) for row in cur.fetchall()]
+        return [d for d in out if self._device_active(d)] if active else out
+
+    def _device_active(self, d: dict) -> bool:
+        return d["status"] == "active" and d["device"] not in self._forgotten
+
+    def _set_device_status(self, did: str, status: str) -> None:
+        if "forget_revocations" in self.vulns:
+            self._forgotten.add(did)  # kept only in memory: a restart brings the device back
+            return
+        self.db.execute("UPDATE devices SET status = ? WHERE device = ?", (status, did))
+
+    def _add_device(self, peer: str, kind: str, key: bytes, added_by: str, *,
+                    credential_id: str | None = None, rp_id: str | None = None,
+                    origin: str | None = None, session_key: bytes | None = None) -> str:
+        """Inside a transaction."""
+        n = self._meta("device_seq", 0) + 1
+        self._set_meta("device_seq", n)
+        did = f"d-{n}"
+        self.db.execute("INSERT OR IGNORE INTO persons (peer) VALUES (?)", (peer,))
+        self.db.execute(
+            "INSERT INTO devices (device, peer, kind, key, credential_id, rp_id, origin, "
+            "session_key, added_at, added_by, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (did, peer, kind, key, credential_id, rp_id, origin, session_key, self.clock.now(),
+             added_by, "active"))
+        self.journal.record("person_key", protected=True, peer=peer, event="enrolled",
+                            device=did, key_type=kind, added_by=added_by)
+        return did
+
     @_locked
-    def rotate_human_key(self, peer: str, public_key: bytes) -> None:
-        """Routine replacement of a person's key. Decided approvals stay valid."""
-        if peer not in self._humans:
-            raise KeyError(peer)
-        self._humans[peer] = {"kind": "ed25519", "key": public_key}
+    def register_human(self, peer: str, public_key: bytes | None = None,
+                       authority: dict | None = None) -> str | None:
+        """Mark a peer as a person's surface, the only kind that can approve.
+
+        With `public_key` (Ed25519, held on the person's device), enroll it
+        and return its device ID; `authority` is as for a passkey. Without a
+        key, the person can look but not decide.
+        """
+        self._peers.add(peer)
+        if public_key is None:
+            with self._tx():
+                self.db.execute("INSERT OR IGNORE INTO persons (peer) VALUES (?)", (peer,))
+            return None
+        return self._enroll(peer, authority, "ed25519", public_key)
+
+    @_locked
+    def register_human_passkey(self, peer: str, public_key_spki: bytes, credential_id: str,
+                               rp_id: str, origin: str, session_key: bytes | None = None,
+                               authority: dict | None = None) -> str:
+        """Enroll a passkey device (WebAuthn, ES256) and its session key. Returns its ID.
+
+        `authority` is what allows it (D20): None for a person's first key,
+        {"device": id} when one of their active devices signed for it, or
+        {"recovery": id} once that recovery's waiting period has passed.
+        """
+        self._peers.add(peer)
+        return self._enroll(peer, authority, "webauthn", public_key_spki,
+                            credential_id=credential_id, rp_id=rp_id, origin=origin,
+                            session_key=session_key)
+
+    def _enroll(self, peer: str, authority: dict | None, kind: str, key: bytes, **kw) -> str:
+        added_by = self._check_enrollment(peer, authority)
         with self._tx():
-            self.journal.record("person_key", protected=True, peer=peer, event="rotated")
+            if authority and "recovery" in authority:
+                rid = authority["recovery"]
+                self.db.execute("UPDATE recoveries SET status = 'used' WHERE rid = ?", (rid,))
+                self.journal.record("recovery", protected=True, peer=peer, recovery=rid,
+                                    status="used")
+            return self._add_device(peer, kind, key, added_by, **kw)
+
+    def _check_enrollment(self, peer: str, authority: dict | None) -> str:
+        """Who allows a new key for `peer`, or a denial."""
+        if not authority:
+            if self._ever_enrolled(peer) and "no_recovery_wait" not in self.vulns:
+                self._deny("denied", "recovery_required", peer=peer, op="enroll")
+            return "operator"
+        if "device" in authority:
+            d = self._device(authority["device"])
+            if d is None or d["peer"] != peer or not self._device_active(d):
+                self._deny("denied", "device_revoked", peer=peer, op="enroll")
+            return d["device"]
+        r = self._recovery(authority.get("recovery"))
+        if r is None or r["peer"] != peer or r["status"] != "waiting":
+            self._deny("denied", "recovery_closed", peer=peer, op="enroll")
+        if not self.clock.certain:
+            self._deny("unavailable", "clock_uncertain", peer=peer, op="enroll")
+        now = self.clock.now()
+        if now < r["ready_at"] and "no_recovery_wait" not in self.vulns:
+            self._deny("denied", "recovery_waiting", peer=peer, op="enroll")
+        if now >= r["ready_at"] + RECOVERY_VALID:
+            self._deny("denied", "recovery_expired", peer=peer, op="enroll")
+        return f"recovery:{r['rid']}"
+
+    def _recovery(self, rid) -> dict | None:
+        if not isinstance(rid, str):
+            return None
+        row = self.db.execute("SELECT rid, peer, started_at, ready_at, status, closed_by "
+                              "FROM recoveries WHERE rid = ?", (rid,)).fetchone()
+        if row is None:
+            return None
+        return dict(zip(("rid", "peer", "started_at", "ready_at", "status", "closed_by"), row))
+
+    @_locked
+    def begin_enrollment(self, peer: str) -> dict:
+        """The operator asks to enroll a new device for `peer`.
+
+        A person's first key: open at once. Anyone else is recovering (D20):
+        the first call starts the waiting period, later calls report it, and a
+        call once it has passed opens enrollment. Returns a status, and the
+        `authority` to enroll under when enrollment may open.
+        """
+        if not self._ever_enrolled(peer) or "no_recovery_wait" in self.vulns:
+            return {"status": "open", "authority": None}
+        now = self.clock.now()
+        row = self.db.execute("SELECT rid FROM recoveries WHERE peer = ? AND status = 'waiting' "
+                              "ORDER BY started_at DESC LIMIT 1", (peer,)).fetchone()
+        r = self._recovery(row[0]) if row else None
+        if r is not None and now >= r["ready_at"] + RECOVERY_VALID:
+            with self._tx():
+                self.db.execute("UPDATE recoveries SET status = 'expired' WHERE rid = ?",
+                                (r["rid"],))
+                self.journal.record("recovery", protected=True, peer=peer, recovery=r["rid"],
+                                    status="expired")
+            r = None
+        if r is None:
+            with self._tx():
+                n = self._meta("recovery_seq", 0) + 1
+                self._set_meta("recovery_seq", n)
+                rid = f"r-{n}"
+                self.db.execute("INSERT INTO recoveries VALUES (?, ?, ?, ?, 'waiting', NULL)",
+                                (rid, peer, now, now + RECOVERY_WAIT))
+                self.journal.record("recovery", protected=True, peer=peer, recovery=rid,
+                                    status="started", ready_at=now + RECOVERY_WAIT)
+            return {"status": "waiting", "recovery": rid, "ready_in": RECOVERY_WAIT}
+        if not self.clock.certain:
+            return {"status": "clock_uncertain", "recovery": r["rid"]}
+        if now < r["ready_at"]:
+            return {"status": "waiting", "recovery": r["rid"], "ready_in": r["ready_at"] - now}
+        return {"status": "ready", "recovery": r["rid"], "authority": {"recovery": r["rid"]}}
+
+    def _verify_person(self, peer: str, message: bytes, signature, passkey) -> str | None:
+        """The person's active device whose key signed `message`, if any."""
+        for d in self._devices(peer):
+            if d["kind"] == "ed25519":
+                if isinstance(signature, bytes) and verify_signature(d["key"], message, signature):
+                    return d["device"]
+            elif isinstance(passkey, dict) and check_assertion(
+                    d["key"], d["rp_id"], d["origin"], hashlib.sha256(message).digest(),
+                    passkey.get("client_data_json", b""), passkey.get("authenticator_data", b""),
+                    passkey.get("signature", b"")) is None:
+                return d["device"]
+        return None
+
+    @_locked
+    def person_challenge(self, peer: str, action: str, target: str = "") -> dict:
+        """Start an action a person signs on one of their devices (see PERSON_ACTIONS)."""
+        op = "person.challenge"
+        self._require_person(peer, op)
+        if action not in PERSON_ACTIONS or not isinstance(target, str):
+            self._deny("malformed", "schema", peer=peer, op=op)
+        self._check_action_target(peer, action, target, op)
+        nonce = secrets.token_urlsafe(18)
+        expires_at = self.clock.now() + ACTION_TTL
+        with self._tx():
+            self.db.execute("INSERT INTO person_actions VALUES (?, ?, ?, ?, ?, 0)",
+                            (nonce, peer, action, target, expires_at))
+        return {"nonce": nonce, "action": action, "target": target,
+                "display": self._action_display(peer, action, target), "expires_in": ACTION_TTL}
+
+    def _check_action_target(self, peer: str, action: str, target: str, op: str) -> None:
+        if action == "pair" and target != "":
+            self._deny("malformed", "schema", peer=peer, op=op)
+        if action == "replace_key":
+            try:
+                ok = len(base64.b64decode(target, validate=True)) == 32
+            except binascii.Error:
+                ok = False
+            if not ok:
+                self._deny("malformed", "schema", peer=peer, op=op)
+        if action == "revoke_device":
+            d = self._device(target)
+            if d is None or d["peer"] != peer or not self._device_active(d):
+                self._deny("denied", "unknown_device", peer=peer, op=op)
+        if action == "cancel_recovery":
+            r = self._recovery(target)
+            if r is None or r["peer"] != peer or r["status"] != "waiting":
+                self._deny("denied", "unknown_recovery", peer=peer, op=op)
+
+    def _action_display(self, peer: str, action: str, target: str) -> str:
+        if action == "pair":
+            return f"Add a new device for {peer}? A pairing code will be shown here."
+        if action == "replace_key":
+            return f"Replace the key on this device for {peer}?"
+        if action == "revoke_device":
+            d = self._device(target)
+            return (f"Remove device {target} ({d['kind']}, added by {d['added_by']}) from {peer}? "
+                    "Approvals it gave that haven't been used yet are voided.")
+        r = self._recovery(target)
+        return (f"Cancel recovery {target}? Someone asked the operator to add a device for "
+                f"{peer}; it would be ready in {max(0.0, r['ready_at'] - self.clock.now()):.0f} s.")
+
+    @_locked
+    def person_act(self, peer: str, nonce: str, signature: bytes | None = None,
+                   passkey: dict | None = None) -> dict:
+        """Carry out an action the person signed on one of their active devices."""
+        op = "person.act"
+        self._require_person(peer, op)
+        row = self.db.execute("SELECT peer, action, target, expires_at, used "
+                              "FROM person_actions WHERE nonce = ?",
+                              (nonce if isinstance(nonce, str) else "",)).fetchone()
+        if row is None or row[0] != peer:
+            self._deny("denied", "unknown_action", peer=peer, op=op)
+        _, action, target, expires_at, used = row
+        if "unsigned_person_action" in self.vulns:
+            active = self._devices(peer)
+            signer = active[0]["device"] if active else None
+        else:
+            signer = self._verify_person(peer, person_message(peer, nonce, action, target),
+                                         signature, passkey)
+        if signer is None:
+            self._deny("denied", "bad_signature", peer=peer, op=op)
+        if used:
+            self._deny("conflict", "action_used", peer=peer, op=op)
+        if self.clock.now() >= expires_at:
+            self._deny("denied", "action_expired", peer=peer, op=op)
+        self._check_action_target(peer, action, target, op)  # still true now
+        result: dict = {"action": action, "target": target, "device": signer}
+        with self._tx():
+            self.db.execute("UPDATE person_actions SET used = 1 WHERE nonce = ?", (nonce,))
+            if action == "pair":
+                result["authority"] = {"device": signer}
+            elif action == "replace_key":
+                self._set_device_status(signer, "retired")
+                result["new_device"] = self._add_device(
+                    peer, "ed25519", base64.b64decode(target), signer)
+            elif action == "revoke_device":
+                self._set_device_status(target, "revoked")
+                result["voided"] = self._void_decided_by({target})
+            else:
+                self.db.execute("UPDATE recoveries SET status = 'cancelled', closed_by = ? "
+                                "WHERE rid = ?", (signer, target))
+            self.journal.record("person_action", protected=True, peer=peer, action=action,
+                                target=target, device=signer)
+        return result
+
+    def _void_decided_by(self, devices: set[str]) -> int:
+        """Inside a transaction: void approved, unused approvals these devices decided."""
+        voided = [aid for aid, by in self.db.execute(
+            "SELECT aid, decided_by FROM approvals WHERE status = 'approved'").fetchall()
+            if by in devices]
+        for aid in voided:
+            self.db.execute("UPDATE approvals SET status = 'voided' WHERE aid = ?", (aid,))
+        return len(voided)
 
     @_locked
     def revoke_human_key(self, peer: str) -> int:
-        """A person's key may be lost or stolen: stop their decisions until a new key
-        is enrolled, and void what they approved that hasn't been used yet. Returns
-        how many approvals were voided."""
-        if peer not in self._humans:
+        """Every key a person has may be lost or stolen (the operator acts): stop their
+        decisions until a new key is enrolled (which is now recovery, D20), and void
+        what they approved that hasn't been used yet. Returns how many were voided."""
+        if not self._is_person(peer):
             raise KeyError(peer)
-        self._humans[peer] = None
+        devices = [d["device"] for d in self._devices(peer)]
         voided = [aid for aid, approver in self.db.execute(
             "SELECT aid, approver FROM approvals WHERE status = 'approved'").fetchall()
             if self._grant(approver).holder == peer]
         with self._tx():
+            for did in devices:
+                self._set_device_status(did, "revoked")
             for aid in voided:
                 self.db.execute("UPDATE approvals SET status = 'voided' WHERE aid = ?", (aid,))
             self.journal.record("person_key", protected=True, peer=peer, event="revoked",
-                                voided=voided)
+                                devices=devices, voided=voided)
         return len(voided)
 
-    def register_human(self, peer: str, public_key: bytes | None = None) -> None:
-        """Mark a peer as a person's surface, the only kind that can approve.
-
-        Its decisions must be signed by `public_key` (Ed25519, held on the
-        person's device). Without a key, the surface can look but not decide.
-        """
-        self._peers.add(peer)
-        self._humans[peer] = {"kind": "ed25519", "key": public_key} if public_key else None
+    @_locked
+    def device_list(self, peer: str, current: str | None = None) -> dict:
+        """A person's devices, and any recovery waiting on them."""
+        self._require_person(peer, "device.list")
+        now = self.clock.now()
+        devices = [{"device": d["device"], "kind": d["kind"], "added_by": d["added_by"],
+                    "status": d["status"] if self._device_active(d) or d["status"] != "active"
+                    else "revoked", "current": d["device"] == current}
+                   for d in self._devices(peer, active=False)]
+        recoveries = [{"recovery": rid, "ready_in": max(0.0, ready_at - now)}
+                      for rid, ready_at in self.db.execute(
+                          "SELECT rid, ready_at FROM recoveries WHERE peer = ? AND "
+                          "status = 'waiting'", (peer,))]
+        return {"devices": devices, "recoveries": recoveries}
 
     @_locked
-    def register_human_passkey(self, peer: str, public_key_spki: bytes, credential_id: str,
-                               rp_id: str, origin: str) -> None:
-        """Enroll a person whose key is a passkey on their own device (WebAuthn, ES256)."""
-        self._peers.add(peer)
-        self._humans[peer] = {"kind": "webauthn", "spki": public_key_spki,
-                              "credential_id": credential_id, "rp_id": rp_id, "origin": origin}
-        with self._tx():
-            self.journal.record("person_key", protected=True, peer=peer, event="enrolled",
-                                key_type="passkey", credential_id=credential_id)
+    def device_peer(self, did: str) -> str | None:
+        d = self._device(did)
+        return None if d is None else d["peer"]
 
-    def passkey_for(self, peer: str) -> dict | None:
-        cred = self._humans.get(peer)
-        return cred if cred and cred["kind"] == "webauthn" else None
+    @_locked
+    def register_session(self, peer: str, public_key: bytes) -> None:
+        """A remote agent session's key (not a person's device)."""
+        self._peers.add(peer)
+        with self._tx():
+            self.db.execute("INSERT OR REPLACE INTO sessions (peer, key) VALUES (?, ?)",
+                            (peer, public_key))
+
+    @_locked
+    def revoke_session(self, peer: str) -> None:
+        with self._tx():
+            self.db.execute("DELETE FROM sessions WHERE peer = ?", (peer,))
+
+    @_locked
+    def session_keys(self, peer: str) -> list[tuple[str | None, bytes]]:
+        """Keys that may sign as `peer`: each active paired device's, and a session's."""
+        keys = [(d["device"], d["session_key"]) for d in self._devices(peer) if d["session_key"]]
+        row = self.db.execute("SELECT key FROM sessions WHERE peer = ?", (peer,)).fetchone()
+        if row is not None:
+            keys.append((None, row[0]))
+        return keys
 
     @_locked
     def root_handles(self, peer: str) -> list[dict]:
@@ -465,7 +789,7 @@ class Broker:
         max_recipients: int | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
-        if for_peer not in self._peers:
+        if not self._known_peer(for_peer):
             self._deny("denied", "unknown_peer", peer=peer, op="derive")
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
         expires_at = self.clock.now() + expires_in
@@ -718,20 +1042,12 @@ class Broker:
         elif display_sha256 != shown:
             self._deny("denied", "display_mismatch", peer=peer, op="approval.decide",
                        grant=grant.gid)
+        signer = None
         if "unsigned_approval" not in self.vulns:
-            cred = self._humans.get(peer)
+            # An Ed25519 key signs the message; a passkey signs its SHA-256, as its challenge.
             message = approval_message(aid, row["op"], row["fingerprint"], shown, approve)
-            if cred is None:
-                valid = False
-            elif cred["kind"] == "ed25519":
-                valid = isinstance(signature, bytes) and verify_signature(cred["key"], message,
-                                                                           signature)
-            else:  # a passkey signs the SHA-256 of the same message, as its challenge
-                valid = isinstance(passkey, dict) and check_assertion(
-                    cred["spki"], cred["rp_id"], cred["origin"],
-                    hashlib.sha256(message).digest(), passkey.get("client_data_json", b""),
-                    passkey.get("authenticator_data", b""), passkey.get("signature", b"")) is None
-            if not valid:
+            signer = self._verify_person(peer, message, signature, passkey)
+            if signer is None:
                 self._deny("denied", "bad_signature", peer=peer, op="approval.decide",
                            grant=grant.gid)
         if row["status"] != "pending":
@@ -744,8 +1060,8 @@ class Broker:
             self._check_covers(grant, row["op"], row["summary"], peer)
         status = "approved" if approve else "declined"
         with self._tx():
-            self.db.execute("UPDATE approvals SET status = ?, approver = ? WHERE aid = ?",
-                            (status, grant.gid, aid))
+            self.db.execute("UPDATE approvals SET status = ?, approver = ?, decided_by = ? "
+                            "WHERE aid = ?", (status, grant.gid, signer, aid))
             self.journal.record("approval", protected=True, approval=aid, status=status,
                                 approver=grant.gid, holders=[g.holder for g in self._chain(grant)],
                                 requester=requester.gid, approval_op=row["op"])
@@ -754,7 +1070,7 @@ class Broker:
     @_locked
     def approval_pending(self, peer: str, token: str) -> list[dict]:
         """Approvals waiting on this person: pending, unexpired, requested under their grant."""
-        if peer not in self._humans and "self_approval" not in self.vulns:
+        if not self._is_person(peer) and "self_approval" not in self.vulns:
             self._deny("denied", "not_a_person", peer=peer, op="approval.pending")
         grant = self._grant_by_token(token)
         if grant is None or grant.holder != peer:
@@ -861,7 +1177,7 @@ class Broker:
 
     def _approval_for_person(self, peer: str, token: str, aid: str, op: str):
         """Only a person's surface holding an ancestor of the requester's grant may look or decide."""
-        if peer not in self._humans and "self_approval" not in self.vulns:
+        if not self._is_person(peer) and "self_approval" not in self.vulns:
             self._deny("denied", "not_a_person", peer=peer, op=op)
         grant = self._grant_by_token(token)
         if grant is None:

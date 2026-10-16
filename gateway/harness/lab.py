@@ -285,15 +285,6 @@ class Lab:
         self.control("human.register", peer=peer, public_key=b64(public))
         return key
 
-    def rotate_person(self, peer: str):
-        """Give `peer` a new key (routine rotation); return the new private key."""
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-        key = Ed25519PrivateKey.generate()
-        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-        self.control("human.rotate", peer=peer, public_key=b64(public))
-        return key
-
     def register_session(self, peer: str):
         """Register a remote session under `peer` and return its private key."""
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

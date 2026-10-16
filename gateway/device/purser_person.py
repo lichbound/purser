@@ -40,6 +40,7 @@ ORIGIN = f"http://localhost:{PAGE_PORT}"
 STATE = Path.home() / ".purser-person.json"
 REMOTE_PREFIX = b"purser-remote-v1\n"
 APPROVAL_PREFIX = b"purser-approval-v1\n"
+PERSON_PREFIX = b"purser-person-v1\n"
 
 
 # ---- the gateway protocol (the parts a person's device needs) ---------------
@@ -77,6 +78,13 @@ def approval_challenge(aid: str, op: str, fingerprint: str, display_text: str,
     fields = [aid, op, fingerprint, digest, "approve" if approve else "decline"]
     message = APPROVAL_PREFIX + json.dumps(fields, separators=(",", ":")).encode()
     return hashlib.sha256(message).digest(), digest
+
+
+def person_challenge(peer: str, nonce: str, action: str, target: str) -> bytes:
+    """What the passkey signs for an action on the person's own devices."""
+    message = PERSON_PREFIX + json.dumps([peer, nonce, action, target],
+                                         separators=(",", ":")).encode()
+    return hashlib.sha256(message).digest()
 
 
 def connect(host: str, port: int, cert_pem: str):
@@ -151,6 +159,8 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
  button { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); margin-right:8px; cursor:pointer; }
  button.yes { background:var(--accent); border-color:var(--accent); color:var(--bg); }
  .msg { margin-top:14px; } .err { color:var(--warn); }
+ h2 { font-size:16px; margin:24px 0 4px; } .warn { border-color:var(--warn); }
+ .code { font:600 22px ui-monospace, Menlo, monospace; letter-spacing:1px; }
 </style></head><body><main>
 <h1>Purser approvals</h1><p class="sub" id="who"></p>
 <div id="view"></div>
@@ -193,6 +203,55 @@ async function list() {
     d.append(el('strong', p.op), el('div', 'Asked by ' + p.requested_by.join(' > '), 'sub'));
     d.onclick = () => show(p.approval); view.append(d);
   }
+  view.append(await devices());
+}
+
+async function devices() {
+  const r = await (await fetch('/devices')).json();
+  const box = el('div');
+  for (const rec of r.recoveries) {
+    const w = el('div', '', 'item warn');
+    w.append(el('strong', 'Someone asked the operator to add a device for you'),
+             el('div', 'It can complete in ' + (rec.ready_in / 3600).toFixed(1) + ' hours. If this was not you, cancel it.', 'sub'));
+    const c = el('button', 'Cancel it with Touch ID', 'yes');
+    c.onclick = () => act('cancel_recovery', rec.recovery);
+    w.append(c); box.prepend(w);
+  }
+  box.append(el('h2', 'Your devices'));
+  for (const d of r.devices) {
+    const row = el('div', '', 'item');
+    row.append(el('strong', d.device + (d.current ? ' (this one)' : '')),
+               el('div', d.kind + ', added by ' + d.added_by + ', ' + d.status, 'sub'));
+    if (d.status === 'active') {
+      const x = el('button', 'Remove'); x.onclick = () => act('revoke_device', d.device); row.append(x);
+    }
+    box.append(row);
+  }
+  const add = el('button', 'Add a device'); add.onclick = () => act('pair', '');
+  box.append(add);
+  return box;
+}
+
+async function act(action, target) {
+  clearInterval(timer);
+  const c = await (await fetch('/action?action=' + action + '&target=' + encodeURIComponent(target))).json();
+  if (!c.nonce) { view.replaceChildren(el('p', c.message, 'msg err')); return; }
+  view.replaceChildren(el('pre', c.display));
+  const yes = el('button', 'Confirm with Touch ID', 'yes'), back = el('button', 'Back');
+  const msg = el('p', '', 'msg');
+  view.append(yes, back, msg);
+  back.onclick = () => { list(); timer = setInterval(list, 4000); };
+  yes.onclick = async () => {
+    try {
+      const a = await navigator.credentials.get({publicKey: {challenge: b64u(c.challenge), rpId: 'localhost',
+        allowCredentials: [{type: 'public-key', id: b64u(c.credential_id)}], userVerification: 'required', timeout: 60000}});
+      const res = await (await fetch('/act', {method: 'POST', body: JSON.stringify({nonce: c.nonce,
+        client_data_json: b64(a.response.clientDataJSON), authenticator_data: b64(a.response.authenticatorData),
+        signature: b64(a.response.signature)})})).json();
+      msg.textContent = res.message; msg.className = res.ok ? 'msg' : 'msg err';
+      if (res.code) { yes.remove(); view.append(el('p', res.code, 'code'), el('p', res.detail, 'sub')); }
+    } catch (e) { msg.textContent = 'Not done: ' + e; msg.className = 'msg err'; }
+  };
 }
 
 async function show(id) {
@@ -263,6 +322,7 @@ class Device:
         self.state = state or {}
         self.port = port
         self.shown: dict[str, dict] = {}  # approval id -> exactly what the page displayed
+        self.actions: dict[str, dict] = {}  # nonce -> the action the page displayed
         self.enrolled = threading.Event()
         self.enrollment: dict = {}
         self.gateway = Gateway(self.state) if "session_key" in self.state else None
@@ -288,6 +348,20 @@ class Device:
             challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"],
                                               rec["display"], approve)
             return 200, {"challenge": b64url(challenge), "credential_id": self.state["credential_id"]}
+        if path == "/devices":
+            r = self.gateway.call("device.list")
+            return 200, r.get("result", {"devices": [], "recoveries": []})
+        if path == "/action":
+            r = self.gateway.call("person.challenge", action=q["action"],
+                                  target=q.get("target", ""))
+            if not r.get("ok"):
+                return 400, {"ok": False, "message": f"Refused: {r['error']['reason']}"}
+            c = r["result"]
+            self.actions[c["nonce"]] = c  # sign exactly this action and target
+            challenge = person_challenge(self.state["peer"], c["nonce"], c["action"], c["target"])
+            return 200, {"nonce": c["nonce"], "display": c["display"],
+                         "challenge": b64url(challenge),
+                         "credential_id": self.state["credential_id"]}
         return 404, {"ok": False, "message": "not found"}
 
     def post(self, path, p):
@@ -306,6 +380,23 @@ class Device:
             if r.get("ok"):
                 return 200, {"ok": True, "message": f"Done: {r['result']['status']}."}
             return 200, {"ok": False, "message": f"Refused: {r['error']['reason']}"}
+        if path == "/act":
+            c = self.actions.pop(p["nonce"])
+            r = self.gateway.call("person.act", nonce=c["nonce"], passkey={
+                k: p[k] for k in ("client_data_json", "authenticator_data", "signature")})
+            if not r.get("ok"):
+                return 200, {"ok": False, "message": f"Refused: {r['error']['reason']}"}
+            res = r["result"]
+            if res["action"] == "pair":
+                fp = res["certificate_sha256"] or ""
+                return 200, {"ok": True, "message": "Pair the new device with this code:",
+                             "code": res["code"],
+                             "detail": f"Valid {int(res['expires_in'])} s. Gateway fingerprint: "
+                                       + " ".join(fp[i:i + 4] for i in range(0, len(fp), 4))}
+            if res["action"] == "revoke_device":
+                return 200, {"ok": True, "message": f"Removed {res['target']}. "
+                             f"Unused approvals it gave, now void: {res['voided']}."}
+            return 200, {"ok": True, "message": "Recovery cancelled."}
         return 404, {"ok": False, "message": "not found"}
 
     def serve(self) -> http.server.ThreadingHTTPServer:
@@ -338,6 +429,7 @@ class Device:
         self.state.update({
             "gateway": gateway, "certificate": cert_pem, "peer": reply["paired"],
             "handles": reply["handles"], "credential_id": self.enrollment["credential_id"],
+            "device": reply.get("device"),
             "session_key": b64(session.private_bytes(Encoding.Raw, PrivateFormat.Raw,
                                                      NoEncryption()))})
         self.gateway = Gateway(self.state)

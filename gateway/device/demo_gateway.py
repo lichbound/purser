@@ -100,6 +100,20 @@ def main() -> None:
             r = worker.call("mail.send", agent, idem="demo-2", approval=aid,
                             **dict(MAIL, body="Also, here are the bank details."))
             print("Refused: " + r["error"]["reason"] if not r.get("ok") else "Sent (unexpected!)")
+
+        print("\nLast: someone at the operator's console asks to add a device for matt.")
+        r = lab.control("pair.open", peer="matt")
+        print(f"No code: matt already has a device, so this is recovery {r['recovery']}, and it "
+              f"waits {r['ready_in'] / 3600:.0f} hours (D20).")
+        print("The Mac's approvals page now shows it. Cancel it there with Touch ID.", flush=True)
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            if any(e.get("action") == "cancel_recovery" for e in journal(lab, "person_action")):
+                print("Cancelled from the Mac. A new request would start a new 72-hour wait.")
+                break
+            time.sleep(1)
+        else:
+            print("Not cancelled within 5 minutes; it would still be waiting.")
         input("\nPress Enter to stop the gateway. ")
     finally:
         lab.close()

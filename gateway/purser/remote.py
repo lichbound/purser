@@ -47,6 +47,15 @@ def approval_message(aid: str, op: str, fingerprint: str, display_sha256: str,
     return APPROVAL_PREFIX + json.dumps(fields, separators=(",", ":")).encode()
 
 
+PERSON_PREFIX = b"purser-person-v1\n"
+
+
+def person_message(peer: str, nonce: str, action: str, target: str) -> bytes:
+    """What a person's key signs to carry out an action on their own devices."""
+    return PERSON_PREFIX + json.dumps([peer, nonce, action, target],
+                                      separators=(",", ":")).encode()
+
+
 def verify_signature(public_key: bytes, message: bytes, signature: bytes) -> bool:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey

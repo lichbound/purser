@@ -5,6 +5,7 @@ attack runs against the real broker and, where a protection can be
 switched off, against the build without it.
 """
 
+import base64
 import email.policy
 from email.parser import BytesParser
 
@@ -15,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from purser.broker import Broker, Denied
 from purser import display
-from purser.remote import approval_message
+from purser.remote import approval_message, person_message
 from purser.clock import VirtualClock
 from purser.journal import Journal
 from purser.receiver import FakeReceiver
@@ -35,7 +36,7 @@ TAXES = "obj-taxes"
 class Office:
     """A person who delegates to a service agent, which delegates to workers."""
 
-    def __init__(self, vulns=()):
+    def __init__(self, vulns=(), keyless=()):
         self.store = VersionedStore()
         self.store.create(INVOICE, b"invoice v1", name="invoice.txt")
         self.store.create(BUDGET, b"budget v1", name="budget.txt")
@@ -45,8 +46,9 @@ class Office:
         self.broker = b = Broker(self.store, self.receiver, self.clock, Journal(),
                                  vulnerabilities=vulns)
         self.keys = {name: Ed25519PrivateKey.generate() for name in ("person", "person2")}
-        for name, key in self.keys.items():
-            b.register_human(name, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+        for name, key in self.keys.items():  # `keyless` people enroll their own key later
+            b.register_human(name, None if name in keyless else
+                             key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
         for peer in ("service", "worker", "worker2", "writer"):
             b.register_peer(peer)
         self.person = b.issue_root("person", ops={"read", "write", "send", "derive"},
@@ -530,8 +532,12 @@ def test_binary_or_large_changes_fall_back_to_a_marked_preview(o):
 # ---- a person's key over time -----------------------------------------------
 
 def new_key(o, peer):
+    """Rotation: the person's current key signs for its replacement (a person action)."""
     key = Ed25519PrivateKey.generate()
-    o.broker.rotate_human_key(peer, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    public = base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
+    c = o.broker.person_challenge(peer, "replace_key", public.decode())
+    sig = o.keys[peer].sign(person_message(peer, c["nonce"], "replace_key", c["target"]))
+    o.broker.person_act(peer, c["nonce"], sig)
     old, o.keys[peer] = o.keys.get(peer), key
     return old
 
@@ -557,8 +563,9 @@ def test_revoking_a_lost_key_voids_unused_approvals_and_stops_decisions(o):
     assert denied(o.decide, "person", o.person, pending, True) == "bad_signature"
     assert len(o.delivered()) == 1  # what already happened stays on the record
 
-    new_key(o, "person")  # enrolling a new key restores decisions
-    assert o.decide("person", o.person, pending, True) == {"status": "approved"}
+    # With every key gone, the operator can't simply enroll another: that's recovery (D20).
+    key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    assert denied(o.broker.register_human, "person", key) == "recovery_required"
 
 
 def test_revocation_only_voids_that_persons_approvals(o):

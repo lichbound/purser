@@ -15,7 +15,7 @@ from test_approval import BOSS, Office
 
 @pytest.fixture
 def o():
-    office = Office()
+    office = Office(keyless=("person",))
     office.passkey = SoftPasskey()
     office.broker.register_human_passkey("person", office.passkey.public_key_spki,
                                          office.passkey.credential_id, "localhost",

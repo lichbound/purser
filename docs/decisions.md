@@ -71,6 +71,7 @@
 | 2026-10-15 | D17: the repository is organized gateway-first. The code is in `gateway/`, the Python package is `purser`, the specification is `SPEC.md`, and the numbered design notes move under `docs/` as background. | Matt |
 | 2026-10-16 | D18: only a person who delegated (directly or through agents) can approve an effect outside an agent's grant. A parent agent never approves; to let a worker do something within its own scope, it delegates a narrow handle instead. | Matt |
 | 2026-10-16 | D19: approval defaults confirmed. An approver can approve only what their own grant could do; the approver's budget pays; a request for approval lapses after 5 minutes of elapsed time; and both the approver's and the requester's grants must stay live through the send, so a stopped task can't use its approval. | Matt |
+| 2026-10-16 | D20: a person who has lost their devices recovers through the operator **plus a waiting period** (72 hours of elapsed time). Any device the person still has can cancel it. The operator can enroll a person's key immediately only for that person's first key; every later key comes from a signed action on one of the person's devices, or from recovery. | Matt |
 
 ## Dispositions
 

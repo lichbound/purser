@@ -8,8 +8,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** [step 9](gateway/reports/gateway-9-passkey.md). The person's key can be a passkey on their own device (Touch ID): a one-time pairing code over pinned TLS, decisions checked as WebAuthn assertions, and a device helper with an approvals page. Tested with a software passkey (319 tests pass), and Matt approved a real mail with Touch ID on his Mac.
-> - **Waiting on Matt:** run note 44's revised reader cards with one person; pick what's next; rename the top-level folder when convenient.
+> - **Last session (2026-10-16):** [step 9](gateway/reports/gateway-9-passkey.md), a person's key as a passkey (Matt approved a real mail with Touch ID on his Mac), then [step 10](gateway/reports/gateway-10-devices-recovery.md): people, devices, and sessions survive restarts; a person adds and removes their own devices with signed actions; recovery waits 72 hours and any remaining device can cancel it (D20). 351 tests pass.
+> - **Waiting on Matt:** optionally try the new device pages and the recovery stage of the Mac demo; pick what's next; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
 ## What Purser adds

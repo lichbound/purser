@@ -93,6 +93,9 @@ ARGS = {
     "approval.show": ({"approval"}, set()),
     "approval.decide": ({"approval", "approve", "display_sha256"}, {"signature", "passkey"}),
     "approval.pending": (set(), set()),
+    "person.challenge": ({"action"}, {"target"}),
+    "person.act": ({"nonce"}, {"signature", "passkey"}),
+    "device.list": (set(), set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -242,6 +245,7 @@ class Peer:
     challenge: bytes = b""
     last_seq: int = 0
     bound: str | None = None  # a remote connection speaks for one session only
+    device: str | None = None  # the person's device whose session key signed, if any
 
 
 class BrokerServer:
@@ -259,7 +263,6 @@ class BrokerServer:
         self.recovered = self.broker.recover()
         for point in POINTS:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
-        self.sessions: dict[str, bytes] = {}  # remote peer name -> Ed25519 public key
         self.peers: set[Peer] = set()
         self._peers_lock = threading.Lock()
         self.armed: dict[str, int] = {}
@@ -346,14 +349,10 @@ class BrokerServer:
             b.adapters[a["tool"]] = RemoteAdapter(socket.socket(fileno=fds[0]),
                                                   float(a.get("timeout", 2.0)))
             return {}
-        if op == "human.rotate":
-            key = base64.b64decode(a["public_key"], validate=True)
-            if len(key) != 32:
-                raise ValueError("an Ed25519 public key is 32 bytes")
-            b.rotate_human_key(a["peer"], key)
-            return {}
         if op == "human.revoke":
-            return {"voided": b.revoke_human_key(a["peer"])}
+            voided = b.revoke_human_key(a["peer"])
+            self._close_where(lambda p: p.bound == a["peer"] and p.device is not None)
+            return {"voided": voided}
         if op == "human.register":
             key = base64.b64decode(a["public_key"], validate=True)
             if len(key) != 32:
@@ -410,27 +409,21 @@ class BrokerServer:
             key = base64.b64decode(a["public_key"], validate=True)
             if len(key) != 32:
                 raise ValueError("an Ed25519 public key is 32 bytes")
-            self.sessions[a["peer"]] = key
-            b.register_peer(a["peer"])
+            b.register_session(a["peer"], key)
             return {}
         if op == "session.revoke":
-            self.sessions.pop(a["peer"], None)
-            with self._peers_lock:
-                bound = [p for p in self.peers if p.remote and p.bound == a["peer"]]
-            for peer in bound:
-                self._close(peer)
+            b.revoke_session(a["peer"])
+            self._close_where(lambda p: p.bound == a["peer"] and p.device is None)
             return {}
         if op == "pair.open":
             if not PEER_NAME.fullmatch(a["peer"]):
                 raise ValueError("invalid peer name")
-            seconds = min(float(a.get("seconds", PAIR_SECONDS)), PAIR_SECONDS)  # never longer
-            code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
-            with self._pairing_lock:
-                self.pairing = {"peer": a["peer"], "code_sha256": _sha256(code.encode()),
-                                "expires": time.monotonic() + seconds,
-                                "attempts": PAIR_ATTEMPTS}
-            return {"code": f"{code[:5]}-{code[5:]}", "expires_in": seconds,
-                    "certificate_sha256": self.certificate_sha256}
+            # A person's first key opens at once; after that, this is recovery (D20).
+            state = b.begin_enrollment(a["peer"])
+            if "authority" not in state:
+                return state
+            return {**state, **self._open_pairing(a["peer"], state["authority"],
+                                                  a.get("seconds", PAIR_SECONDS))}
         if op == "remote.port":
             if self.listener is None:
                 raise RuntimeError("remote sessions are not enabled")
@@ -497,6 +490,23 @@ class BrokerServer:
         sock.settimeout(PEER_READ_TIMEOUT)
         return recv_frame(sock)
 
+    def _open_pairing(self, person: str, authority: dict | None, seconds=PAIR_SECONDS) -> dict:
+        """One pairing window at a time; a new one replaces the old code."""
+        seconds = min(float(seconds), PAIR_SECONDS)  # shorter, never longer
+        code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
+        with self._pairing_lock:
+            self.pairing = {"peer": person, "code_sha256": _sha256(code.encode()),
+                            "expires": time.monotonic() + seconds,
+                            "attempts": PAIR_ATTEMPTS, "authority": authority}
+        return {"code": f"{code[:5]}-{code[5:]}", "expires_in": seconds,
+                "certificate_sha256": self.certificate_sha256}
+
+    def _close_where(self, match) -> None:
+        with self._peers_lock:
+            doomed = [p for p in self.peers if p.remote and match(p)]
+        for peer in doomed:
+            self._close(peer)
+
     def _pair(self, frame: dict) -> dict:
         """A device enrolls with a one-time code: its session key and its passkey."""
         p = frame.get("pair")
@@ -528,10 +538,13 @@ class BrokerServer:
                 raise Refused("wrong_code")
             self.pairing = None  # a code works once
         person = window["peer"]
-        self.sessions[person] = session_key
-        self.broker.register_human_passkey(person, spki, p["credential_id"], p["rp_id"],
-                                           p["origin"])
-        return {"paired": person, "handles": self.broker.root_handles(person)}
+        try:
+            device = self.broker.register_human_passkey(
+                person, spki, p["credential_id"], p["rp_id"], p["origin"], session_key,
+                window["authority"])
+        except Denied as d:  # e.g. the recovery was cancelled while the window was open
+            raise Refused(d.reason) from None
+        return {"paired": person, "device": device, "handles": self.broker.root_handles(person)}
 
     def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
         """Check a remote frame's proof. Returns the verified peer name and the request."""
@@ -543,12 +556,15 @@ class BrokerServer:
                 or not isinstance(proof["sig"], str)):
             raise Malformed("schema")
         name, seq = proof["peer"], proof["seq"]
-        key = self.sessions.get(name)
-        if key is None:
+        if not PEER_NAME.fullmatch(name):
+            raise Refused("unknown_session")
+        keys = self.broker.session_keys(name)
+        if not keys:
             raise Refused("unknown_session")
         if peer.bound is not None and peer.bound != name:
             raise Refused("session_mismatch")
         vulns = self.broker.vulns
+        device = keys[0][0]
         if "unsigned_remote" not in vulns:
             try:
                 sig = base64.b64decode(proof["sig"], validate=True)
@@ -561,10 +577,14 @@ class BrokerServer:
                 if seq <= peer.last_seq:
                     raise Refused("stale_proof")
                 message = signed_message(peer.challenge, seq, name, req)
-            if not verify_signature(key, message, sig):
+            # Each of the person's paired devices has its own session key.
+            device = next((d for d, key in keys if verify_signature(key, message, sig)), False)
+            if device is False:
                 raise Refused("bad_proof")
+        if peer.bound is not None and peer.device != device:
+            raise Refused("session_mismatch")  # one device per connection
         peer.last_seq = max(peer.last_seq, seq)
-        peer.bound = name
+        peer.bound, peer.device = name, device
         try:
             inner = loads_strict(frame["req"])
         except FrameError:
@@ -627,7 +647,7 @@ class BrokerServer:
             return peer.replies[rid]
 
         try:
-            result = self._dispatch(name, op, msg.get("handle"), args)
+            result = self._dispatch(peer, name, op, msg.get("handle"), args)
             reply = {"v": VERSION, "re": rid, "ok": True, "result": result}
         except Denied as d:
             reply = {"v": VERSION, "re": rid, "ok": False,
@@ -637,10 +657,34 @@ class BrokerServer:
         peer.replies[rid] = reply
         return reply
 
-    def _dispatch(self, name: str, op: str, handle, a: dict) -> dict:
+    def _person_act(self, peer: Peer, name: str, a: dict) -> dict:
+        signature, passkey = _person_proof(a)
+        result = self.broker.person_act(name, a["nonce"], signature, passkey)
+        action, target = result["action"], result["target"]
+        if action == "pair":
+            # The person's own device allowed it: no waiting (D20).
+            return {**result, **self._open_pairing(name, result.pop("authority"))}
+        if action in ("revoke_device", "replace_key"):
+            gone = target if action == "revoke_device" else result["device"]
+            self._close_where(lambda p: p.device == gone and p is not peer)
+            if gone == peer.device:
+                peer.malformed = MAX_MALFORMED  # this reply is the connection's last
+        if action == "cancel_recovery":
+            with self._pairing_lock:
+                if self.pairing and self.pairing["authority"] == {"recovery": target}:
+                    self.pairing = None
+        return result
+
+    def _dispatch(self, peer: Peer, name: str, op: str, handle, a: dict) -> dict:
         b = self.broker
         if op == "hello":
             return {"peer": name}
+        if op == "device.list":
+            return b.device_list(name, peer.device)
+        if op == "person.challenge":
+            return b.person_challenge(name, a["action"], a.get("target", ""))
+        if op == "person.act":
+            return self._person_act(peer, name, a)
         if not isinstance(handle, str):
             raise Malformed("schema")
         if op == "handle.derive":
@@ -684,15 +728,7 @@ class BrokerServer:
         if op == "approval.show":
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":
-            signature = (base64.b64decode(a["signature"], validate=True)
-                         if "signature" in a else None)
-            passkey = None
-            if "passkey" in a:
-                pk = a["passkey"]
-                if not isinstance(pk, dict) or set(pk) != {"client_data_json",
-                                                           "authenticator_data", "signature"}:
-                    raise Malformed("schema")
-                passkey = {k: base64.b64decode(v, validate=True) for k, v in pk.items()}
+            signature, passkey = _person_proof(a)
             return b.approval_decide(name, handle, a["approval"], a["approve"], signature,
                                      a["display_sha256"], passkey)
         if op == "approval.pending":
@@ -700,6 +736,19 @@ class BrokerServer:
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
         raise Malformed("schema")
+
+
+def _person_proof(a: dict) -> tuple[bytes | None, dict | None]:
+    """An Ed25519 `signature`, or a `passkey` assertion, from a person's device."""
+    signature = base64.b64decode(a["signature"], validate=True) if "signature" in a else None
+    passkey = None
+    if "passkey" in a:
+        pk = a["passkey"]
+        if not isinstance(pk, dict) or set(pk) != {"client_data_json", "authenticator_data",
+                                                   "signature"}:
+            raise Malformed("schema")
+        passkey = {k: base64.b64decode(v, validate=True) for k, v in pk.items()}
+    return signature, passkey
 
 
 def main() -> None:
