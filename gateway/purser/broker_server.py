@@ -60,7 +60,10 @@ ARGS = {
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, set()),
     "dispatch.send": ({"recipient", "body", "idem"}, set()),
-    "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments"}),
+    "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
+    "approval.request": ({"to", "subject", "body"}, {"cc", "bcc", "attachments"}),
+    "approval.show": ({"approval"}, set()),
+    "approval.decide": ({"approval", "approve"}, set()),
     "status.get": ({"decision"}, set()),
 }
 
@@ -262,6 +265,9 @@ class BrokerServer:
             else:
                 b.register_peer(a["peer"])
                 self._start_peer(Peer(a["peer"], sock))
+            return {}
+        if op == "human.register":
+            b.register_human(a["peer"])
             return {}
         if op == "store.create":
             b.store.create(a["object"], base64.b64decode(a["data"]), a.get("name"))
@@ -510,8 +516,17 @@ class BrokerServer:
         if op == "mail.send":
             status = b.mail_send(name, handle, to=a["to"], cc=a.get("cc", ()),
                                  bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
-                                 attachments=a.get("attachments", ()), idem=a["idem"])
+                                 attachments=a.get("attachments", ()), idem=a["idem"],
+                                 approval=a.get("approval"))
             return {"status": status}
+        if op == "approval.request":
+            return b.approval_request(name, handle, to=a["to"], cc=a.get("cc", ()),
+                                      bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
+                                      attachments=a.get("attachments", ()))
+        if op == "approval.show":
+            return b.approval_show(name, handle, a["approval"])
+        if op == "approval.decide":
+            return b.approval_decide(name, handle, a["approval"], a["approve"])
         if op == "status.get":
             return {"entries": b.status(a["decision"])}
         raise Malformed("schema")

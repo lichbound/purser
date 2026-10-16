@@ -68,7 +68,11 @@ VULNERABILITIES = frozenset({
     "unsigned_remote",    # trust the claimed peer without checking the signature
     "no_replay_check",    # signature doesn't cover the connection's challenge or sequence
     "no_write_reservation",  # a write doesn't reserve its object between intent and publish
+    "self_approval",      # approvals aren't limited to a person holding an ancestor grant
+    "approval_unbound",   # an approval isn't bound to its requester and exact request
 })
+
+APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS grants (
@@ -84,6 +88,9 @@ CREATE TABLE IF NOT EXISTS sends (
     status TEXT NOT NULL, decision TEXT NOT NULL, pools TEXT NOT NULL,
     PRIMARY KEY (root, idem));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS approvals (
+    aid TEXT PRIMARY KEY, requester TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL, status TEXT NOT NULL, approver TEXT, expires_at REAL NOT NULL);
 """
 
 # Send statuses. "intent" is internal: recorded, not yet resolved.
@@ -187,6 +194,7 @@ class Broker:
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
+        self._humans: set[str] = set()  # peers that are a person's trusted approval surface
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
 
     # ---- persistence helpers --------------------------------------------
@@ -275,6 +283,11 @@ class Broker:
 
     def register_peer(self, peer: str) -> None:
         self._peers.add(peer)
+
+    def register_human(self, peer: str) -> None:
+        """Mark a peer as a person's trusted surface: the only kind that can approve."""
+        self._peers.add(peer)
+        self._humans.add(peer)
 
     def on(self, point: str, fn: Callable[[Attempt], None]) -> None:
         """Run `fn` when an attempt reaches `point` (see the module docstring)."""
@@ -505,43 +518,181 @@ class Broker:
 
     @_locked
     def mail_send(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str, body: str,
-                  attachments=(), idem: str) -> str:
-        """Send mail the broker composes from structured fields (the mail tool)."""
+                  attachments=(), idem: str, approval: str | None = None) -> str:
+        """Send mail the broker composes from structured fields (the mail tool).
+
+        With `approval`, the recipients may lie outside this grant: a person
+        approved this exact request, and their grant authorizes and pays for it.
+        """
         grant = self._grant_for(peer, token, "send")
-        naive = "naive_mail" in self.vulns
-        try:
-            to, cc, bcc, subject, body = mail.normalize_fields(to, cc, bcc, subject, body,
-                                                               check_subject=not naive)
-        except mail.MailError as e:
-            self._deny("malformed", e.reason, peer=peer, op="mail.send", grant=grant.gid)
+        req = self._mail_request(grant, peer, to, cc, bcc, subject, body, attachments,
+                                 scope_recipients=approval is None)
+        if approval is None:
+            return self._send_mail(peer, grant, req, idem)
+
+        aid = approval
+        row = self._approval(aid)
+        if row is None:
+            self._deny("denied", "unknown_approval", peer=peer, op="mail.send", grant=grant.gid)
+        if "approval_unbound" not in self.vulns and (
+                row["requester"] != grant.gid or row["fingerprint"] != req.fingerprint()):
+            self._deny("denied", "approval_mismatch", peer=peer, op="mail.send", grant=grant.gid)
+
+        def still_usable() -> None:
+            current = self._approval(aid)
+            if current["status"] != "approved":
+                self._deny("denied", "not_approved", peer=peer, op="mail.send", grant=grant.gid)
+            if self.clock.now() >= current["expires_at"]:
+                self._deny("denied", "approval_expired", peer=peer, op="mail.send",
+                           grant=grant.gid)
+
+        # Checked under the lock just before commit, after the retry check,
+        # so retrying an approved send returns its original status.
+        if row["approver"] is None:
+            self._deny("denied", "not_approved", peer=peer, op="mail.send", grant=grant.gid)
+        approver = self._grant(row["approver"])
+        requester_chain = self._chain(grant)
+        return self._send_mail(
+            peer, approver, req, idem, also_live=grant, admit=still_usable,
+            in_tx=lambda: self.db.execute(
+                "UPDATE approvals SET status = 'used' WHERE aid = ? AND status = 'approved'", (aid,)),
+            extra={"approval": aid, "requested_by": [g.holder for g in requester_chain],
+                   "requester_grant": grant.gid},
+        )
+
+    @_locked
+    def approval_request(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str,
+                         body: str, attachments=()) -> dict:
+        """Ask a person to approve one exact mail outside this grant.
+
+        The broker interprets and pins the request now, exactly as it would
+        send it. The person approves that record, not the agent's account of it.
+        """
+        grant = self._grant_for(peer, token, "send")
+        req = self._mail_request(grant, peer, to, cc, bcc, subject, body, attachments,
+                                 scope_recipients=False, op="approval.request")
+        aid = "a_" + secrets.token_urlsafe(16)
+        with self._tx():
+            self.db.execute("INSERT INTO approvals VALUES (?, ?, ?, ?, 'pending', NULL, ?)",
+                            (aid, grant.gid, req.fingerprint(), json.dumps(req.summary()),
+                             self.clock.now() + APPROVAL_TTL))
+            self.journal.record("approval_request", peer=peer, grant=grant.gid, approval=aid,
+                                mail=req.summary())
+        return {"approval": aid, "request": req.summary(), "expires_in": APPROVAL_TTL}
+
+    @_locked
+    def approval_show(self, peer: str, token: str, aid: str) -> dict:
+        """What a person is being asked to approve, as the broker recorded it."""
+        grant, row, requester = self._approval_for_person(peer, token, aid, "approval.show")
+        return {"approval": aid, "status": row["status"], "request": row["summary"],
+                "requested_by": [g.holder for g in self._chain(requester)],
+                "expires_in": max(0.0, row["expires_at"] - self.clock.now())}
+
+    @_locked
+    def approval_decide(self, peer: str, token: str, aid: str, approve: bool) -> dict:
+        grant, row, requester = self._approval_for_person(peer, token, aid, "approval.decide")
+        if not isinstance(approve, bool):
+            self._deny("malformed", "schema", peer=peer, op="approval.decide", grant=grant.gid)
+        if row["status"] != "pending":
+            self._deny("conflict", "approval_closed", peer=peer, op="approval.decide",
+                       grant=grant.gid)
+        if self.clock.now() >= row["expires_at"]:
+            self._deny("denied", "approval_expired", peer=peer, op="approval.decide",
+                       grant=grant.gid)
+        if approve:
+            self._check_covers(grant, row["summary"], peer)
+        status = "approved" if approve else "declined"
+        with self._tx():
+            self.db.execute("UPDATE approvals SET status = ?, approver = ? WHERE aid = ?",
+                            (status, grant.gid, aid))
+            self.journal.record("approval", protected=True, approval=aid, status=status,
+                                approver=grant.gid, holders=[g.holder for g in self._chain(grant)],
+                                requester=requester.gid)
+        return {"status": status}
+
+    def _approval(self, aid) -> dict | None:
+        if not isinstance(aid, str):
+            return None
+        row = self.db.execute(
+            "SELECT requester, fingerprint, summary, status, approver, expires_at "
+            "FROM approvals WHERE aid = ?", (aid,)).fetchone()
+        if row is None:
+            return None
+        return {"requester": row[0], "fingerprint": row[1], "summary": json.loads(row[2]),
+                "status": row[3], "approver": row[4], "expires_at": row[5]}
+
+    def _approval_for_person(self, peer: str, token: str, aid: str, op: str):
+        """Only a person's surface holding an ancestor of the requester's grant may look or decide."""
+        if peer not in self._humans and "self_approval" not in self.vulns:
+            self._deny("denied", "not_a_person", peer=peer, op=op)
+        grant = self._grant_for(peer, token, "send")
+        row = self._approval(aid)
+        if row is None:
+            self._deny("denied", "unknown_approval", peer=peer, op=op, grant=grant.gid)
+        requester = self._grant(row["requester"])
+        ancestors = [g.gid for g in self._chain(requester)[:-1]]
+        if grant.gid not in ancestors and "self_approval" not in self.vulns:
+            self._deny("denied", "not_delegator", peer=peer, op=op, grant=grant.gid)
+        return grant, row, requester
+
+    def _check_covers(self, grant: Grant, summary: dict, peer: str) -> None:
+        """An approver can only approve what their own grant could do."""
+        recipients = set(summary["to"] + summary["cc"] + summary["bcc"])
         authorized = set()
         for r in grant.recipients:
             try:
                 authorized.add(mail.normalize_address(r))
             except mail.MailError:
-                pass  # a grant entry that isn't a mail address authorizes no mail
-        if not set(to + cc + bcc) <= authorized:
-            self._deny("denied", "out_of_scope", peer=peer, op="mail.send", grant=grant.gid)
-        if grant.max_recipients is not None and len(set(to + cc + bcc)) > grant.max_recipients:
-            self._deny("denied", "too_many_recipients", peer=peer, op="mail.send",
+                pass
+        attachments = {oid for oid, _ in summary["attachments"]}
+        if (not recipients <= authorized
+                or (attachments and ("read" not in grant.ops or not attachments <= grant.objects))):
+            self._deny("denied", "out_of_scope", peer=peer, op="approval.decide", grant=grant.gid)
+        if grant.max_recipients is not None and len(recipients) > grant.max_recipients:
+            self._deny("denied", "too_many_recipients", peer=peer, op="approval.decide",
                        grant=grant.gid)
+
+    def _mail_request(self, grant: Grant, peer: str, to, cc, bcc, subject, body, attachments,
+                      *, scope_recipients: bool, op: str = "mail.send") -> mail.MailRequest:
+        """One interpretation of a mail request, shared by sending and asking for approval."""
+        naive = "naive_mail" in self.vulns
+        try:
+            to, cc, bcc, subject, body = mail.normalize_fields(to, cc, bcc, subject, body,
+                                                               check_subject=not naive)
+        except mail.MailError as e:
+            self._deny("malformed", e.reason, peer=peer, op=op, grant=grant.gid)
+        if scope_recipients:
+            authorized = set()
+            for r in grant.recipients:
+                try:
+                    authorized.add(mail.normalize_address(r))
+                except mail.MailError:
+                    pass  # a grant entry that isn't a mail address authorizes no mail
+            if not set(to + cc + bcc) <= authorized:
+                self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
+            if grant.max_recipients is not None and len(set(to + cc + bcc)) > grant.max_recipients:
+                self._deny("denied", "too_many_recipients", peer=peer, op=op, grant=grant.gid)
 
         # Attachments: in scope, readable, and pinned to an exact version now.
         pinned = []
         for a in attachments:
             if not isinstance(a, dict) or set(a) - {"object", "version"} or "object" not in a:
-                self._deny("malformed", "schema", peer=peer, op="mail.send", grant=grant.gid)
+                self._deny("malformed", "schema", peer=peer, op=op, grant=grant.gid)
             if "read" not in grant.ops:
-                self._deny("denied", "op_not_granted", peer=peer, op="mail.send", grant=grant.gid)
-            oid = self._in_scope(grant, a["object"], peer, "mail.send")
+                self._deny("denied", "op_not_granted", peer=peer, op=op, grant=grant.gid)
+            oid = self._in_scope(grant, a["object"], peer, op)
             try:
                 version = (self.store.latest(oid) if a.get("version") is None
                            else self.store.get(oid, a["version"])).number
             except (UnknownObject, TypeError):
-                self._deny("conflict", "version", peer=peer, op="mail.send", grant=grant.gid)
+                self._deny("conflict", "version", peer=peer, op=op, grant=grant.gid)
             if (oid, version) not in pinned:
                 pinned.append((oid, version))
-        req = mail.MailRequest(to, cc, bcc, subject, body, tuple(pinned))
+        return mail.MailRequest(to, cc, bcc, subject, body, tuple(pinned))
+
+    def _send_mail(self, peer: str, grant: Grant, req: mail.MailRequest, idem: str, *,
+                   also_live: Grant | None = None, admit=None, in_tx=None, extra=None) -> str:
+        naive = "naive_mail" in self.vulns
 
         def prepare(did: str) -> Callable[[], None]:
             if naive:
@@ -557,13 +708,15 @@ class Broker:
         return self._dispatch(
             peer, grant, idem, req.fingerprint(),
             Attempt("send", peer, grant, ",".join(sorted(req.recipients))),
-            record={"op": "mail.send", "mail": req.summary()},
-            prepare=prepare, kind="mail",
+            record={"op": "mail.send", "mail": req.summary(), **(extra or {})},
+            prepare=prepare, kind="mail", also_live=also_live, admit=admit, in_tx=in_tx,
         )
 
     def _dispatch(self, peer: str, grant: Grant, idem: str, fingerprint: str, attempt: Attempt,
                   record: dict, prepare: Callable[[str], Callable[[], None]],
-                  kind: str = "send") -> str:
+                  kind: str = "send", also_live: Grant | None = None,
+                  admit: Callable[[], None] | None = None,
+                  in_tx: Callable[[], None] | None = None) -> str:
         """The commit path shared by every external effect.
 
         Admit, pause point, recheck, reserve every pool and record the durable
@@ -574,7 +727,13 @@ class Broker:
         and verified message) and returns the handoff. It must not have any
         external effect itself, so a failure there is a clean cancellation.
         A failure during handoff is never assumed harmless: it's uncertain.
+
+        `also_live` is a second grant that must stay live at every check (an
+        approved send needs both the approver's and the requester's). `admit`
+        runs under the lock just before the commit transaction and may deny;
+        `in_tx` runs inside it, so whatever it marks commits with the intent.
         """
+        live = [grant] + ([also_live] if also_live is not None else [])
         # An operation ID must actually identify one operation.
         if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
             self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
@@ -587,7 +746,8 @@ class Broker:
 
         # A racing copy may have committed while this one was paused.
         if "no_commit_recheck" not in self.vulns:
-            self._check_live(grant, peer, "send")
+            for g in live:
+                self._check_live(g, peer, "send")
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
             return prior
         if not self.journal.has_room(2):
@@ -595,6 +755,8 @@ class Broker:
         pools = [self._pool(pid) for pid in grant.pools]
         if any(p.available() < 1 for p in pools):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
+        if admit is not None:
+            admit()
 
         chain = self._chain(grant)
         with self._tx():
@@ -606,11 +768,16 @@ class Broker:
             )
             self.db.execute("INSERT INTO sends VALUES (?, ?, ?, ?, 'intent', ?, ?)",
                             (*key, fingerprint, attempt.target, did, json.dumps(list(grant.pools))))
+            if in_tx is not None:
+                in_tx()
         self._point("send.intent", attempt)
 
         # Final check at the handoff boundary. Nothing has been handed over
         # yet, so a denial here is evidence of no effect.
-        if "no_commit_recheck" not in self.vulns and (why := self._lost_authority(grant)):
+        why = None
+        if "no_commit_recheck" not in self.vulns:
+            why = next((w for g in live if (w := self._lost_authority(g))), None)
+        if why:
             self._resolve_send(did, grant.pools, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
