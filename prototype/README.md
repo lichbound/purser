@@ -1,0 +1,38 @@
+# Prototype: service-authority experiment
+
+This is the code for [design note 58](../design/58-test-plan.md). It tests the D2 claim on one mediated service path. It isn't an operating system and isn't meant to become one as-is.
+
+All processes talk through the wire protocol in [protocol.md](protocol.md). The attack suite and the observer must never import broker code.
+
+## Status
+
+| Phase | State |
+|---|---|
+| 0. Setup | Scaffold written; sandbox smoke test **not yet run** |
+| 1–6 | Not started |
+
+## Running it (WSL2, Ubuntu 24.04)
+
+Install the system packages once, as root, so no password is needed:
+
+```bash
+wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest
+```
+
+Run the tests from the repository's Linux path:
+
+```bash
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/prototype && python3 -m pytest -v"
+```
+
+Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows filesystem mount doesn't support Unix socket files reliably.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `protocol.md` | Wire protocol, the only interface between processes |
+| `fourth_proto/wire.py` | Frame encoding |
+| `fourth_proto/sandbox.py` | bubblewrap launcher: no network, no host filesystem, one inherited socket |
+| `tests/test_sandbox_smoke.py` | Phase 0 exit check, with independent host-side evidence |
+| `tests/probes/` | Code that runs inside the sandbox and tries to escape |
