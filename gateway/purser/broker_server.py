@@ -58,10 +58,10 @@ ARGS = {
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
-    "obj.write": ({"object", "expect_version", "data"}, set()),
-    "dispatch.send": ({"recipient", "body", "idem"}, set()),
+    "obj.write": ({"object", "expect_version", "data"}, {"approval"}),
+    "dispatch.send": ({"recipient", "body", "idem"}, {"approval"}),
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
-    "approval.request": ({"to", "subject", "body"}, {"cc", "bcc", "attachments"}),
+    "approval.request": ({"op", "args"}, set()),
     "approval.show": ({"approval"}, set()),
     "approval.decide": ({"approval", "approve"}, set()),
     "status.get": ({"decision"}, set()),
@@ -551,11 +551,12 @@ class BrokerServer:
             return {"version": n, "data": base64.b64encode(data).decode()}
         if op == "obj.write":
             n = b.write(name, handle, a["object"], a["expect_version"],
-                        base64.b64decode(a["data"], validate=True))
+                        base64.b64decode(a["data"], validate=True), approval=a.get("approval"))
             return {"version": n}
         if op == "dispatch.send":
             status = b.send(name, handle, a["recipient"],
-                            base64.b64decode(a["body"], validate=True), a["idem"])
+                            base64.b64decode(a["body"], validate=True), a["idem"],
+                            approval=a.get("approval"))
             return {"status": status}
         if op == "mail.send":
             status = b.mail_send(name, handle, to=a["to"], cc=a.get("cc", ()),
@@ -564,9 +565,14 @@ class BrokerServer:
                                  approval=a.get("approval"))
             return {"status": status}
         if op == "approval.request":
-            return b.approval_request(name, handle, to=a["to"], cc=a.get("cc", ()),
-                                      bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
-                                      attachments=a.get("attachments", ()))
+            effect, args = a["op"], a["args"]
+            if not isinstance(args, dict):
+                raise Malformed("schema")
+            # Bytes travel as base64 on the wire, as they do for the effects themselves.
+            field = {"dispatch.send": "body", "obj.write": "data"}.get(effect)
+            if field and field in args:
+                args = {**args, field: base64.b64decode(args[field], validate=True)}
+            return b.approval_request(name, handle, effect, args)
         if op == "approval.show":
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":

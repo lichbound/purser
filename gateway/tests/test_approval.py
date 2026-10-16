@@ -23,6 +23,8 @@ ACCT = "acct@firm.example"
 BOSS = "boss@firm.example"
 STRANGER = "stranger@evil.example"
 POOL = "policy:person-mail"
+BUDGET = "obj-budget"
+TAXES = "obj-taxes"
 
 
 class Office:
@@ -31,31 +33,39 @@ class Office:
     def __init__(self, vulns=()):
         self.store = VersionedStore()
         self.store.create(INVOICE, b"invoice v1", name="invoice.txt")
+        self.store.create(BUDGET, b"budget v1", name="budget.txt")
+        self.store.create(TAXES, b"taxes v1", name="taxes.txt")
         self.receiver = FakeReceiver()
         self.clock = VirtualClock()
         self.broker = b = Broker(self.store, self.receiver, self.clock, Journal(),
                                  vulnerabilities=vulns)
         b.register_human("person")
         b.register_human("person2")
-        for peer in ("service", "worker", "worker2"):
+        for peer in ("service", "worker", "worker2", "writer"):
             b.register_peer(peer)
         self.person = b.issue_root("person", ops={"read", "write", "send", "derive"},
-                                   objects={INVOICE}, recipients={ACCT, BOSS},
+                                   objects={INVOICE, BUDGET}, recipients={ACCT, BOSS},
                                    expires_in=3600, pools={POOL: 5})
         self.person2 = b.issue_root("person2", ops={"send"}, recipients={ACCT, BOSS, STRANGER},
                                     expires_in=3600, pools={"policy:other": 5})
         self.service = b.derive("person", self.person, for_peer="service",
-                                ops={"read", "send", "derive"}, objects={INVOICE},
+                                ops={"read", "write", "send", "derive"}, objects={INVOICE},
                                 recipients={ACCT, BOSS}, expires_in=2000)
         self.worker = b.derive("service", self.service, for_peer="worker", ops={"read", "send"},
                                objects={INVOICE}, recipients={ACCT}, expires_in=1500)
         self.worker2 = b.derive("service", self.service, for_peer="worker2", ops={"read", "send"},
                                 objects={INVOICE}, recipients={ACCT}, expires_in=1500)
+        # A writer that may edit the invoice, but not the budget.
+        self.writer = b.derive("service", self.service, for_peer="writer", ops={"read", "write"},
+                               objects={INVOICE}, expires_in=1500)
+
+    def ask_for(self, op, args, who="worker", token=None):
+        return self.broker.approval_request(who, token or self.worker, op, args)["approval"]
 
     def ask(self, to=(BOSS,), body="Summary attached.", attachments=(), who="worker", token=None):
-        return self.broker.approval_request(who, token or self.worker, to=list(to),
-                                            subject="Invoice 4471", body=body,
-                                            attachments=list(attachments))["approval"]
+        return self.broker.approval_request(who, token or self.worker, "mail.send", {
+            "to": list(to), "subject": "Invoice 4471", "body": body,
+            "attachments": list(attachments)})["approval"]
 
     def send(self, aid, to=(BOSS,), body="Summary attached.", attachments=(), idem="m-1",
              who="worker", token=None):
@@ -234,3 +244,130 @@ def test_requester_revoked_while_approved_send_is_in_flight(o, point):
     assert denied(o.send, aid) == "revoked"
     assert o.delivered() == []
     assert o.broker.pool(POOL).reserved == 0
+
+
+# ---- approvals beyond mail ---------------------------------------------------
+
+def test_plain_send_approved_for_a_recipient_outside_the_grant(o):
+    aid = o.ask_for("dispatch.send", {"recipient": BOSS, "body": b"report"})
+    shown = o.broker.approval_show("person", o.person, aid)
+    assert shown["op"] == "dispatch.send" and shown["request"]["recipient"] == BOSS
+    assert shown["preview"]["body"]["text"] == "report" and shown["preview"]["body"]["complete"]
+    o.broker.approval_decide("person", o.person, aid, True)
+    assert o.broker.send("worker", o.worker, BOSS, b"report", "s-1", approval=aid) == "accepted"
+    assert [m["recipient"] for m in o.receiver.log] == [BOSS]
+
+
+@pytest.mark.parametrize("recipient, body", [(BOSS, b"something else"), (ACCT, b"report")],
+                         ids=["body", "recipient"])
+def test_plain_send_cannot_be_swapped(o, recipient, body):
+    aid = o.ask_for("dispatch.send", {"recipient": BOSS, "body": b"report"})
+    o.broker.approval_decide("person", o.person, aid, True)
+    assert denied(o.broker.send, "worker", o.worker, recipient, body, "s-1",
+                  approval=aid) == "approval_mismatch"
+    assert o.receiver.log == []
+
+
+def test_write_approved_for_a_document_outside_the_grant(o):
+    assert denied(o.broker.write, "writer", o.writer, BUDGET, 1, b"x") == "out_of_scope"
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"budget v2"},
+                    who="writer", token=o.writer)
+    shown = o.broker.approval_show("person", o.person, aid)
+    assert shown["request"]["object"] == BUDGET and shown["preview"]["data"]["text"] == "budget v2"
+    o.broker.approval_decide("person", o.person, aid, True)
+
+    assert o.broker.write("writer", o.writer, BUDGET, 1, b"budget v2", approval=aid) == 2
+    v = o.store.latest(BUDGET)
+    assert v.data == b"budget v2" and v.attribution["approval"] == aid
+    assert v.attribution["requested_by"] == ["person", "service", "writer"]
+    assert v.attribution["holders"] == ["person"]
+    # One effect, not standing authority: the next write needs its own approval.
+    assert denied(o.broker.write, "writer", o.writer, BUDGET, 2, b"budget v3") == "out_of_scope"
+    assert denied(o.broker.write, "writer", o.writer, BUDGET, 2, b"budget v3",
+                  approval=aid) == "approval_mismatch"
+
+
+def test_approved_write_cannot_be_swapped_or_land_on_a_changed_document(o):
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"budget v2"},
+                    who="writer", token=o.writer)
+    o.broker.approval_decide("person", o.person, aid, True)
+    assert denied(o.broker.write, "writer", o.writer, BUDGET, 1, b"something else",
+                  approval=aid) == "approval_mismatch"
+    o.broker.write("person", o.person, BUDGET, 1, b"budget edited by the person")
+    with pytest.raises(Denied) as exc:
+        o.broker.write("writer", o.writer, BUDGET, 1, b"budget v2", approval=aid)
+    assert exc.value.code == "conflict"
+    assert [v.data for v in o.store.history(BUDGET)] == [b"budget v1",
+                                                          b"budget edited by the person"]
+
+
+def test_an_approval_works_only_for_its_own_operation(o):
+    aid = o.ask_for("dispatch.send", {"recipient": BOSS, "body": b"Summary attached."})
+    o.broker.approval_decide("person", o.person, aid, True)
+    assert denied(o.send, aid) == "approval_mismatch"  # a mail.send with the same recipient
+    assert o.receiver.log == []
+
+
+def test_approval_widens_reach_never_operations(o):
+    """The worker can't write at all, so it can't ask to."""
+    assert denied(o.ask_for, "obj.write",
+                  {"object": BUDGET, "expect_version": 1, "data": b"x"}) == "op_not_granted"
+
+
+@pytest.mark.parametrize("op", ["handle.derive", "obj.read", "approval.decide", "anything"])
+def test_only_single_effects_are_approvable(o, op):
+    assert denied(o.ask_for, op, {}) == "not_approvable"
+
+
+def test_a_person_cannot_approve_a_write_beyond_their_own_scope(o):
+    aid = o.ask_for("obj.write", {"object": TAXES, "expect_version": 1, "data": b"x"},
+                    who="writer", token=o.writer)
+    assert denied(o.broker.approval_decide, "person", o.person, aid, True) == "out_of_scope"
+
+
+def test_large_content_preview_says_how_much_is_shown(o):
+    data = b"x" * 10_000
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": data},
+                    who="writer", token=o.writer)
+    preview = o.broker.approval_show("person", o.person, aid)["preview"]["data"]
+    assert preview["size"] == 10_000 and not preview["complete"]
+    assert len(preview["text"]) == 4000 and len(preview["sha256"]) == 64
+
+
+def test_racing_uses_of_one_approved_write_land_once(o):
+    aid = o.ask_for("obj.write", {"object": BUDGET, "expect_version": 1, "data": b"budget v2"},
+                    who="writer", token=o.writer)
+    o.broker.approval_decide("person", o.person, aid, True)
+    results = []
+
+    def race(_attempt):
+        try:
+            results.append(o.broker.write("writer", o.writer, BUDGET, 1, b"budget v2",
+                                          approval=aid))
+        except Denied as exc:
+            results.append(exc.reason)
+
+    o.broker.on("write.admitted", once(race))
+    try:
+        results.append(o.broker.write("writer", o.writer, BUDGET, 1, b"budget v2", approval=aid))
+    except Denied as exc:
+        results.append(exc.reason)
+    assert 2 in results and len(results) == 2  # one lands; the other is refused
+    assert len(o.store.history(BUDGET)) == 2
+
+
+def test_a_send_approval_cannot_be_spent_as_a_write(o):
+    """A recipient shaped like a write's fingerprint must not let a send approval
+    turn into a write. Two separate protections cover this: approvals are bound
+    to their operation, and each kind of effect has its own fingerprint prefix."""
+    odd = "write:obj-budget:1"
+    person = o.broker.issue_root("person", ops={"read", "write", "send", "derive"},
+                                 objects={BUDGET}, recipients={odd}, expires_in=600)
+    writer = o.broker.derive("person", person, for_peer="writer", ops={"write", "send"},
+                             objects=set(), expires_in=300)
+    aid = o.broker.approval_request("writer", writer, "dispatch.send",
+                                    {"recipient": odd, "body": b"budget v2"})["approval"]
+    o.broker.approval_decide("person", person, aid, True)
+    assert denied(o.broker.write, "writer", writer, BUDGET, 1, b"budget v2",
+                  approval=aid) == "approval_mismatch"
+    assert len(o.store.history(BUDGET)) == 1

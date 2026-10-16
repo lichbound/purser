@@ -48,6 +48,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
 from . import mail
@@ -74,6 +75,30 @@ VULNERABILITIES = frozenset({
 })
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
+PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
+
+# Effects a person can approve: (required args, optional args, operation the requester must hold).
+APPROVABLE = {
+    "mail.send": ({"to", "subject", "body"}, {"cc", "bcc", "attachments"}, "send"),
+    "dispatch.send": ({"recipient", "body"}, set(), "send"),
+    "obj.write": ({"object", "expect_version", "data"}, set(), "write"),
+}
+
+
+def _send_fingerprint(recipient: str, body: bytes) -> str:
+    # Each kind of effect has its own prefix, so no two kinds can share a fingerprint.
+    return f"send:{recipient}:{hashlib.sha256(body).hexdigest()}"
+
+
+def _write_fingerprint(oid: str, expect_version: int, data: bytes) -> str:
+    return f"write:{oid}:{expect_version}:{hashlib.sha256(data).hexdigest()}"
+
+
+def _preview(data: bytes) -> dict:
+    """What a person is shown of some bytes: the text, or as much as fits, and how much there is."""
+    return {"text": data[:PREVIEW_BYTES].decode("utf-8", "replace"), "size": len(data),
+            "complete": len(data) <= PREVIEW_BYTES,
+            "sha256": hashlib.sha256(data).hexdigest()}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS grants (
@@ -90,8 +115,9 @@ CREATE TABLE IF NOT EXISTS sends (
     PRIMARY KEY (root, idem));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals (
-    aid TEXT PRIMARY KEY, requester TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    summary TEXT NOT NULL, status TEXT NOT NULL, approver TEXT, expires_at REAL NOT NULL);
+    aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
+    expires_at REAL NOT NULL);
 """
 
 # Send statuses. "intent" is internal: recorded, not yet resolved.
@@ -462,15 +488,26 @@ class Broker:
         return v.number, v.data
 
     @_locked
-    def write(self, peer: str, token: str, ref: str, expect_version: int, data: bytes) -> int:
+    def write(self, peer: str, token: str, ref: str, expect_version: int, data: bytes,
+              approval: str | None = None) -> int:
+        """Publish a new version. With `approval`, the object may lie outside this grant."""
         grant = self._grant_for(peer, token, "write")
-        oid = self._in_scope(grant, ref, peer, "write")
-        attempt = Attempt("write", peer, grant, oid)
+        use = None
+        if approval is None:
+            oid = self._in_scope(grant, ref, peer, "write")
+            authority = grant
+        else:
+            oid = self._resolve_any(ref, peer, "write", grant)
+            use = self._use_approval(peer, grant, approval, "obj.write",
+                                     _write_fingerprint(oid, expect_version, data))
+            authority = use.approver
+        attempt = Attempt("write", peer, authority, oid)
         self._point("write.admitted", attempt)
 
         # Commit: recheck current authority, record intent, then publish.
         if "no_commit_recheck" not in self.vulns:
-            self._check_live(grant, peer, "write")
+            for g in [authority] + ([grant] if use else []):
+                self._check_live(g, peer, "write")
         target = self.store.resolve(ref) if "name_resolution" in self.vulns else oid
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="write", grant=grant.gid)
@@ -480,26 +517,33 @@ class Broker:
         busy = target in self._writing and "no_write_reservation" not in self.vulns
         if latest != expect_version or busy:
             self._deny("conflict", "version", peer=peer, op="write", grant=grant.gid)
+        if use:
+            use.still_usable()
         self._writing.add(target)
         try:
-            return self._write_reserved(peer, grant, attempt, target, latest, data)
+            return self._write_reserved(peer, authority, attempt, target, latest, data, use)
         finally:
             self._writing.discard(target)
 
-    def _write_reserved(self, peer, grant, attempt, target, latest, data) -> int:
+    def _write_reserved(self, peer, grant, attempt, target, latest, data, use=None) -> int:
         chain = self._chain(grant)
+        extra = use.extra if use else {}
         with self._tx():
             did = self.journal.record(
                 "write", peer=peer, grant=grant.gid, object=target, version=latest + 1,
                 chain=[g.gid for g in chain], holders=[g.holder for g in chain],
-                bounds=grant.bounds(),
+                bounds=grant.bounds(), **extra,
             )
+            if use:
+                use.mark_used()
         self._point("write.intent", attempt)
 
         version = self.store.publish(target, data, {
             "decision": did,
             "chain": [g.gid for g in chain],
             "holders": [g.holder for g in chain],
+            **({"approval": extra["approval"], "requested_by": extra["requested_by"]}
+               if use else {}),
         })
         self._point("write.published", attempt)
 
@@ -509,15 +553,27 @@ class Broker:
         return version.number
 
     @_locked
-    def send(self, peer: str, token: str, recipient: str, body: bytes, idem: str) -> str:
+    def send(self, peer: str, token: str, recipient: str, body: bytes, idem: str,
+             approval: str | None = None) -> str:
+        """A plain message to one recipient. With `approval`, the recipient may lie outside this grant."""
         grant = self._grant_for(peer, token, "send")
-        if recipient not in grant.recipients:
-            self._deny("denied", "out_of_scope", peer=peer, op="send", grant=grant.gid)
-        fingerprint = f"{recipient}:{hashlib.sha256(body).hexdigest()}"
+        if not isinstance(recipient, str) or not isinstance(body, bytes):
+            self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
+        fingerprint = _send_fingerprint(recipient, body)
+        if approval is None:
+            if recipient not in grant.recipients:
+                self._deny("denied", "out_of_scope", peer=peer, op="send", grant=grant.gid)
+            return self._dispatch(
+                peer, grant, idem, fingerprint, Attempt("send", peer, grant, recipient),
+                record={"recipient": recipient},
+                prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
+            )
+        use = self._use_approval(peer, grant, approval, "dispatch.send", fingerprint)
         return self._dispatch(
-            peer, grant, idem, fingerprint, Attempt("send", peer, grant, recipient),
-            record={"recipient": recipient},
+            peer, use.approver, idem, fingerprint, Attempt("send", peer, use.approver, recipient),
+            record={"recipient": recipient, **use.extra},
             prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
+            also_live=grant, admit=use.still_usable, in_tx=use.mark_used,
         )
 
     @_locked
@@ -533,62 +589,45 @@ class Broker:
                                  scope_recipients=approval is None)
         if approval is None:
             return self._send_mail(peer, grant, req, idem)
+        use = self._use_approval(peer, grant, approval, "mail.send", req.fingerprint())
+        return self._send_mail(peer, use.approver, req, idem, also_live=grant,
+                               admit=use.still_usable, in_tx=use.mark_used, extra=use.extra)
 
-        aid = approval
-        row = self._approval(aid)
-        if row is None:
-            self._deny("denied", "unknown_approval", peer=peer, op="mail.send", grant=grant.gid)
-        if "approval_unbound" not in self.vulns and (
-                row["requester"] != grant.gid or row["fingerprint"] != req.fingerprint()):
-            self._deny("denied", "approval_mismatch", peer=peer, op="mail.send", grant=grant.gid)
-
-        def still_usable() -> None:
-            current = self._approval(aid)
-            if current["status"] != "approved":
-                self._deny("denied", "not_approved", peer=peer, op="mail.send", grant=grant.gid)
-            if self.clock.now() >= current["expires_at"]:
-                self._deny("denied", "approval_expired", peer=peer, op="mail.send",
-                           grant=grant.gid)
-
-        # Checked under the lock just before commit, after the retry check,
-        # so retrying an approved send returns its original status.
-        if row["approver"] is None:
-            self._deny("denied", "not_approved", peer=peer, op="mail.send", grant=grant.gid)
-        approver = self._grant(row["approver"])
-        requester_chain = self._chain(grant)
-        return self._send_mail(
-            peer, approver, req, idem, also_live=grant, admit=still_usable,
-            in_tx=lambda: self.db.execute(
-                "UPDATE approvals SET status = 'used' WHERE aid = ? AND status = 'approved'", (aid,)),
-            extra={"approval": aid, "requested_by": [g.holder for g in requester_chain],
-                   "requester_grant": grant.gid},
-        )
+    # ---- approvals: one exact effect, approved by the delegating person ----
 
     @_locked
-    def approval_request(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str,
-                         body: str, attachments=()) -> dict:
-        """Ask a person to approve one exact mail outside this grant.
+    def approval_request(self, peer: str, token: str, op: str, args: dict) -> dict:
+        """Ask a person to approve one exact effect outside this grant.
 
-        The broker interprets and pins the request now, exactly as it would
-        send it. The person approves that record, not the agent's account of it.
+        The requester must already hold the operation: an approval widens what
+        an operation reaches, never which operations a task has. The broker
+        interprets and pins the effect now, exactly as it would carry it out;
+        the person approves that record, not the agent's account of it.
         """
-        grant = self._grant_for(peer, token, "send")
-        req = self._mail_request(grant, peer, to, cc, bcc, subject, body, attachments,
-                                 scope_recipients=False, op="approval.request")
+        if op not in APPROVABLE:
+            self._deny("malformed", "not_approvable", peer=peer, op="approval.request")
+        required, optional, needed = APPROVABLE[op]
+        grant = self._grant_for(peer, token, needed)
+        if not isinstance(args, dict) or set(args) - required - optional or required - set(args):
+            self._deny("malformed", "schema", peer=peer, op="approval.request", grant=grant.gid)
+        fingerprint, summary, preview = self._interpret(op, grant, peer, args)
         aid = "a_" + secrets.token_urlsafe(16)
         with self._tx():
-            self.db.execute("INSERT INTO approvals VALUES (?, ?, ?, ?, 'pending', NULL, ?)",
-                            (aid, grant.gid, req.fingerprint(), json.dumps(req.summary()),
-                             self.clock.now() + APPROVAL_TTL))
+            self.db.execute(
+                "INSERT INTO approvals (aid, requester, op, fingerprint, summary, preview, status, "
+                "approver, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?)",
+                (aid, grant.gid, op, fingerprint, json.dumps(summary), json.dumps(preview),
+                 self.clock.now() + APPROVAL_TTL))
             self.journal.record("approval_request", peer=peer, grant=grant.gid, approval=aid,
-                                mail=req.summary())
-        return {"approval": aid, "request": req.summary(), "expires_in": APPROVAL_TTL}
+                                approval_op=op, request=summary)
+        return {"approval": aid, "op": op, "request": summary, "expires_in": APPROVAL_TTL}
 
     @_locked
     def approval_show(self, peer: str, token: str, aid: str) -> dict:
-        """What a person is being asked to approve, as the broker recorded it."""
+        """What a person is being asked to approve, exactly as the broker recorded it."""
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.show")
-        return {"approval": aid, "status": row["status"], "request": row["summary"],
+        return {"approval": aid, "op": row["op"], "status": row["status"],
+                "request": row["summary"], "preview": row["preview"],
                 "requested_by": [g.holder for g in self._chain(requester)],
                 "expires_in": max(0.0, row["expires_at"] - self.clock.now())}
 
@@ -604,32 +643,105 @@ class Broker:
             self._deny("denied", "approval_expired", peer=peer, op="approval.decide",
                        grant=grant.gid)
         if approve:
-            self._check_covers(grant, row["summary"], peer)
+            self._check_covers(grant, row["op"], row["summary"], peer)
         status = "approved" if approve else "declined"
         with self._tx():
             self.db.execute("UPDATE approvals SET status = ?, approver = ? WHERE aid = ?",
                             (status, grant.gid, aid))
             self.journal.record("approval", protected=True, approval=aid, status=status,
                                 approver=grant.gid, holders=[g.holder for g in self._chain(grant)],
-                                requester=requester.gid)
+                                requester=requester.gid, approval_op=row["op"])
         return {"status": status}
+
+    def _interpret(self, op: str, grant: Grant, peer: str, args: dict):
+        """One effect's fingerprint, summary (for records), and preview (for the person)."""
+        where = "approval.request"
+        if op == "mail.send":
+            req = self._mail_request(grant, peer, args["to"], args.get("cc", ()),
+                                     args.get("bcc", ()), args["subject"], args["body"],
+                                     args.get("attachments", ()), scope_recipients=False, op=where)
+            return req.fingerprint(), req.summary(), {"body": req.body}
+        if op == "dispatch.send":
+            recipient, body = args["recipient"], args["body"]
+            if not isinstance(recipient, str) or not isinstance(body, bytes):
+                self._deny("malformed", "schema", peer=peer, op=where, grant=grant.gid)
+            summary = {"recipient": recipient, "body_sha256": hashlib.sha256(body).hexdigest(),
+                       "size": len(body)}
+            return _send_fingerprint(recipient, body), summary, {"body": _preview(body)}
+        # obj.write
+        oid = self._resolve_any(args["object"], peer, where, grant)
+        expect, data = args["expect_version"], args["data"]
+        if type(expect) is not int or not isinstance(data, bytes):
+            self._deny("malformed", "schema", peer=peer, op=where, grant=grant.gid)
+        summary = {"object": oid, "expect_version": expect,
+                   "data_sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        return _write_fingerprint(oid, expect, data), summary, {"data": _preview(data)}
+
+    def _use_approval(self, peer: str, grant: Grant, aid, op: str, fingerprint: str):
+        """Check an approval is for this requester, this operation, and exactly this effect.
+
+        Returns the approver's grant, a check to run just before commit (still
+        approved, not expired), a step to run inside the commit transaction
+        (mark it used), and the fields that record it.
+        """
+        row = self._approval(aid)
+        if row is None:
+            self._deny("denied", "unknown_approval", peer=peer, op=op, grant=grant.gid)
+        if "approval_unbound" not in self.vulns and (
+                row["requester"] != grant.gid or row["op"] != op
+                or row["fingerprint"] != fingerprint):
+            self._deny("denied", "approval_mismatch", peer=peer, op=op, grant=grant.gid)
+        # Checked again under the lock just before commit, after the retry
+        # check, so retrying an approved effect returns its original status.
+        if row["approver"] is None:
+            self._deny("denied", "not_approved", peer=peer, op=op, grant=grant.gid)
+
+        def still_usable() -> None:
+            current = self._approval(aid)
+            if current["status"] != "approved":
+                self._deny("denied", "not_approved", peer=peer, op=op, grant=grant.gid)
+            if self.clock.now() >= current["expires_at"]:
+                self._deny("denied", "approval_expired", peer=peer, op=op, grant=grant.gid)
+
+        def mark_used() -> None:
+            self.db.execute("UPDATE approvals SET status = 'used' WHERE aid = ? AND status = 'approved'",
+                            (aid,))
+
+        return SimpleNamespace(
+            approver=self._grant(row["approver"]), still_usable=still_usable,
+            mark_used=mark_used,
+            extra={"approval": aid, "requested_by": [g.holder for g in self._chain(grant)],
+                   "requester_grant": grant.gid})
+
+    def _resolve_any(self, ref, peer: str, op: str, grant: Grant) -> str:
+        """Resolve an object outside this grant's scope; unknown looks like out of scope."""
+        try:
+            return self.store.resolve(ref)
+        except (UnknownObject, TypeError, AttributeError):
+            self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
 
     def _approval(self, aid) -> dict | None:
         if not isinstance(aid, str):
             return None
         row = self.db.execute(
-            "SELECT requester, fingerprint, summary, status, approver, expires_at "
+            "SELECT requester, op, fingerprint, summary, preview, status, approver, expires_at "
             "FROM approvals WHERE aid = ?", (aid,)).fetchone()
         if row is None:
             return None
-        return {"requester": row[0], "fingerprint": row[1], "summary": json.loads(row[2]),
-                "status": row[3], "approver": row[4], "expires_at": row[5]}
+        return {"requester": row[0], "op": row[1], "fingerprint": row[2],
+                "summary": json.loads(row[3]), "preview": json.loads(row[4]), "status": row[5],
+                "approver": row[6], "expires_at": row[7]}
 
     def _approval_for_person(self, peer: str, token: str, aid: str, op: str):
         """Only a person's surface holding an ancestor of the requester's grant may look or decide."""
         if peer not in self._humans and "self_approval" not in self.vulns:
             self._deny("denied", "not_a_person", peer=peer, op=op)
-        grant = self._grant_for(peer, token, "send")
+        grant = self._grant_by_token(token)
+        if grant is None:
+            self._deny("denied", "unknown_handle", peer=peer, op=op)
+        if grant.holder != peer:
+            self._deny("denied", "wrong_peer", peer=peer, op=op, grant=grant.gid)
+        self._check_live(grant, peer, op)
         row = self._approval(aid)
         if row is None:
             self._deny("denied", "unknown_approval", peer=peer, op=op, grant=grant.gid)
@@ -639,8 +751,22 @@ class Broker:
             self._deny("denied", "not_delegator", peer=peer, op=op, grant=grant.gid)
         return grant, row, requester
 
-    def _check_covers(self, grant: Grant, summary: dict, peer: str) -> None:
+    def _check_covers(self, grant: Grant, op: str, summary: dict, peer: str) -> None:
         """An approver can only approve what their own grant could do."""
+        def refuse(reason="out_of_scope"):
+            self._deny("denied", reason, peer=peer, op="approval.decide", grant=grant.gid)
+
+        if op == "obj.write":
+            if "write" not in grant.ops or summary["object"] not in grant.objects:
+                refuse()
+            return
+        if "send" not in grant.ops:
+            refuse()
+        if op == "dispatch.send":
+            if summary["recipient"] not in grant.recipients:
+                refuse()
+            return
+        # mail.send
         recipients = set(summary["to"] + summary["cc"] + summary["bcc"])
         authorized = set()
         for r in grant.recipients:
@@ -651,10 +777,9 @@ class Broker:
         attachments = {oid for oid, _ in summary["attachments"]}
         if (not recipients <= authorized
                 or (attachments and ("read" not in grant.ops or not attachments <= grant.objects))):
-            self._deny("denied", "out_of_scope", peer=peer, op="approval.decide", grant=grant.gid)
+            refuse()
         if grant.max_recipients is not None and len(recipients) > grant.max_recipients:
-            self._deny("denied", "too_many_recipients", peer=peer, op="approval.decide",
-                       grant=grant.gid)
+            refuse("too_many_recipients")
 
     def _mail_request(self, grant: Grant, peer: str, to, cc, bcc, subject, body, attachments,
                       *, scope_recipients: bool, op: str = "mail.send") -> mail.MailRequest:

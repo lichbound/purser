@@ -15,7 +15,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 248 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 264 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -172,7 +172,7 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 - the composed message is read back with a mail parser before handoff;
 - one budget unit per message, with an optional recipient cap (D14).
 
-**A person can approve one exact effect outside a grant.** An agent asks for approval of a specific mail. The gateway records it exactly, and only the delegating person can approve it, within their own authority. The approval is single-use, expires, and is bound to that requester and that exact content ([report](gateway/reports/gateway-4-approval.md)). Agents never approve.
+**A person can approve one exact effect outside a grant.** An agent asks for approval of a specific mail, plain send, or document write, for an operation it already holds. The gateway records it exactly, and only the delegating person can approve it, within their own authority. The approval is single-use, expires, and is bound to that requester and that exact content ([report](gateway/reports/gateway-4-approval.md)). Agents never approve.
 
 **Agents can see their own limits.** `handle.describe` shows a holder what its handle allows, how many sends are left, and how long it has.
 
@@ -194,7 +194,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over loopback TCP; no transport encryption |
-| Human approval: only the delegating person approves; single use; bound to the exact request, attachment versions, and requester; both grants must stay live | Enforced for mail |
+| Human approval: only the delegating person approves; single use; bound to the requester, the operation, and the exact effect; never widens operations or creates standing authority | Enforced for mail, plain sends, and writes ([report](gateway/reports/gateway-6-approval-beyond-mail.md)) |
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Pausing on an uncertain clock | Modeled |
@@ -223,7 +223,7 @@ How the evidence was checked:
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). Still open: transport encryption, key distribution, and how a launcher learns a remote agent's key |
 | A front end where agents call tools in the usual tool-call style | Note 59 |
-| Approval beyond mail; how a person's surface is authenticated and kept separate from agents | [Approval report](gateway/reports/gateway-4-approval.md) |
+| How a person's surface is authenticated and kept separate from agents; a reviewable diff for large approved changes | [Approval reports](gateway/reports/gateway-6-approval-beyond-mail.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |

@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for tool adapters, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft, updated for approvals beyond mail, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
 
@@ -80,8 +80,8 @@ Response:
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict` |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
-| `approval.request` | `{"to", "cc"?, "bcc"?, "subject", "body", "attachments"?}` | `{"approval", "request", "expires_in"}` | Ask a person to approve one exact mail outside this grant; see below |
-| `approval.show` | `{"approval"}` | `{"approval", "status", "request", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
+| `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
+| `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false}` | `{"status": "approved"\|"declined"}` | The person's decision |
 | `status.get` | `{"decision": id}` | `{"outcome": …}` | Lets a caller reconcile after a crash or a lost acknowledgment |
 
@@ -104,11 +104,11 @@ Agents never supply a raw message. The broker composes it from the structured fi
 
 ## The approval step
 
-An agent that needs one mail outside its grant can ask for it. The approval is a one-time discharge for that exact effect (review 62):
+An agent that needs one effect outside its grant (a mail, a plain send, or a write) can ask for it. The approval is a one-time discharge for that exact effect (review 62). **The requester must already hold the operation** (`send` or `write`): an approval widens what an operation reaches, never which operations a task has. Only those three single effects are approvable; anything else is `not_approvable`.
 
 1. **Request.** The agent sends `approval.request` with the mail's fields. The gateway interprets and pins it exactly as it would send it (normalized recipients, attachments at exact versions) and records a pending approval. The approval expires after 300 seconds of elapsed time.
 2. **Decision.** Only a peer registered as a person's surface (`human.register`) **and** holding an ancestor of the requester's grant can see (`approval.show`) or decide (`approval.decide`). A person can approve only what their own grant could do. An agent never approves, even its own delegate's request.
-3. **Use.** The agent sends `mail.send` with `"approval": id` and the same fields. The gateway refuses the send (`approval_mismatch`) unless it's the requester's own grant **and** the request is exactly what was approved, including attachment versions. The approver's grant authorizes and pays for the send, and the record names both the approver and the requesting chain.
+3. **Use.** The agent repeats the effect (`mail.send`, `dispatch.send`, or `obj.write`) with `"approval": id` and the same fields. The gateway refuses it (`approval_mismatch`) unless it's the requester's own grant, the same operation, **and** exactly the approved effect: recipients, content, attachment versions, or the object, expected version, and data. Every kind of effect has its own fingerprint prefix, so no two kinds can share one. `approval.show` gives the person a preview of the exact content; content over 4,000 bytes is marked incomplete, with its size and SHA-256. The approver's grant authorizes and pays for the send, and the record names both the approver and the requesting chain.
 4. **Single use.** The approval is marked used inside the commit transaction, so racing uses send once. A retry with the same operation ID returns the original status. Both the approver's and the requester's grants must stay live through commit and handoff; revoking either stops the send.
 
 Reasons: `unknown_approval`, `not_a_person`, `not_delegator`, `approval_mismatch`, `not_approved` (pending, declined, or already used), `approval_expired`, `approval_closed` (deciding twice).

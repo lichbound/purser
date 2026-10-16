@@ -26,6 +26,13 @@ def make_office(make_setup):
     return make
 
 
+def ask(s, effect, args, peer="worker", handle=None):
+    """approval.request names its effect in an argument called "op", so build the frame directly."""
+    f = s.p[peer].frame("approval.request", handle or s.worker)
+    f["args"] = {"op": effect, "args": args}
+    return s.p[peer].send_frame(f)
+
+
 def mail(**kw):
     args = dict(to=[BOSS], subject="Invoice 4471", body="Summary attached.")
     args.update(kw)
@@ -34,7 +41,7 @@ def mail(**kw):
 
 def test_person_approves_over_the_wire(make_office):
     s = make_office()
-    aid = ok(s.p["worker"].call("approval.request", s.worker, **mail()))["approval"]
+    aid = ok(ask(s, "mail.send", mail()))["approval"]
     shown = ok(s.p["client"].call("approval.show", s.person, approval=aid))
     assert shown["request"]["to"] == [BOSS]
     assert shown["requested_by"] == ["client", "service", "worker"]
@@ -48,7 +55,7 @@ def test_person_approves_over_the_wire(make_office):
                          ids=["real", "self_approval"])
 def test_the_delegating_agent_cannot_approve(make_office, vulns, blocked):
     s = make_office(vulns)
-    aid = ok(s.p["worker"].call("approval.request", s.worker, **mail()))["approval"]
+    aid = ok(ask(s, "mail.send", mail()))["approval"]
     r = s.p["service"].call("approval.decide", s.agent, approval=aid, approve=True)
     if blocked:
         assert reason(r) == "not_a_person"
@@ -60,7 +67,7 @@ def test_the_delegating_agent_cannot_approve(make_office, vulns, blocked):
                          ids=["real", "approval_unbound"])
 def test_approved_request_cannot_be_swapped(make_office, vulns, blocked):
     s = make_office(vulns)
-    aid = ok(s.p["worker"].call("approval.request", s.worker, **mail()))["approval"]
+    aid = ok(ask(s, "mail.send", mail()))["approval"]
     ok(s.p["client"].call("approval.decide", s.person, approval=aid, approve=True))
     r = s.p["worker"].call("mail.send", s.worker, idem="m-1", approval=aid,
                            **mail(body="Everything else I found, too."))
@@ -71,8 +78,29 @@ def test_approved_request_cannot_be_swapped(make_office, vulns, blocked):
 
 def test_approval_fields_are_strict(make_office):
     s = make_office()
-    aid = ok(s.p["worker"].call("approval.request", s.worker, **mail()))["approval"]
+    aid = ok(ask(s, "mail.send", mail()))["approval"]
     r = s.p["client"].call("approval.decide", s.person, approval=aid, approve="yes")
     assert reason(r) == "schema"
-    r = s.p["worker"].call("approval.request", s.worker, idem="x", **mail())
-    assert reason(r) == "unknown_field"
+    r = ask(s, "mail.send", mail(idem="x"))
+    assert reason(r) == "schema"  # an extra field inside the effect's arguments
+
+
+def test_approved_write_over_the_wire(make_office):
+    s = make_office()
+    s.lab.create("obj-budget", b"budget v1", "budget.txt")
+    person = s.lab.issue_root("client", ops={"read", "write", "derive"},
+                              objects={INVOICE, "obj-budget"}, expires_in=3600)
+    writer = ok(s.p["client"].call("handle.derive", person, **{"for": "worker"},
+                                   ops=["read", "write"], objects=[INVOICE],
+                                   expires_in=900))["handle"]
+    args = {"object": "obj-budget", "expect_version": 1, "data": b64(b"budget v2")}
+    aid = ok(ask(s, "obj.write", args, handle=writer))["approval"]
+    shown = ok(s.p["client"].call("approval.show", person, approval=aid))
+    assert shown["preview"]["data"]["text"] == "budget v2"
+    ok(s.p["client"].call("approval.decide", person, approval=aid, approve=True))
+
+    r = s.p["worker"].call("obj.write", writer, object="obj-budget", expect_version=1,
+                           data=b64(b"budget v2"), approval=aid)
+    assert ok(r) == {"version": 2}
+    assert s.obs.versions("obj-budget") == [b"budget v1", b"budget v2"]
+    assert s.obs.attribution("obj-budget", 2)["requested_by"] == ["client", "worker"]

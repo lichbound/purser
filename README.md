@@ -8,7 +8,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** approval defaults confirmed (D18, D19); tool adapters moved outside the trusted broker ([report](gateway/reports/gateway-5-adapters.md)). Mail rendering now runs untrusted and sandboxed, and the broker reads every part back before sending. 248 tests pass.
+> - **Last session (2026-10-16):** approvals now cover plain sends and document writes, not just mail ([report](gateway/reports/gateway-6-approval-beyond-mail.md)). The person sees the exact content; an approval widens what an operation reaches but never adds an operation; approvals are never standing authority. 264 tests pass.
 > - **Waiting on Matt:** pick the next step from [SPEC.md](SPEC.md) §9; rename the top-level folder when convenient; run note 44's revised reader cards with one person.
 > - **Next session:** whichever step Matt picks. Keep SPEC.md current. Don't add new proposal notes.
 
