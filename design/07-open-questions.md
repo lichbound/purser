@@ -63,6 +63,7 @@
 | 2026-10-04 | Batch B (note 57): notes 19 (details), 31, 32, 34, 38, 39, 40, 46, 49, 50, 51 adopted as **Working spec**. | Matt |
 | 2026-10-04 | Batch C (note 57): notes 06, 22 (details), 24, 25, 26, 27, 30, 35, 36, 47, 48, 52, 53, 54, 55 deferred. | Matt |
 | 2026-10-15 | The prototype is written in Python; processes communicate only through a language-neutral wire protocol, so a later broker rewrite can reuse the attack suite (note 58). | Matt |
+| 2026-10-15 | D13: lean toward an agent gateway, an authority layer between AI agents and the tools that act for them, as D1's first concrete workload (note 59). | Matt |
 
 ## Dispositions
 

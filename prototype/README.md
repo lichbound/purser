@@ -13,7 +13,8 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | 2. Processes | **Done 2026-10-15.** 91 tests pass. Five sandboxed hostile peers can't break out; T1, T3, and T7 hold across processes, and each control is caught. See [the phase 2 report](reports/phase-2.md) |
 | 3 | Met by phase 2; the report recommends going straight to phase 4 |
 | 4. Crashes and remaining tests | **Done 2026-10-15.** 121 tests pass. State persists in SQLite; the broker survives SIGKILL at six points with nothing doubled, refunded on a guess, or left unattributed. T2, T4, T8, and T9 pass; T5 and T6 partly. See [the phase 4 report](reports/phase-4.md) |
-| 5–6 | Not started |
+| 5. Results | **Done 2026-10-15.** See [design note 59](../design/59-service-experiment-results.md) |
+| 6 | Not started; now part of the agent-gateway steps in note 59 |
 
 ## Running it (WSL2, Ubuntu 24.04)
 

@@ -8,9 +8,9 @@ Concept notes for a hobby operating system design. Conceptual only for now: no c
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-15):** [prototype](prototype/README.md) phase 4 done. The broker survives SIGKILL at six points; T2, T4, T8, and T9 pass, and T5 and T6 partly. 121 tests pass. The [phase 4 report](prototype/reports/phase-4.md) says the D2 claim holds for one mediated path, and lists two bugs in earlier phases that this phase found and fixed.
-> - **Waiting on Matt:** read the phase 4 report; choose what follows phase 5 (a real service, or the AI-agent attacker); run note 44's reader cards.
-> - **Next session:** write the phase 5 results note in `design/`, covering what the D2 claim rests on and which decisions the evidence supports or strains. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
+> - **Last session (2026-10-15):** prototype phases 0–4 done (121 tests). Matt chose to lean toward an **agent gateway** (D13). [Note 59](design/59-service-experiment-results.md) records the results: the D2 claim is now enforced in a bounded experiment, and the note lists what the gateway still needs.
+> - **Waiting on Matt:** pick the next step from note 59 (recommended: a first tool adapter, a mail-like tool behind the broker); run note 44's reader cards.
+> - **Next session:** start whichever note 59 step Matt picks. Run tests with `wsl -d Ubuntu-24.04` (see the prototype README). Don't add new proposal notes.
 
 The expanded packet has a short reading path:
 
@@ -79,6 +79,7 @@ The numbered notes retain their original identities. Their folders group them by
 | [13-threat-model.md](design/13-threat-model.md) | Promises, trusted components, and gaps G1 to G14, including retained copies, stale recovery forks, and mixed manual/task authority |
 | [57-decision-sheet.md](design/57-decision-sheet.md) | The 12 decisions and 3 batch dispositions, all accepted 2026-10-04 |
 | [58-test-plan.md](design/58-test-plan.md) | How to test the first claim: environment, architecture, phases, and the reader-card exercise |
+| [59-service-experiment-results.md](design/59-service-experiment-results.md) | What the prototype established, the decisions against the evidence, and the agent-gateway direction |
 
 ### Authority, delegation, and sessions
 
@@ -181,6 +182,7 @@ Review 15 is no longer present in the project. Its existing response is retained
 - Research focus and collected questions updated to distinguish paper progress from remaining evidence. The broader naming screen records known collisions and adds Ternstead as a candidate.
 - Notes grouped into design, proposals, and reviews; the root README is the entry point.
 - 2026-10-04: Matt accepted every recommendation in note 57. Test plan written in note 58.
+- 2026-10-15: Prototype phases 0–4 built and tested (121 tests). The D2 claim is enforced in a bounded experiment. Matt leans toward an agent gateway (D13). Results in note 59.
 - To pick up:
   - Follow the five uncertainty-reducing questions in note 37.
   - Keep the accepted owner-only and held-data rules; all later recommendations remain proposed.
