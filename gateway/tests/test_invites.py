@@ -134,7 +134,7 @@ def test_an_invitation_expires(d):
 
 def test_an_invitation_can_be_withdrawn(d):
     inv = d.invite()
-    assert d.b.invite_cancel("service", d.service, inv["invite"]) == {"status": "cancelled"}
+    assert d.b.invite_cancel("service", d.service, inv["invite"])["status"] == "cancelled"
     assert denied(d.b.redeem_invite, inv["code"], KEY) == "invite_closed"
     assert denied(d.b.invite_cancel, "service", d.service, inv["invite"]) == "invite_closed"
 
@@ -180,3 +180,9 @@ def test_a_deadline_must_be_in_the_future(d):
     assert denied(d.invite, expires_in=0) == "not_narrower"
     assert denied(d.b.derive, "service", d.service, for_peer="worker", ops={"read"},
                   objects={INVOICE}, expires_in=-5) == "not_narrower"
+
+
+def test_codes_never_look_like_a_command_line_option(d):
+    """A code starting with "-" made the agent CLI read it as an option (a 1-in-64 flake)."""
+    for i in range(200):
+        assert not d.invite(name=f"helper{i}")["code"].startswith("-")

@@ -112,7 +112,7 @@ def test_a_paired_device_keeps_working_after_the_gateway_restarts(home):
     aid = ask(s)
     assert s.mac.pending() == [aid]
     assert s.mac.decide(aid)["ok"]
-    assert ok(send(s, aid)) == {"status": "accepted"}
+    assert ok(send(s, aid))["status"] == "accepted"
 
 
 def test_a_remote_agent_session_survives_a_restart(home):
@@ -120,7 +120,7 @@ def test_a_remote_agent_session_survives_a_restart(home):
     key = s.lab.register_session("remote-agent")
     restart(s)
     client = RemoteClient(s.port, "remote-agent", key, tls_ca=s.lab.tls_ca)
-    assert ok(client.call("hello")) == {"peer": "remote-agent"}
+    assert ok(client.call("hello"))["peer"] == "remote-agent"
 
 
 def test_a_device_adds_a_second_device_without_the_operator(home):
@@ -132,7 +132,7 @@ def test_a_device_adds_a_second_device_without_the_operator(home):
     assert listed[phone.id]["added_by"] == s.mac.id and listed[phone.id]["current"]
     aid = ask(s)
     assert phone.decide(aid)["ok"]  # either device decides
-    assert ok(send(s, aid)) == {"status": "accepted"}
+    assert ok(send(s, aid))["status"] == "accepted"
 
 
 def test_removing_a_lost_device_ends_it_everywhere(home):

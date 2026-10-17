@@ -123,7 +123,7 @@ def test_person_approves_one_exact_mail_outside_the_agents_grant(o):
     shown = o.broker.approval_show("person", o.person, aid)
     assert shown["request"]["to"] == [BOSS] and shown["status"] == "pending"
     assert shown["requested_by"] == ["person", "service", "worker"]
-    assert o.decide("person", o.person, aid, True) == {"status": "approved"}
+    assert o.decide("person", o.person, aid, True)["status"] == "approved"
 
     assert o.send(aid) == "accepted"
     assert [m["recipients"] for m in o.delivered()] == [[BOSS]]
@@ -232,7 +232,7 @@ def test_attachment_edited_after_approval(o):
 
 def test_declined_approval_cannot_be_used_or_reopened(o):
     aid = o.ask()
-    assert o.decide("person", o.person, aid, False) == {"status": "declined"}
+    assert o.decide("person", o.person, aid, False)["status"] == "declined"
     assert denied(o.send, aid) == "not_approved"
     assert denied(o.decide, "person", o.person, aid, True) == "approval_closed"
 
@@ -468,7 +468,7 @@ def test_show_gives_the_person_what_they_sign(o):
     sig = o.keys["person"].sign(
         approval_message(aid, shown["op"], shown["fingerprint"], digest, True))
     assert o.broker.approval_decide("person", o.person, aid, True, sig,
-                                    digest) == {"status": "approved"}
+                                    digest)["status"] == "approved"
 
 
 # ---- what the person is shown is part of what they sign ----------------------
@@ -548,7 +548,7 @@ def test_rotation_replaces_the_key_and_keeps_decided_approvals(o):
     old = new_key(o, "person")
     pending = o.ask(body="Another message.")
     assert denied(o.decide, "person", o.person, pending, True, old) == "bad_signature"
-    assert o.decide("person", o.person, pending, True) == {"status": "approved"}
+    assert o.decide("person", o.person, pending, True)["status"] == "approved"
     assert o.send(decided, idem="m-1") == "accepted"  # approved before rotation, still good
 
 

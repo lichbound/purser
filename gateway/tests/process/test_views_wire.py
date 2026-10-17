@@ -19,7 +19,7 @@ def test_an_analyst_view_over_the_wire(setup):
     assert reason(w.call("obj.write", analyst, object=INVOICE, expect_version=2,
                          data=b64(b"tampered"))) == "out_of_scope"
     assert ok(w.call("obj.write", analyst, object=TAXES, expect_version=1,
-                     data=b64(b"analysis"))) == {"version": 2}
+                     data=b64(b"analysis")))["version"] == 2
     view = ok(w.call("handle.describe", analyst))
     assert view["writes"] == [TAXES] and view["pins"] == {INVOICE: 1}
     assert s.obs.versions(INVOICE) == [b"invoice v1", b"invoice v2"]  # untouched by the worker

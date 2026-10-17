@@ -62,7 +62,7 @@ def test_write_crash(setup, point, recovered, published):
     if published:
         assert retry["error"]["code"] == "conflict"  # it already happened; not twice
     else:
-        assert ok(retry) == {"version": 2}
+        assert ok(retry)["version"] == 2
     assert setup.obs.versions(INVOICE) == [b"invoice v1", b"invoice v2"]
     assert every_version_is_attributed(setup)
 
@@ -76,7 +76,7 @@ def test_send_crash_is_uncertain_until_reconciled(setup, point, arrived):
 
     assert [r["status"] for r in records] == ["uncertain"]
     assert pool(setup) == (1, 0)
-    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args())) == {"status": "uncertain"}
+    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args()))["status"] == "uncertain"
     assert len(setup.obs.received()) == int(arrived)  # the retry sent nothing
 
     (rec,) = setup.lab.control("reconcile")["records"]
@@ -89,7 +89,7 @@ def test_send_crash_before_intent_reserves_nothing(setup):
     worker = setup.derive("client", setup.client, "worker")
     assert crash_at(setup, "send.admitted", "worker", "dispatch.send", worker, **send_args()) == []
     assert pool(setup) == (0, 0)
-    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args())) == {"status": "accepted"}
+    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args()))["status"] == "accepted"
     assert len(setup.obs.received()) == 1
 
 
@@ -98,10 +98,10 @@ def test_send_crash_before_intent_reserves_nothing(setup):
 def test_lost_ack_survives_restart_without_resend_or_refund(setup):
     worker = setup.derive("client", setup.client, "worker")
     setup.lab.receiver_mode("lose_ack")
-    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args())) == {"status": "uncertain"}
+    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args()))["status"] == "uncertain"
 
     setup.lab.crash_and_restart()
-    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args())) == {"status": "uncertain"}
+    assert ok(setup.p["worker"].call("dispatch.send", worker, **send_args()))["status"] == "uncertain"
     assert reason(setup.p["worker"].call("dispatch.send", worker, **send_args("op-2"))) == "budget_exhausted"
     assert pool(setup) == (1, 0)
     assert len(setup.obs.received()) == 1

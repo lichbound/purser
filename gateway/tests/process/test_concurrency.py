@@ -67,14 +67,14 @@ def test_a_slow_receiver_does_not_delay_others(make_setup):
     start = time.monotonic()
     assert ok(s.p["client"].call("obj.read", s.client, object=INVOICE))["version"] == 1
     assert time.monotonic() - start < 0.5
-    assert ok(s.p["worker"].finish()) == {"status": "accepted"}
+    assert ok(s.p["worker"].finish())["status"] == "accepted"
 
 
 def test_slow_acknowledgment_past_the_window_is_uncertain(setup):
     worker = setup.derive("client", setup.client, "worker")
     setup.lab.receiver_mode("slow")  # 1.5s, past the lab's default 0.5s window
     assert ok(setup.p["worker"].call("dispatch.send", worker, recipient=ACCOUNTANT,
-                                     body=b64(b"report"), idem="slow-2")) == {"status": "uncertain"}
+                                     body=b64(b"report"), idem="slow-2"))["status"] == "uncertain"
     time.sleep(1.5)
     assert [r["status"] for r in setup.lab.control("reconcile")["records"]] == ["accepted"]
 
@@ -118,7 +118,7 @@ def test_each_parallel_reply_matches_what_happened_to_its_message(setup):
     results = run_parallel([sender(i, *g) for i, g in enumerate(group)])
     for recipient, r in results:
         expected = "accepted" if recipient == ACCOUNTANT else "failed"
-        assert ok(r) == {"status": expected}, (recipient, r)
+        assert ok(r)["status"] == expected, (recipient, r)
     assert len(setup.obs.received()) == 8
     assert setup.lab.control("pool", pool=SHARED) == {"limit": 100, "reserved": 0, "spent": 8}
 

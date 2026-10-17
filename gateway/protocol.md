@@ -87,7 +87,7 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 
 | `op` | `args` | Result | Notes |
 |---|---|---|---|
-| `hello` | `{}` | `{"session": …}` | First frame on a connection. Returns the identity the broker bound |
+| `hello` | `{}` | `{"peer", "protocol": 1, "features": [...]}` | Returns the identity the broker bound, and the features this gateway supports (see "Recoverable commands") |
 | `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
 | `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
 | `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "sends_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
@@ -96,16 +96,18 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
 | `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
 | `http.send` | `{"method", "url", "headers"?, "body"?, "idem", "approval"?}` | `{"status", "response": {"status", "service", "headers", "body", "truncated"} \| null}` | The HTTP tool; see below. Requires `http`. `body` is base64 both ways |
-| `approval.request` | `{"op", "args"}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
+| `approval.request` | `{"op", "args", "idem"?}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
+| `approval.status` | `{"approval"}` | `{"approval", "op", "status", "fingerprint", "expires_in"}` | For the requester (its handle or above): `pending`, `approved`, `declined`, `used`, `voided`, or `expired` |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
 | `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "invite_seconds"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
 | `agent.invite_cancel` | `{"invite"}` | `{"status": "cancelled"}` | Withdraw an unused invitation; the inviting handle or one above it |
+| `agent.invite_reissue` | `{"invite"}` | as `agent.invite` | A fresh code for a still-pending invitation (inviter or above); the old code stops working; the deadline doesn't move |
 | `device.list` | `{}` | `{"devices": [{"device", "kind", "added_by", "status", "current"}], "recoveries": [{"recovery", "ready_in"}]}` | For a person: their devices (`active`, `revoked`, or `retired`), which one is asking, and any recovery waiting on them |
 | `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
 | `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
 | `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
-| `status.get` | `{"decision": id}` | `{"entries": [the decision's record, its outcomes]}` | Lets a caller reconcile after a crash or a lost acknowledgment. Only for a handle held by the caller whose grant is the acting grant or above it (for an approved effect, the requester's or above); a revoked or expired handle still works. Any other ID, real or not, is `denied`/`unknown_decision` |
+| `status.get` | exactly one of `{"decision": id}` or `{"idem": key}` | `{"entries": [the decision's record, its outcomes, any `http_answer`]}` | Lets a caller reconcile after a crash or a lost acknowledgment. `idem` finds the send, mail, HTTP request, or write with that ID in the presented handle's root lineage. Either way, only for a handle held by the caller whose grant is the acting grant or above it (for an approved effect, the requester's or above); a revoked or expired handle still works. Anything else, real or not, is `denied`/`unknown_decision` |
 
 ## The mail tool
 
@@ -186,6 +188,15 @@ Within a window, a device connects to the remote port, reads the challenge frame
 ```
 
 `session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too. The enrollment is then checked once more against what opened the window: a recovery cancelled or used meanwhile is `denied`/`recovery_closed`, and a device removed meanwhile is `denied`/`device_revoked`. If it holds, the gateway adds the device, with its own session key and passkey, and returns `{"paired": peer, "device": id, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests. A person can have several devices; each decides with its own passkey.
+
+## Recoverable commands
+
+Every mutating operation can be found again by its ID, and only by the lineage that made it. `hello` lists these as `features`: `object_views`, `write_idem`, `requester_pools`, `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution`, `http_service_outcome`.
+
+- **Decisions in replies:** `dispatch.send`, `mail.send`, and `http.send` return `"decision"`, the same on a repeat with the same `idem`. `obj.write` returns `{"version", "decision"}`.
+- **Issuance IDs:** `handle.derive`, `agent.invite`, and `approval.request` take an optional `idem`, scoped to the root lineage and bound to the issuing grant and every argument. A repeat returns the original result; anything else is `conflict`/`replay_mismatch`. A repeated `agent.invite` returns `"code": null`, because codes are stored only as hashes: use `agent.invite_reissue`.
+- **Lookup:** `status.get {"idem"}` (above).
+- **Attribution:** `obj.read` returns `"written_by": {"decision", "peer"}`, or `null` for an operator-created version. An approved write names the requester. The delegation chain isn't included.
 
 ## Inviting a remote agent
 

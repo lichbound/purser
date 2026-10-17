@@ -17,7 +17,7 @@ def test_replays_after_restart_have_no_new_effect(setup):
     setup.lab.crash_and_restart()
     # Same request IDs, same content, from the restarted worker.
     assert setup.p["worker"].call("obj.write", worker, rid="w-1", **write)["error"]["code"] == "conflict"
-    assert ok(setup.p["worker"].call("dispatch.send", worker, rid="s-1", **send)) == {"status": "accepted"}
+    assert ok(setup.p["worker"].call("dispatch.send", worker, rid="s-1", **send))["status"] == "accepted"
 
     assert setup.obs.versions(INVOICE) == [b"invoice v1", b"invoice v2"]
     assert len(setup.obs.received()) == 1

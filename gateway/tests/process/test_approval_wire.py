@@ -62,7 +62,7 @@ def test_person_approves_over_the_wire(make_office):
     assert shown["requested_by"] == ["client", "service", "worker"]
     assert ok(decide(s, "client", s.person, aid))
     assert ok(s.p["worker"].call("mail.send", s.worker, idem="m-1", approval=aid,
-                                 **mail())) == {"status": "accepted"}
+                                 **mail()))["status"] == "accepted"
     assert [m["recipients"] for m in s.obs.mail()] == [[BOSS]]
 
 
@@ -126,7 +126,7 @@ def test_approved_write_over_the_wire(make_office):
 
     r = s.p["worker"].call("obj.write", writer, object="obj-budget", expect_version=1,
                            data=b64(b"budget v2"), approval=aid)
-    assert ok(r) == {"version": 2}
+    assert ok(r)["version"] == 2
     assert s.obs.versions("obj-budget") == [b"budget v1", b"budget v2"]
     assert s.obs.attribution("obj-budget", 2)["requested_by"] == ["client", "worker"]
 

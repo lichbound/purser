@@ -114,7 +114,7 @@ def test_people_devices_and_sessions_survive_a_restart(h):
     assert [d["device"] for d in h.b.device_list("matt")["devices"]] == [h.laptop_id, phone]
     assert h.b.session_keys("remote-agent") == [(None, b"k" * 32)]
     aid = h.ask()
-    assert h.decide(aid) == {"status": "approved"}  # the laptop's key still decides
+    assert h.decide(aid)["status"] == "approved"  # the laptop's key still decides
     assert h.send(aid) == "accepted"
 
 
@@ -129,7 +129,7 @@ def test_a_revoked_device_stays_revoked_after_a_restart(make, vulns, stays):
     if stays:
         assert denied(h.decide, aid) == "bad_signature"
     else:
-        assert h.decide(aid) == {"status": "approved"}  # the thief's key works again
+        assert h.decide(aid)["status"] == "approved"  # the thief's key works again
 
 
 def test_derive_to_a_remote_session_after_a_restart(h):
@@ -153,7 +153,7 @@ def test_the_operator_cant_add_a_key_to_an_enrolled_person(make, vulns, blocked)
     else:
         h.b.register_human("matt", raw(thief))
         aid = h.ask()
-        assert h.decide(aid, key=thief) == {"status": "approved"}
+        assert h.decide(aid, key=thief)["status"] == "approved"
 
 
 def test_a_first_key_is_enrolled_at_once(h):
@@ -312,6 +312,6 @@ def test_replacing_a_key_retires_the_old_one(h):
     result = h.act("replace_key", base64.b64encode(raw(new)).decode())
     aid = h.ask()
     assert denied(h.decide, aid) == "bad_signature"
-    assert h.decide(aid, key=new) == {"status": "approved"}
+    assert h.decide(aid, key=new)["status"] == "approved"
     statuses = {d["device"]: d["status"] for d in h.b.device_list("matt")["devices"]}
     assert statuses == {h.laptop_id: "retired", result["new_device"]: "active"}

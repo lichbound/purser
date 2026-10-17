@@ -12,7 +12,7 @@ def frame_bytes(obj) -> bytes:
 
 
 def test_identity_comes_from_the_connection(setup):
-    assert ok(setup.p["intruder"].call("hello")) == {"peer": "intruder"}
+    assert ok(setup.p["intruder"].call("hello"))["peer"] == "intruder"
 
 
 def test_claiming_another_identity_is_rejected(setup):
@@ -74,7 +74,7 @@ def test_wire_write_is_attributed_through_the_chain(setup):
     worker = setup.derive("client", setup.client, "worker")
     r = setup.p["worker"].call("obj.write", worker, object=INVOICE, expect_version=1,
                                data=b64(b"invoice v2"))
-    assert ok(r) == {"version": 2}
+    assert ok(r)["version"] == 2
     assert setup.obs.versions(INVOICE) == [b"invoice v1", b"invoice v2"]
     assert setup.obs.attribution(INVOICE, 2)["holders"] == ["client", "worker"]
 

@@ -76,7 +76,7 @@ def test_a_seen_code_is_useless_once_redeemed(desk):
     state = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
     assert enroll_raw(s, inv["code"], b"x" * 32)["error"]["reason"] == "invite_closed"
     gw = purser_person.Gateway(state)
-    assert ok(gw.call("hello")) == {"peer": "helper"}  # the real helper is unaffected
+    assert ok(gw.call("hello"))["peer"] == "helper"  # the real helper is unaffected
 
 
 def test_an_invitation_cant_borrow_a_name(desk):
@@ -113,7 +113,7 @@ def test_withdrawn_and_unknown_codes(desk):
     s = desk
     inv = ok(invite(s))
     assert ok(s.p["service"].call("agent.invite_cancel", s.service,
-                                  invite=inv["invite"])) == {"status": "cancelled"}
+                                  invite=inv["invite"]))["status"] == "cancelled"
     assert enroll_raw(s, inv["code"])["error"]["reason"] == "invite_closed"
     assert enroll_raw(s, "not-a-code")["error"]["reason"] == "unknown_invite"
     assert enroll_raw(s, ok(invite(s))["code"], b"short")["error"]["code"] == "malformed"
@@ -134,4 +134,4 @@ def test_the_cli(desk, tmp_path):
     r = run("call", "obj.read", json.dumps({"object": INVOICE}))
     assert json.loads(r.stdout)["result"]["version"] == 1
     r = run("call", "hello", "--handle", "none")
-    assert json.loads(r.stdout)["result"] == {"peer": "helper"}
+    assert json.loads(r.stdout)["result"]["peer"] == "helper"

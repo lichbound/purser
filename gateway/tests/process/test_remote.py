@@ -40,9 +40,9 @@ def write_args(data=b"remote v2", version=1):
 
 def test_remote_agent_works_with_its_key(r):
     assert ok(r.victim.call("obj.read", r.task, object=INVOICE))["version"] == 1
-    assert ok(r.victim.call("obj.write", r.task, **write_args())) == {"version": 2}
+    assert ok(r.victim.call("obj.write", r.task, **write_args()))["version"] == 2
     assert ok(r.victim.call("dispatch.send", r.task, recipient=ACCOUNTANT,
-                            body=b64(b"report"), idem="op-1")) == {"status": "accepted"}
+                            body=b64(b"report"), idem="op-1"))["status"] == "accepted"
     assert r.obs.versions(INVOICE)[-1] == b"remote v2"
     assert r.obs.attribution(INVOICE, 2)["holders"] == ["remote-agent"]
     assert len(r.obs.received()) == 1
@@ -104,7 +104,7 @@ def test_requests_without_a_valid_proof(r):
 
 def test_one_connection_speaks_for_one_session(r):
     other_key = r.lab.register_session("remote-other")
-    assert ok(r.victim.call("hello")) == {"peer": "remote-agent"}
+    assert ok(r.victim.call("hello"))["peer"] == "remote-agent"
     switched = r.victim.sign(r.victim.request("hello"), peer="remote-other", key=other_key)
     assert reason(r.victim.send(switched)) == "session_mismatch"
 

@@ -74,7 +74,7 @@ def test_an_uncertain_request_is_settled_after_a_crash(shop):
     resends it with the same Idempotency-Key, which the service answers as a replay."""
     shop.api.slow_seconds = 1.5
     r = ok(call(shop, "/slow", idem="s-1"))
-    assert r == {"status": "uncertain", "response": None}
+    assert (r["status"], r["response"]) == ("uncertain", None)
     shop.lab.crash_and_restart()
     time.sleep(1.0)
     made = shop.lab.control("reconcile")["records"]

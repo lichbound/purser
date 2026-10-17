@@ -43,7 +43,7 @@ def denied(fn, *a, **kw):
 def test_a_passkey_approves_and_the_mail_goes(o):
     aid = o.ask(to=(BOSS,))
     challenge, digest = challenge_for(o, aid)
-    assert decide_with(o, aid, o.passkey.assert_(challenge), digest) == {"status": "approved"}
+    assert decide_with(o, aid, o.passkey.assert_(challenge), digest)["status"] == "approved"
     assert o.send(aid) == "accepted"
 
 

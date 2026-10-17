@@ -109,7 +109,7 @@ def test_a_paired_device_approves_with_its_passkey(gateway):
     assert decide_on_device(device, passkey, aid) == {"ok": True, "message": "Done: approved."}
     r = s.p["worker"].call("mail.send", agent, idem="m-1", approval=aid, to=[BOSS],
                            subject="Invoice 4471", body="Summary attached.")
-    assert ok(r) == {"status": "accepted"}
+    assert ok(r)["status"] == "accepted"
     assert [m["recipients"] for m in s.obs.mail()] == [[BOSS]]
     assert device.get("/pending", {})[1]["pending"] == []
 

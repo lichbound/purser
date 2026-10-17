@@ -71,7 +71,7 @@ def test_remote_agent_works_over_tls(make_remote):
     client = RemoteClient(s.port, "remote-agent", s.key, tls_ca=s.lab.tls_ca)
     assert ok(client.call("obj.read", s.task, object=INVOICE))["version"] == 1
     assert ok(client.call("obj.write", s.task, object=INVOICE, expect_version=1,
-                          data=b64(b"over tls"))) == {"version": 2}
+                          data=b64(b"over tls")))["version"] == 2
     assert s.obs.versions(INVOICE)[-1] == b"over tls"
 
 

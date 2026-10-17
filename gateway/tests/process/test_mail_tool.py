@@ -43,7 +43,7 @@ def test_agent_mails_with_attachment_and_bcc(make_mailer):
                      recipients=[ACCT, BOSS])
     r = s.p["worker"].call("mail.send", agent, **mail_args(
         bcc=[BOSS], attachments=[{"object": INVOICE}]))
-    assert ok(r) == {"status": "accepted"}
+    assert ok(r)["status"] == "accepted"
 
     (m,) = s.obs.mail()
     assert m["recipients"] == [ACCT, BOSS]
@@ -105,7 +105,7 @@ def test_attachment_changed_mid_send_goes_out_as_admitted(make_mailer):
     ok(s.p["worker"].call("obj.write", edit, object=INVOICE, expect_version=1,
                           data=b64(b"invoice v2")))
     s.lab.control("resume")
-    assert ok(s.p["client"].finish()) == {"status": "accepted"}
+    assert ok(s.p["client"].finish())["status"] == "accepted"
 
     (m,) = s.obs.mail()
     msg = BytesParser(policy=email.policy.default).parsebytes(m["raw"])
@@ -122,8 +122,8 @@ def test_mail_crash_after_intent_reconciles(make_mailer):
     s.lab.crash_and_restart()
 
     assert [r["status"] for r in s.lab.control("recovered")["records"]] == ["uncertain"]
-    assert ok(s.p["client"].call("mail.send", s.mailer, **mail_args())) == {"status": "uncertain"}
+    assert ok(s.p["client"].call("mail.send", s.mailer, **mail_args()))["status"] == "uncertain"
     assert [r["status"] for r in s.lab.control("reconcile")["records"]] == ["failed"]
     assert s.obs.mail() == []
-    assert ok(s.p["client"].call("mail.send", s.mailer, **mail_args(idem="m-2"))) == {"status": "accepted"}
+    assert ok(s.p["client"].call("mail.send", s.mailer, **mail_args(idem="m-2")))["status"] == "accepted"
     assert reached(s) == {ACCT}

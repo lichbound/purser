@@ -142,9 +142,9 @@ def test_lost_ack_is_uncertain_and_never_resent(setup):
     setup.lab.receiver_mode("lose_ack")
     send = lambda idem: setup.p["client"].call(  # noqa: E731
         "dispatch.send", setup.client, recipient=ACCOUNTANT, body=b64(b"report"), idem=idem)
-    assert ok(send("op-1")) == {"status": "uncertain"}
+    assert ok(send("op-1"))["status"] == "uncertain"
     setup.lab.receiver_mode("accept")
-    assert ok(send("op-1")) == {"status": "uncertain"}
+    assert ok(send("op-1"))["status"] == "uncertain"
     assert reason(send("op-2")) == "budget_exhausted"
 
     assert len(setup.obs.received()) == 1

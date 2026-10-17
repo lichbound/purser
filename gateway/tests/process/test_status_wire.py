@@ -10,7 +10,7 @@ from lab_setup import ACCOUNTANT, b64, ok, reason
 def test_an_intruder_cant_walk_the_journal(make_setup, vulns, blocked):
     s = make_setup(vulns)
     assert ok(s.p["client"].call("dispatch.send", s.client, recipient=ACCOUNTANT,
-                                 body=b64(b"Q3 figures"), idem="s-1")) == {"status": "accepted"}
+                                 body=b64(b"Q3 figures"), idem="s-1"))["status"] == "accepted"
     mine = s.lab.issue_root("intruder", ops={"read"}, expires_in=60)
     seen = []
     for n in range(1, 40):  # decision IDs are sequential: try them all

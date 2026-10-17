@@ -197,6 +197,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Mail recipients and header injection | Enforced for the mail tool |
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
+| Recoverable commands: every mutating operation can be found again by its ID (sends, writes, issuance, approvals), only within the lineage that made it; lost invitation codes are reissued, never returned | Enforced ([report](gateway/reports/gateway-19-recoverable-commands.md)) |
 | HTTP results separate delivery (`accepted`) from what the service said (`succeeded`, `refused`, `failed`, `redirected`) | Enforced ([report](gateway/reports/gateway-18-http-outcome.md)) |
 | Approved effects count against the requester's own limits as well as the approver's budget (D23) | Enforced ([report](gateway/reports/gateway-17-requester-pools.md)) |
 | Operation IDs on writes: a retry after a lost reply or a crash returns the first result instead of writing twice | Enforced ([report](gateway/reports/gateway-16-write-ids.md)) |

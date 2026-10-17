@@ -43,7 +43,7 @@ def pool(s):
 
 def test_honest_adapter_renders_and_the_broker_sends(make_mailer):
     s = make_mailer()
-    assert ok(send(s)) == {"status": "accepted"}
+    assert ok(send(s))["status"] == "accepted"
     (m,) = s.obs.mail()
     assert m["recipients"] == [ACCT, BOSS]  # the envelope is the broker's, Bcc included
     msg = BytesParser(policy=email.policy.default).parsebytes(m["raw"])

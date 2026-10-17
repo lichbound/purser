@@ -41,7 +41,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .broker import INVITE_TTL, Broker, Denied
+from .broker import FEATURES, INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .http_tool import HttpClient
 from .filestore import FileStore
@@ -85,7 +85,7 @@ ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
                       {"objects", "recipients", "max_sends", "max_recipients", "endpoints",
-                       "writes", "pins"}),
+                       "writes", "pins", "idem"}),
     "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
@@ -93,7 +93,9 @@ ARGS = {
     "obj.write": ({"object", "expect_version", "data"}, {"approval", "idem"}),
     "dispatch.send": ({"recipient", "body", "idem"}, {"approval"}),
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
-    "approval.request": ({"op", "args"}, set()),
+    "approval.request": ({"op", "args"}, {"idem"}),
+    "approval.status": ({"approval"}, set()),
+    "agent.invite_reissue": ({"invite"}, set()),
     "approval.show": ({"approval"}, set()),
     "approval.decide": ({"approval", "approve", "display_sha256"}, {"signature", "passkey"}),
     "approval.pending": (set(), set()),
@@ -102,9 +104,9 @@ ARGS = {
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
-                      "endpoints", "writes", "pins"}),
+                      "endpoints", "writes", "pins", "idem"}),
     "agent.invite_cancel": ({"invite"}, set()),
-    "status.get": ({"decision"}, set()),
+    "status.get": (set(), {"decision", "idem"}),
 }
 
 # Control ops that touch broker state directly, so they take the broker's lock.
@@ -728,7 +730,7 @@ class BrokerServer:
     def _dispatch(self, peer: Peer, name: str, op: str, handle, a: dict) -> dict:
         b = self.broker
         if op == "hello":
-            return {"peer": name}
+            return {"peer": name, "protocol": VERSION, "features": list(FEATURES)}
         if op == "device.list":
             return b.device_list(name, peer.device)
         if op == "person.challenge":
@@ -744,7 +746,7 @@ class BrokerServer:
                                        expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                        max_recipients=a.get("max_recipients"),
                                        endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                       pins=a.get("pins"))}
+                                       pins=a.get("pins"), idem=a.get("idem"))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -755,32 +757,37 @@ class BrokerServer:
                                   max_recipients=a.get("max_recipients"),
                                   invite_seconds=a.get("invite_seconds", INVITE_TTL),
                                   endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                  pins=a.get("pins"))
+                                  pins=a.get("pins"), idem=a.get("idem"))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":
             return b.invite_cancel(name, handle, a["invite"])
+        if op == "agent.invite_reissue":
+            return {**b.invite_reissue(name, handle, a["invite"]),
+                    "certificate_sha256": self.certificate_sha256}
+        if op == "approval.status":
+            return b.approval_status(name, handle, a["approval"])
         if op == "handle.describe":
             return b.describe(name, handle)
         if op == "obj.read":
-            n, data = b.read(name, handle, a["object"], a.get("version"))
-            return {"version": n, "data": base64.b64encode(data).decode()}
+            r = b.read_attributed(name, handle, a["object"], a.get("version"))
+            return {**r, "data": base64.b64encode(r["data"]).decode()}
         if op == "obj.write":
             n = b.write(name, handle, a["object"], a["expect_version"],
                         base64.b64decode(a["data"], validate=True), approval=a.get("approval"),
                         idem=a.get("idem"))
-            return {"version": n}
+            return {"version": n, "decision": b.version_decision(a["object"], n)}
         if op == "dispatch.send":
             status = b.send(name, handle, a["recipient"],
                             base64.b64decode(a["body"], validate=True), a["idem"],
                             approval=a.get("approval"))
-            return {"status": status}
+            return {"status": status, "decision": b.decision_for(handle, a["idem"])}
         if op == "mail.send":
             status = b.mail_send(name, handle, to=a["to"], cc=a.get("cc", ()),
                                  bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
                                  attachments=a.get("attachments", ()), idem=a["idem"],
                                  approval=a.get("approval"))
-            return {"status": status}
+            return {"status": status, "decision": b.decision_for(handle, a["idem"])}
         if op == "http.send":
             return b.http_send(name, handle, method=a["method"], url=a["url"],
                                headers=a.get("headers", {}),
@@ -794,7 +801,7 @@ class BrokerServer:
             field = {"dispatch.send": "body", "obj.write": "data", "http.send": "body"}.get(effect)
             if field and field in args:
                 args = {**args, field: base64.b64decode(args[field], validate=True)}
-            return b.approval_request(name, handle, effect, args)
+            return b.approval_request(name, handle, effect, args, idem=a.get("idem"))
         if op == "approval.show":
             return b.approval_show(name, handle, a["approval"])
         if op == "approval.decide":
@@ -804,7 +811,9 @@ class BrokerServer:
         if op == "approval.pending":
             return {"pending": b.approval_pending(name, handle)}
         if op == "status.get":
-            return {"entries": b.status_for(name, handle, a["decision"])}
+            if len(set(a) & {"decision", "idem"}) != 1:
+                raise Malformed("schema")
+            return {"entries": b.status_for(name, handle, a.get("decision"), a.get("idem"))}
         raise Malformed("schema")
 
 

@@ -94,7 +94,15 @@ VULNERABILITIES = frozenset({
     "unpinned_reads",     # a pinned object can be read at any version
     "no_write_idem",      # a write's operation ID is ignored: a retry writes again
     "approver_pays_alone",  # an approved effect skips the requester's own pools (before D23)
+    "idem_any_parent",    # an issuance replay ignores which grant issued it
+    "approval_status_open",  # approval.status answers anyone
+    "status_idem_unscoped",  # status.get by operation ID ignores the caller's lineage
 })
+
+# What `hello` reports, so a client asks instead of guessing.
+FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
+            "command_idem", "invite_reissue", "approval_status", "read_attribution",
+            "http_service_outcome")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -152,6 +160,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
     summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
     expires_at REAL NOT NULL, decided_by TEXT);
+CREATE TABLE IF NOT EXISTS command_ops (
+    root TEXT NOT NULL, idem TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL, PRIMARY KEY (root, idem));
 CREATE TABLE IF NOT EXISTS write_ops (
     root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, decision TEXT NOT NULL,
     status TEXT NOT NULL, version INTEGER, PRIMARY KEY (root, idem));
@@ -867,8 +878,15 @@ class Broker:
         endpoints: Iterable[str] = (),
         writes: Iterable[str] | None = None,
         pins: Mapping[str, int] | None = None,
+        idem: str | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
+        command = self._command(parent, peer, "derive", idem, lambda: [
+            for_peer, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
+            max_recipients, sorted(endpoints), None if writes is None else sorted(writes),
+            dict(sorted((pins or {}).items()))])
+        if command and command.get("result") is not None:
+            return command["result"]["handle"]
         if not self._known_peer(for_peer):
             self._deny("denied", "unknown_peer", peer=peer, op="derive")
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
@@ -878,8 +896,43 @@ class Broker:
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
                              max_sends, max_recipients, endpoints, writes, pins)
         with self._tx():
-            return self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
-                                      max_sends, max_recipients, endpoints, writes, pins).token
+            child = self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
+                                       max_sends, max_recipients, endpoints, writes, pins)
+            self._record_command(command, {"handle": child.token})
+            return child.token
+
+    def _command(self, grant: Grant, peer: str, op: str, idem, fields) -> dict | None:
+        """An issuance's operation ID: the earlier result for the same request, or a slot.
+
+        IDs belong to the root lineage. The fingerprint names the issuing grant
+        and every argument, so the same ID from another grant, or with other
+        arguments, is a mismatch rather than a copy of someone else's result.
+        """
+        if idem is None:
+            return None
+        if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
+            self._deny("malformed", "schema", peer=peer, op=op, grant=grant.gid)
+        try:
+            fields = fields()  # computed only when there's an ID to bind
+        except (TypeError, AttributeError):
+            self._deny("malformed", "schema", peer=peer, op=op, grant=grant.gid)
+        issuer = None if "idem_any_parent" in self.vulns else grant.gid
+        fingerprint = hashlib.sha256(json.dumps([op, issuer, fields], default=str)
+                                     .encode()).hexdigest()
+        root = self._chain(grant)[0].gid
+        row = self.db.execute("SELECT op, fingerprint, result FROM command_ops "
+                              "WHERE root = ? AND idem = ?", (root, idem)).fetchone()
+        if row is not None:
+            if (row[0], row[1]) != (op, fingerprint):
+                self._deny("conflict", "replay_mismatch", peer=peer, op=op, grant=grant.gid)
+            return {"key": (root, idem, op, fingerprint), "result": json.loads(row[2])}
+        return {"key": (root, idem, op, fingerprint), "result": None}
+
+    def _record_command(self, command: dict | None, result: dict) -> None:
+        """Inside the issuing transaction, so the result and its ID commit together."""
+        if command is not None:
+            self.db.execute("INSERT INTO command_ops VALUES (?, ?, ?, ?, ?)",
+                            (*command["key"], json.dumps(result)))
 
     def _view(self, parent: Grant, objects, writes, pins, peer: str, op: str):
         """A child's object view: it inherits its parent's limits on the objects it keeps."""
@@ -958,10 +1011,20 @@ class Broker:
                max_sends: int | None = None, max_recipients: int | None = None,
                invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = (),
                writes: Iterable[str] | None = None,
-               pins: Mapping[str, int] | None = None) -> dict:
-        """Invite a remote agent under this handle. Returns the invitation and its code."""
+               pins: Mapping[str, int] | None = None, idem: str | None = None) -> dict:
+        """Invite a remote agent under this handle. Returns the invitation and its code.
+
+        A repeat with the same `idem` returns the invitation without its code,
+        which is kept only as a hash: `invite_reissue` gives a fresh one.
+        """
         op = "agent.invite"
         parent = self._grant_for(peer, token, "derive")
+        command = self._command(parent, peer, op, idem, lambda: [
+            name, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
+            max_recipients, invite_seconds, sorted(endpoints),
+            None if writes is None else sorted(writes), dict(sorted((pins or {}).items()))])
+        if command and command.get("result") is not None:
+            return {**command["result"], "code": None}
         if (not isinstance(name, str) or not PEER_NAME.fullmatch(name)
                 or not 0 < invite_seconds <= INVITE_MAX):
             self._deny("malformed", "schema", peer=peer, op=op, grant=parent.gid)
@@ -975,7 +1038,7 @@ class Broker:
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
                                  max_sends, max_recipients, endpoints, writes, pins)
-        code = secrets.token_urlsafe(24)
+        code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
                   "writes": None if writes is None else sorted(writes), "pins": pins,
@@ -990,7 +1053,35 @@ class Broker:
                              json.dumps(bounds), now + invite_seconds))
             self.journal.record("invite", invite=iid, inviter=parent.gid, peer=name,
                                 bounds=bounds)
+            self._record_command(command, {"invite": iid, "peer": name,
+                                           "expires_in": invite_seconds})
         return {"invite": iid, "code": code, "peer": name, "expires_in": invite_seconds}
+
+    @_locked
+    def invite_reissue(self, peer: str, token: str, iid: str) -> dict:
+        """A fresh code for a still-pending invitation; the old code stops working.
+
+        For the inviting handle or one above it. Only while pending, so it can
+        never replace an agent that has enrolled. The deadline doesn't move.
+        """
+        op = "agent.invite_reissue"
+        grant = self._grant_for(peer, token, "derive")
+        row = self.db.execute("SELECT inviter, peer, expires_at, status FROM invites "
+                              "WHERE iid = ?", (iid if isinstance(iid, str) else "",)).fetchone()
+        if row is None or grant.gid not in [g.gid for g in self._chain(self._grant(row[0]))]:
+            self._deny("denied", "unknown_invite", peer=peer, op=op, grant=grant.gid)
+        inviter, name, expires_at, status = row
+        if status != "pending":
+            self._deny("conflict", "invite_closed", peer=peer, op=op, grant=grant.gid)
+        if self.clock.now() >= expires_at:
+            self._deny("denied", "invite_expired", peer=peer, op=op, grant=grant.gid)
+        code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
+        with self._tx():
+            self.db.execute("UPDATE invites SET code_sha256 = ? WHERE iid = ?",
+                            (hashlib.sha256(code.encode()).hexdigest(), iid))
+            self.journal.record("invite_reissued", invite=iid, by=grant.gid)
+        return {"invite": iid, "code": code, "peer": name,
+                "expires_in": expires_at - self.clock.now()}
 
     @_locked
     def invite_cancel(self, peer: str, token: str, iid: str) -> dict:
@@ -1099,6 +1190,24 @@ class Broker:
 
     @_locked
     def read(self, peer: str, token: str, ref: str, version: int | None = None) -> tuple[int, bytes]:
+        v = self._read(peer, token, ref, version)
+        return v.number, v.data
+
+    @_locked
+    def read_attributed(self, peer: str, token: str, ref: str, version: int | None = None) -> dict:
+        """A read with who wrote that version: its decision and the peer that made it.
+
+        Only those two: the full attribution names the delegation chain, which a
+        reader of the object needn't learn. status.get gives the rest to the lineage.
+        """
+        v = self._read(peer, token, ref, version)
+        a = v.attribution or {}
+        writer = (a.get("requested_by") or a.get("holders") or [None])[-1]
+        return {"version": v.number, "data": v.data,
+                "written_by": {"decision": a["decision"], "peer": writer}
+                if a.get("decision") else None}
+
+    def _read(self, peer: str, token: str, ref: str, version: int | None):
         grant = self._grant_for(peer, token, "read")
         oid = self._in_scope(grant, ref, peer, "read")
         version = self._pinned(grant, oid, version, peer, "read")
@@ -1107,7 +1216,7 @@ class Broker:
         except UnknownObject:
             self._deny("conflict", "version", peer=peer, op="read", grant=grant.gid)
         # Allowed reads aren't journaled one by one; access is recorded at grant time (note 09).
-        return v.number, v.data
+        return v
 
     @_locked
     def write(self, peer: str, token: str, ref: str, expect_version: int, data: bytes,
@@ -1356,7 +1465,9 @@ class Broker:
             row = self._send_row((self._chain(grant)[0].gid, idem))
             exchange = self._http_exchange(row["decision"]) if row else None
             response = exchange["response"] if exchange else None
-        return {"status": status, "response": response}
+        row = self._send_row((self._chain(grant)[0].gid, idem))
+        return {"status": status, "response": response,
+                "decision": row["decision"] if row else seen.get("did")}
 
     @_locked
     def mail_send(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str, body: str,
@@ -1378,7 +1489,8 @@ class Broker:
     # ---- approvals: one exact effect, approved by the delegating person ----
 
     @_locked
-    def approval_request(self, peer: str, token: str, op: str, args: dict) -> dict:
+    def approval_request(self, peer: str, token: str, op: str, args: dict,
+                         idem: str | None = None) -> dict:
         """Ask a person to approve one exact effect outside this grant.
 
         The requester must already hold the operation: an approval widens what
@@ -1393,6 +1505,9 @@ class Broker:
         if not isinstance(args, dict) or set(args) - required - optional or required - set(args):
             self._deny("malformed", "schema", peer=peer, op="approval.request", grant=grant.gid)
         fingerprint, summary, preview = self._interpret(op, grant, peer, args)
+        command = self._command(grant, peer, "approval.request", idem, lambda: [op, fingerprint])
+        if command and command.get("result") is not None:
+            return command["result"]
         aid = "a_" + secrets.token_urlsafe(16)
         with self._tx():
             self.db.execute(
@@ -1402,8 +1517,29 @@ class Broker:
                  self.clock.now() + APPROVAL_TTL))
             self.journal.record("approval_request", peer=peer, grant=grant.gid, approval=aid,
                                 approval_op=op, request=summary)
-        return {"approval": aid, "op": op, "request": summary, "fingerprint": fingerprint,
-                "expires_in": APPROVAL_TTL}
+            result = {"approval": aid, "op": op, "request": summary, "fingerprint": fingerprint,
+                      "expires_in": APPROVAL_TTL}
+            self._record_command(command, result)
+        return result
+
+    @_locked
+    def approval_status(self, peer: str, token: str, aid: str) -> dict:
+        """Where an approval stands, for its requester (its handle or one above it)."""
+        op = "approval.status"
+        grant = self._grant_by_token(token)
+        if grant is None or grant.holder != peer:
+            self._deny("denied", "wrong_peer" if grant else "unknown_handle", peer=peer, op=op)
+        row = self._approval(aid)
+        if row is None or (grant.gid not in [g.gid for g in self._chain(self._grant(row["requester"]))]
+                           and "approval_status_open" not in self.vulns):
+            self._deny("denied", "unknown_approval", peer=peer, op=op, grant=grant.gid)
+        now = self.clock.now()
+        status = row["status"]
+        if status == "pending" and now >= row["expires_at"]:
+            status = "expired"
+        return {"approval": aid, "op": row["op"], "status": status,
+                "fingerprint": row["fingerprint"],
+                "expires_in": max(0.0, row["expires_at"] - now)}
 
     @_locked
     def approval_show(self, peer: str, token: str, aid: str) -> dict:
@@ -1819,7 +1955,36 @@ class Broker:
         return self.journal.find(decision)
 
     @_locked
-    def status_for(self, peer: str, token: str, decision: str) -> list[dict]:
+    def decision_for(self, token: str, idem: str) -> str | None:
+        """The decision behind a send with this operation ID, in this handle's lineage."""
+        grant = self._grant_by_token(token)
+        if grant is None:
+            return None
+        row = self._send_row((self._chain(grant)[0].gid, idem))
+        return row["decision"] if row else None
+
+    @_locked
+    def version_decision(self, ref: str, version: int) -> str | None:
+        try:
+            return self.store.get(self.store.resolve(ref), version).attribution.get("decision")
+        except UnknownObject:
+            return None
+
+    def _by_idem(self, grant: Grant, idem) -> str | None:
+        """The decision of a send or write with this operation ID in the grant's lineage."""
+        if not isinstance(idem, str):
+            return None
+        root = self._chain(grant)[0].gid
+        row = self._send_row((root, idem))
+        if row is not None:
+            return row["decision"]
+        found = self.db.execute("SELECT decision FROM write_ops WHERE root = ? AND idem = ?",
+                                (root, idem)).fetchone()
+        return found[0] if found else None
+
+    @_locked
+    def status_for(self, peer: str, token: str, decision: str | None = None,
+                   idem: str | None = None) -> list[dict]:
         """A decision's record and outcome, for a caller in its lineage (`status.get`).
 
         The presented handle must be held by the caller, and its grant must be
@@ -1832,6 +1997,10 @@ class Broker:
         grant = self._grant_by_token(token)
         if grant is None or grant.holder != peer:
             self._deny("denied", "wrong_peer" if grant else "unknown_handle", peer=peer, op=op)
+        if idem is not None:
+            decision = self._by_idem(grant, idem)
+            if decision is not None and "status_idem_unscoped" in self.vulns:
+                return self.journal.find(decision)
         entries = self.journal.find(decision) if isinstance(decision, str) else []
         if "open_status" in self.vulns:
             return entries

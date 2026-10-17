@@ -214,7 +214,7 @@ def test_a_refused_connection_is_a_failure_and_costs_nothing(api):
     r = shop.b.http_send("agent", shop.agent, method="POST",
                          url=f"http://127.0.0.1:{port}/v1/invoices", headers={}, body=b"",
                          idem="dead")
-    assert r == {"status": "failed", "response": None}
+    assert (r["status"], r["response"]) == ("failed", None)
     assert shop.b.pool("policy:api").reserved == 0 and shop.b.pool("policy:api").spent == 0
 
 
@@ -222,7 +222,7 @@ def test_no_answer_is_uncertain_and_keeps_the_budget(api):
     api.slow_seconds = 1.5
     shop = Shop(api, timeout=0.5)
     r = shop.call("/slow", idem="s-1")
-    assert r == {"status": "uncertain", "response": None}
+    assert (r["status"], r["response"]) == ("uncertain", None)
     assert shop.b.pool("policy:api").reserved == 1
     assert len(api.log) == 1  # it did arrive
 
