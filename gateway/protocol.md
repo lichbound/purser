@@ -107,6 +107,8 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 | `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
 | `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
 | `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
+| `handle.tree` | `{}` | `{"chain": [holder names above, root first], "grants": [{"grant", "parent", "holder", "ops", "objects", "writes", "pins", "recipients", "endpoints", "max_recipients", "sends_left", "expires_in", "status"}, ...]}` | The lineage view (D25). The first grant is the caller's own (`parent: null`), then every grant derived below it, parents first. For the holder of the handle, even revoked or expired; never a handle, never anything above but holder names |
+| `effects.list` | `{"after"?, "limit"?}` | `{"effects": [{"decision", "op", "grant", "holder", "requester_grant"?, "idem"?, "target", "status", "reservation"}, ...], "next"}` | Every effect decision made by a grant in the caller's subtree, plus approved effects it requested, in decision order, `limit` 1–200 (default 100). `status`: `in_flight`, `uncertain`, `accepted`, `failed`, `cancelled`, `published`, `not_published`; `reservation`: `held`, `spent`, `released` (`null` for writes). `after` outside the lineage is `unknown_decision` |
 | `status.get` | exactly one of `{"decision": id}` or `{"idem": key}` | `{"entries": [the decision's record, its outcomes, any `http_answer`]}` | Lets a caller reconcile after a crash or a lost acknowledgment. `idem` finds the send, mail, HTTP request, or write with that ID in the presented handle's root lineage. Either way, only for a handle held by the caller whose grant is the acting grant or above it (for an approved effect, the requester's or above); a revoked or expired handle still works. Anything else, real or not, is `denied`/`unknown_decision` |
 
 ## The mail tool
@@ -193,7 +195,7 @@ Within a window, a device connects to the remote port, reads the challenge frame
 
 ## Recoverable commands
 
-Every mutating operation can be found again by its ID, and only by the lineage that made it. `hello` lists these as `features`: `object_views`, `write_idem`, `requester_pools`, `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution`, `http_service_outcome`, `effect_seconds`.
+Every mutating operation can be found again by its ID, and only by the lineage that made it. `hello` lists these as `features`: `object_views`, `write_idem`, `requester_pools`, `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution`, `http_service_outcome`, `effect_seconds`, `lineage_view`.
 
 - **Decisions in replies:** `dispatch.send`, `mail.send`, and `http.send` return `"decision"`, the same on a repeat with the same `idem`. `obj.write` returns `{"version", "decision"}`.
 - **Issuance IDs:** `handle.derive`, `agent.invite`, and `approval.request` take an optional `idem`, scoped to the root lineage and bound to the issuing grant and every argument. A repeat returns the original result; anything else is `conflict`/`replay_mismatch`. A repeated `agent.invite` returns `"code": null`, because codes are stored only as hashes: use `agent.invite_reissue`.

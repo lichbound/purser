@@ -205,6 +205,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
+| The lineage view (D25): a holder sees the grants below it and every effect decided under it, with outcome and reservation, even after revocation; never siblings, ancestors' bounds, or handles | Enforced ([report](gateway/reports/gateway-24-lineage-view.md)) |
 | Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
 | Review 65's findings fixed: a reconciliation resend needs live authority (D24); authority that ends while connecting stops the effect, and connecting holds no lock; responses are redacted with the credential sent, before truncation; an uncertain effect is settled once under concurrent reconciliation | Enforced ([report](gateway/reports/gateway-22-review-65-fixes.md)) |
 | Recoverable commands: every mutating operation can be found again by its ID (sends, writes, issuance, approvals), only within the lineage that made it; lost invitation codes are reissued, never returned | Enforced ([report](gateway/reports/gateway-19-recoverable-commands.md)) |
@@ -288,6 +289,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D22 | Bosun's first implementation target is a remote report workflow: split inputs, assemble, approve, and deliver |
 | D23 | Amends D19: an approved effect also counts against the requester's own pools; the approver still pays |
 | D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |
+| D25 | A holder may see its own lineage, read-only: grants below it and effects decided under it |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

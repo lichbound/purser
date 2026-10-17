@@ -109,6 +109,8 @@ ARGS = {
                       "endpoints", "writes", "pins", "idem"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": (set(), {"decision", "idem"}),
+    "handle.tree": (set(), set()),
+    "effects.list": (set(), {"after", "limit"}),
 }
 
 # Control ops that touch broker state directly, so they take the broker's lock.
@@ -799,6 +801,10 @@ class BrokerServer:
             return b.approval_status(name, handle, a["approval"])
         if op == "handle.describe":
             return b.describe(name, handle)
+        if op == "handle.tree":
+            return b.tree(name, handle)
+        if op == "effects.list":
+            return b.effects(name, handle, a.get("after"), a.get("limit", 100))
         if op == "obj.read":
             r = b.read_attributed(name, handle, a["object"], a.get("version"))
             return {**r, "data": base64.b64encode(r["data"]).decode()}

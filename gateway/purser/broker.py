@@ -102,6 +102,7 @@ VULNERABILITIES = frozenset({
     "no_effect_deadline",  # HTTP and SMTP have a timeout per socket operation, not per phase
     "no_fsync",           # the file store renames without syncing: a power cut can undo a version
     "adapter_lab_sender",  # the mail adapter renders with the lab's sender, not the configured one
+    "lineage_wide",       # handle.tree and effects.list show the whole tree from the root (D25)
     "idem_any_parent",    # an issuance replay ignores which grant issued it
     "approval_status_open",  # approval.status answers anyone
     "status_idem_unscoped",  # status.get by operation ID ignores the caller's lineage
@@ -110,7 +111,7 @@ VULNERABILITIES = frozenset({
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
-            "http_service_outcome", "effect_seconds")
+            "http_service_outcome", "effect_seconds", "lineage_view")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -1198,6 +1199,101 @@ class Broker:
             "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
             "status": self._lost_authority(grant) or "active",
         }
+
+    # ---- the lineage view (D25): read-only, for any handle the caller holds ----------
+
+    def _held(self, peer: str, token: str, op: str) -> Grant:
+        """A handle the caller holds, live or not: the lineage view is for audit too."""
+        grant = self._grant_by_token(token)
+        if grant is None:
+            self._deny("denied", "unknown_handle", peer=peer, op=op)
+        if grant.holder != peer and "no_peer_binding" not in self.vulns:
+            self._deny("denied", "wrong_peer", peer=peer, op=op, grant=grant.gid)
+        if "lineage_wide" in self.vulns:
+            return self._chain(grant)[0]
+        return grant
+
+    def _subtree(self, grant: Grant) -> list[Grant]:
+        """This grant and everything derived below it, parents before children."""
+        found, i = [grant], 0
+        while i < len(found):
+            rows = self.db.execute("SELECT * FROM grants WHERE parent = ? ORDER BY rowid",
+                                   (found[i].gid,)).fetchall()
+            found += [Grant.from_row(r) for r in rows]
+            i += 1
+        return found
+
+    @_locked
+    def tree(self, peer: str, token: str) -> dict:
+        """Every grant derived below this handle, with its current limits (`handle.tree`).
+
+        Above it, only the holder names its decisions already carry. No handles.
+        """
+        grant = self._held(peer, token, "handle.tree")
+        now = self.clock.now()
+        out = []
+        for g in self._subtree(grant):
+            chain = self._chain(g)
+            pools = [self._pool(pid) for pid in g.pools]
+            out.append({
+                "grant": g.gid, "parent": None if g.gid == grant.gid else g.parent,
+                "holder": g.holder, "ops": sorted(g.ops), "objects": sorted(g.objects),
+                "writes": sorted(g.writable) if "write" in g.ops else [],
+                "pins": dict(sorted(g.pins.items())), "recipients": sorted(g.recipients),
+                "endpoints": sorted(g.endpoints), "max_recipients": g.max_recipients,
+                "sends_left": min(p.available() for p in pools) if pools else None,
+                "expires_in": max(0.0, min(c.expires_at for c in chain) - now),
+                "status": self._lost_authority(g) or "active",
+            })
+        return {"chain": [c.holder for c in self._chain(grant)[:-1]], "grants": out}
+
+    @_locked
+    def effects(self, peer: str, token: str, after: str | None = None, limit: int = 100) -> dict:
+        """Every effect decision made under this handle, with outcome and reservation
+        (`effects.list`): its subtree's own, and approved effects its subtree requested."""
+        grant = self._held(peer, token, "effects.list")
+        if type(limit) is not int or not 1 <= limit <= 200 or not (
+                after is None or isinstance(after, str)):
+            self._deny("malformed", "schema", peer=peer, op="effects.list", grant=grant.gid)
+        mine = {g.gid for g in self._subtree(grant)}
+        listed = [e for e in self.journal.entries
+                  if e.get("kind") in ("send", "mail", "write")
+                  and (e.get("grant") in mine or e.get("requester_grant") in mine)]
+        if after is not None:
+            ids = [e["id"] for e in listed]
+            if after not in ids:  # unknown and out of lineage look the same
+                self._deny("denied", "unknown_decision", peer=peer, op="effects.list",
+                           grant=grant.gid)
+            listed = listed[ids.index(after) + 1:]
+        page = listed[:limit]
+        return {"effects": [self._effect_entry(e) for e in page],
+                "next": page[-1]["id"] if len(listed) > limit else None}
+
+    def _effect_entry(self, e: dict) -> dict:
+        did = e["id"]
+        entry = {"decision": did, "grant": e["grant"],
+                 "holder": (e.get("holders") or [None])[-1]}
+        if "requester_grant" in e:
+            entry["requester_grant"] = e["requester_grant"]
+            entry["holder"] = (e.get("requested_by") or [entry["holder"]])[-1]
+        if e.get("idem") is not None:
+            entry["idem"] = e["idem"]
+        if e["kind"] == "write":
+            found = self.db.execute("SELECT idem FROM write_ops WHERE decision = ?", (did,)).fetchone()
+            if found:
+                entry["idem"] = found[0]
+            outcome = self.journal.outcome(did)
+            return {**entry, "op": "obj.write", "target": e.get("object"),
+                    "status": outcome["status"] if outcome else "in_flight", "reservation": None}
+        row = self.db.execute("SELECT recipient, status FROM sends WHERE decision = ?",
+                              (did,)).fetchone()
+        status = row[1] if row else "in_flight"
+        status = "in_flight" if status == "intent" else status
+        op = "mail.send" if e["kind"] == "mail" else "http.send" if "http" in e else "dispatch.send"
+        reservation = {"in_flight": "held", "uncertain": "held", "accepted": "spent"}.get(
+            status, "released")
+        return {**entry, "op": op, "target": row[0] if row else None, "status": status,
+                "reservation": reservation}
 
     @_locked
     def read(self, peer: str, token: str, ref: str, version: int | None = None) -> tuple[int, bytes]:

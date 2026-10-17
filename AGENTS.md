@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D24 so far)
+docs/decisions.md  every decision, dated (D1–D25 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -55,7 +55,7 @@ gateway/
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
   tests/process/   tests across real processes, sandboxes, TLS, crashes
-  reports/         one short report per step (gateway-1 … gateway-23)
+  reports/         one short report per step (gateway-1 … gateway-24)
   protocol.md      the wire protocol, kept exact
 Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy mode), mac/, tests/, reports/
 ```
@@ -109,7 +109,7 @@ If a change would weaken any of these, stop and ask.
 4. **Test runs, leanly (Matt, 2026-10-17).**
    - **While working:** run only the test files the change touches.
    - **Planted bugs:** aim them at the risky lines, and run only the relevant files with `-x`.
-   - **Before committing:** one full run, plus the concurrency and process tests (`tests/process/`, `test_concurrency*`) **three times in a row**, since that's where flakes have shown up.
+   - **Before committing:** one full run, plus the process tests (`tests/process/`, which include `test_concurrency.py`) **three times in a row**, since that's where flakes have shown up.
    - **Speed:** if `python3-pytest-xdist` is installed, run with `-n auto`.
    - **Reviewing another agent's work:** run its suite once, in an isolated copy against the current gateway, rather than repeating its runs.
 5. **Write it down.**
@@ -145,7 +145,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
 
-- **Steps:** 23 are done, 574 tests pass, and every protection has a vulnerable build. Bosun has 181 tests.
+- **Steps:** 24 are done, 587 tests pass, and every protection has a vulnerable build. Bosun has 181 tests.
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

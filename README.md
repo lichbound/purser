@@ -10,29 +10,23 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-17):** Purser has 23 steps, 574 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (181 tests).
+> - **State (2026-10-17):** Purser has 24 steps, 587 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (181 tests).
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
 >   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac).
 > - **Last session:**
->   - [Review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md) (Codex) found five gateway bugs. [Step 22](gateway/reports/gateway-22-review-65-fixes.md) fixed them; a resend needs live authority (**D24**).
->   - [Step 23](gateway/reports/gateway-23-deadlines-durability-sender.md):
->     - HTTP and mail have real phase deadlines, and `hello` reports `effect_seconds`;
->     - versions are synced before they're recorded;
->     - the mail adapter renders from the configured sender.
->   - ChatGPT delivered **Bosun slice 4** (`6dd7d40`): work sized to its grants, one automatic replacement of a paused analyst on a shared model allowance (unresolved effects block it), and a read-only inspector. Claude reviewed it: the design holds, and it passes 181 tests against the step 23 gateway.
-> - **Follow-ups from the slice 4 review (Bosun, small):**
->   - read `hello`'s `effect_seconds` instead of hard-coding 90 s;
->   - the analyst estimate should count 2 × the HTTP timeout per call, since connect and reply each get one;
->   - the worker's 180 s effect wait now equals the gateway's 180 s bound and needs a margin.
-> - **Slice 4's requests to Purser** (decisions for Matt):
->   - a lineage-scoped, read-only `handle.describe` for an ancestor (the inspector can't describe worker-bound handles);
->   - lineage-scoped enumeration of effects (it can only query known operation IDs).
-> - **Waiting on Matt:**
->   - whether to adopt the leaner test policy: three runs only for concurrency and process tests, one full run otherwise, and parallel runs if `python3-pytest-xdist` is installed;
->   - the two requests above;
->   - the folder rename, whenever convenient.
+>   - [Review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md)'s five bugs were fixed in [step 22](gateway/reports/gateway-22-review-65-fixes.md) (**D24**: a resend needs live authority).
+>   - [Step 23](gateway/reports/gateway-23-deadlines-durability-sender.md): real phase deadlines and `effect_seconds` in `hello`; versions synced before they're recorded; the mail adapter's sender.
+>   - ChatGPT's **Bosun slice 4** was reviewed and approved.
+>   - Matt approved slice 4's requests as **D25**, built in [step 24](gateway/reports/gateway-24-lineage-view.md): `handle.tree` and `effects.list`, a holder's read-only view of its lineage.
+>   - **Lean test policy** (AGENTS.md): affected files while working; before committing, one full run plus the process tests three times.
+> - **With ChatGPT:** Bosun slice 5 ([brief](docs/bosun-chatgpt-prompt-5.md)).
+>   - Part A: timing from `hello`'s `effect_seconds`.
+>   - Part B: the inspector on `handle.tree` and `effects.list`, listing unassigned effects and blocking replacement on them.
+>
+>   It works in `Orchestrator/`; don't stage its in-progress files.
+> - **Waiting on Matt:** optionally installing `python3-pytest-xdist` in WSL for parallel runs. The folder rename, whenever convenient.
 > - **Next session:**
->   1. The Bosun follow-ups, here or by ChatGPT.
+>   1. Review slice 5 (its suite once, isolated, against the current gateway).
 >   2. Then, following review 65: confined Bosun workers; one typed connector with a status and receipt contract, then an SDK; a frozen version for outside review.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
