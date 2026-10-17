@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
@@ -17,8 +18,22 @@ from .client import encode, receive, transmit
 from .tls import certificate
 
 
+OBJECTS = ["input-a", "input-b", "draft-a", "draft-b", "report"]
+SUBJECT = "Purser + Bosun: your report"
+
+
 class DemoLab:
-    def __init__(self, directory, gateway, port=8742):
+    """The operator's lab. With `smtp_config`, mail goes out through a real mail server.
+
+    With `person`, the source authority belongs to a real person who pairs a
+    device (Touch ID) during setup instead of a fixture key. Their grant can mail
+    the configured sender address and their own inbox; the coordinator they
+    delegate to can mail only the sender address, so a report addressed to their
+    inbox needs their approval on the device.
+    """
+
+    def __init__(self, directory, gateway, port=8742, *, smtp_config=None, person=None,
+                 announce=print, pair_timeout=300):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_path = self.directory / "coordinator.json"
@@ -30,7 +45,8 @@ class DemoLab:
         self.serial, self.receiver = 0, None
         self.process = subprocess.Popen([sys.executable, "-m", "purser.broker_server", "--root", str(self.directory / "purser"),
             "--control-fd", str(child.fileno()), "--remote", "--remote-host", "0.0.0.0", "--remote-port", str(port),
-            "--clock", "real", "--tls-cert", str(cert), "--tls-key", str(key)], cwd=gateway,
+            "--clock", "real", "--tls-cert", str(cert), "--tls-key", str(key),
+            *(["--smtp-config", str(smtp_config)] if smtp_config else [])], cwd=gateway,
             pass_fds=(child.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         child.close()
         try:
@@ -45,6 +61,13 @@ class DemoLab:
                 self.command("store.create", object=object, data=encode(data))
             coordinator = Ed25519PrivateKey.generate()
             self.command("session.register", peer="coordinator", public_key=encode(coordinator.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))
+            if person:
+                reply, extra = self._real_person(person, smtp_config, announce, pair_timeout)
+                secret_file(config_path, {"address": f"127.0.0.1:{port}", "pin": pin, "peer": "coordinator",
+                    "key": encode(coordinator.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
+                    "parent": reply["result"]["handle"], **extra})
+                self.config_path = config_path
+                return
             # Fixture person owns the source; its key is never exported to Bosun.
             person_key = Ed25519PrivateKey.generate()
             self.command("human.register", peer="demo-person", public_key=encode(person_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))
@@ -71,6 +94,48 @@ class DemoLab:
         except BaseException:
             self.close()
             raise
+
+    def _real_person(self, person, smtp_config, announce, pair_timeout):
+        """Issue the person's grant, pair their device, then delegate to the coordinator."""
+        mail = json.loads(Path(smtp_config).read_text()) if smtp_config else {}
+        sender = mail.get("from", "accountant@example.test")
+        inbox = mail.get("demo_to", sender)
+        if inbox == sender:
+            raise ValueError("the demo needs demo_to to differ from the sender address")
+        source = self.command("issue_root", holder=person, ops=["derive", "read", "write", "send"],
+            objects=OBJECTS, recipients=sorted({sender, inbox}), expires_in=3600,
+            pools={person + "-mail": 5})["handle"]
+        window = self.command("pair.open", peer=person)
+        fp = window["certificate_sha256"]
+        announce("Gateway certificate fingerprint (compare on the Mac):")
+        announce("  " + " ".join(fp[i:i + 4] for i in range(0, 64, 4)))
+        announce(f"Pairing code for {person}: {window['code']}   (valid 5 minutes)")
+        announce("On the Mac: python3 purser_person.py pair --gateway <PC-LAN-IP>:8743 "
+                 f"--code {window['code']} --name {person}")
+        announce("Waiting for the Mac to pair...")
+        deadline = time.monotonic() + pair_timeout
+        while not any(e.get("kind") == "person_key" and e.get("peer") == person
+                      for e in self.command("journal")["entries"]):
+            if time.monotonic() > deadline:
+                raise TimeoutError("the pairing window closed; start the lab again")
+            time.sleep(1)
+        announce(f"Paired: the key for {person} is a passkey on the Mac.")
+        # The person's own tools on this machine delegate to the coordinator: it may mail
+        # only the sender address. Anything else needs the person's approval on the Mac.
+        local, attached = socket.socketpair()
+        self.command("peer.attach", fd=attached.fileno(), peer=person)
+        attached.close()
+        try:
+            transmit(local, {"v": 1, "id": "setup", "op": "handle.derive", "handle": source,
+                "args": {"for": "coordinator", "ops": ["derive", "read", "write", "send"],
+                    "objects": OBJECTS, "recipients": [sender], "expires_in": 3000,
+                    "idem": "demo-coordinator"}})
+            reply = receive(local)
+            if not reply["ok"]:
+                raise RuntimeError("demo delegation refused")
+        finally:
+            local.close()
+        return reply, {"grant_recipient": sender, "recipient": inbox, "subject": SUBJECT}
 
     def command(self, op, fd=None, **args):
         self.serial += 1

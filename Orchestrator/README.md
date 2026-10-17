@@ -118,6 +118,25 @@ The worker saves its own keys, assignment and audit database under `~/.bosun/mac
 
 For another run, use a fresh lab `--directory`, pass its configuration with coordinator `--config`, choose a fresh coordinator `--directory` and `--run`, and use the corresponding fresh Mac state. Local worker state defaults to a sibling of the coordinator runtime, keeping worker keys outside that runtime tree.
 
+## All together: Touch ID approval and real mail
+
+The same report, but the source authority belongs to **you**. Your Mac pairs as the person `matt` with Touch ID. The report is addressed to your own inbox, which is outside the agent's grant: the run may mail only your domain's sender address. So the sender asks for your approval, you approve on the Mac with Touch ID, and the report goes out through iCloud, with `report-v2` attached.
+
+It needs the mail config from `gateway/device/mail_config.py` (`~/.purser/icloud.json`), with `demo_to` (your inbox) different from `from` (your domain address). Copy `mac-demo.zip` (from `Orchestrator/.runtime/`) to the Mac and unzip it in `~/bosun-worker`. It holds `bosun/` and the current `purser_person.py`. Set up the venv as above if you haven't.
+
+1. **WSL:** `python3 -m bosun.remote_demo lab --directory /tmp/together/lab --smtp-config ~/.purser/icloud.json --person matt`
+
+   It prints a fingerprint and a pairing code (valid 5 minutes).
+2. **Windows:** the two forwarders, as above (8743 → 8742 and 8745 → 8744).
+3. **Mac:** `python3 purser_person.py pair --gateway <PC-LAN-IP>:8743 --code <code> --name matt`
+
+   Compare the fingerprint, type `yes`, and create the passkey with Touch ID. Then `python3 purser_person.py run` opens the approvals page; leave it open.
+4. **WSL, a second terminal:** `python3 -m bosun.remote_demo coordinator --config /tmp/together/lab/coordinator.json --directory /tmp/together/bosun --run together --public-host <PC-LAN-IP>`
+
+   This starts the 10-minute bundle window.
+5. **Copy** `\\wsl$\Ubuntu-24.04\tmp\together\bosun\analyst-b-bundle.json` to the Mac. **Mac:** `python3 -m bosun.worker --remote --bundle ~/analyst-b-bundle.json`
+6. When the coordinator says the report is ready, **approve it on the Mac's page** with Touch ID, within 5 minutes. The coordinator prints `Report state: complete`, and the report arrives in your inbox.
+
 ## Limits
 
 - Process separation keeps worker keys out of coordinator-owned state, ledger and runtime files. It does not isolate hostile programs sharing an OS account. OS permissions, code integrity and trustworthy launch configuration remain assumptions; these workers are not sandboxed.

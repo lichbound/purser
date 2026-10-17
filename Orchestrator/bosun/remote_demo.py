@@ -43,10 +43,18 @@ def coordinate(options):
                 raise TimeoutError("remote worker did not connect before demo deadline")
             time.sleep(0.25)
         workflow = Workflow(ledger, coordinator, workers)
-        workflow.create(options.run, Report(config["parent"]))
+        addressing = {k: config[k] for k in ("grant_recipient", "recipient", "subject") if k in config}
+        workflow.create(options.run, Report(config["parent"], **addressing))
         result = workflow.advance(options.run)
+        announced = False
         while result["state"] == "paused" and time.monotonic() < deadline:
-            time.sleep(0.25)
+            sender = next(s for s in result["steps"] if s["name"] == "sender")
+            if sender["effect"] == "waiting_approval" and not announced:
+                print(f"The report is ready. Mailing {addressing.get('recipient', 'it')} is outside "
+                      "the agent's grant: approve it on the Mac's approvals page with Touch ID "
+                      "(within 5 minutes).", flush=True)
+                announced = True
+            time.sleep(1)
             result = workflow.advance(options.run)
         print(f"Report state: {result['state']}", flush=True)
         print(f"Verified artifacts: {len(result['artifacts'])}", flush=True)
@@ -70,6 +78,8 @@ def main():
     lab.add_argument("--directory", type=Path, default=DEFAULT / "lab")
     lab.add_argument("--gateway", type=Path, default=Path(__file__).resolve().parents[2] / "gateway")
     lab.add_argument("--port", type=int, default=8742)
+    lab.add_argument("--smtp-config", type=Path, help="deliver through a real mail server")
+    lab.add_argument("--person", help="a real person who pairs a device during setup (e.g. matt)")
     coordinator = commands.add_parser("coordinator")
     coordinator.add_argument("--config", type=Path, default=DEFAULT / "lab" / "coordinator.json")
     coordinator.add_argument("--directory", type=Path, default=DEFAULT / "bosun")
@@ -83,7 +93,9 @@ def main():
     options = parser.parse_args()
     if options.command == "lab":
         from .lab import DemoLab
-        target = DemoLab(options.directory, options.gateway, options.port)
+        target = DemoLab(options.directory, options.gateway, options.port,
+                         smtp_config=options.smtp_config, person=options.person,
+                         announce=lambda line: print(line, flush=True))
         try:
             print(f"Coordinator configuration: {target.config_path.resolve()}", flush=True)
             print("Lab ready; effects go to the independent local receiver. Ctrl-C stops it.", flush=True)
