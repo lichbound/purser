@@ -137,6 +137,11 @@ It needs the mail config from `gateway/device/mail_config.py` (`~/.purser/icloud
 5. **Copy** `\\wsl$\Ubuntu-24.04\tmp\together\bosun\analyst-b-bundle.json` to the Mac. **Mac:** `python3 -m bosun.worker --remote --bundle ~/analyst-b-bundle.json`
 6. When the coordinator says the report is ready, **approve it on the Mac's page** with Touch ID, within 5 minutes. The coordinator prints `Report state: complete`, and the report arrives in your inbox.
 
+**Run for real, 2026-10-16.** The full flow arrived in Matt's inbox:
+- the analysts summarized the notes with Gemini through Purser, one on his Mac, neither holding the key;
+- Matt approved the exact email with Touch ID on the Mac;
+- Purser delivered it through iCloud from his custom domain, once.
+
 ## Analysts that think: Gemini through Purser
 
 Add a model, and the analysts stop upper-casing. Each one reads its notes, asks Gemini for a short summary, and writes that as its draft. **The workers never hold the API key**, the Mac one included. The gateway keeps it and adds it to each call. Each analyst's grant allows `http` to exactly one endpoint (`POST .../v1beta/models/<model>:generateContent`), with its own call budget, separate from the report's single send. The inputs become two short sets of Q3 notes, sales and support, so there's something to summarize.
