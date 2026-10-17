@@ -98,9 +98,10 @@ class FakeGemini:
 
 @pytest.fixture
 def gemini():
-    # Slower than the HTTP tool's 5 s default (Matt's first model run), and two turns of it
-    # outlast the coordinator's old 20 s wait for a worker's reply (his first agent run).
-    g = FakeGemini(delay=12.0)
+    # Slower than the HTTP tool's 5 s default (Matt's first model run); two turns of it
+    # outlast the coordinator's old 20 s wait for a worker's reply (his first agent run);
+    # and one turn outlasts the worker's old 15 s wait for Purser's reply (his third).
+    g = FakeGemini(delay=18.0)
     yield g
     g.close()
 
