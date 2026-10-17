@@ -55,8 +55,10 @@ class DemoLab:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_path = self.directory / "coordinator.json"
-        if config_path.exists():
-            raise ValueError("choose a fresh lab directory; existing identities are never reset")
+        if config_path.exists() or (self.directory / "purser").exists():
+            raise ValueError(f"{self.directory} already holds a lab (perhaps from an attempt that "
+                             f"stopped partway). Remove it (rm -rf {self.directory}) or choose "
+                             "another --directory; existing identities are never reset.")
         cert, key, pin = certificate(self.directory / "gateway-tls")
         self.control, child = socket.socketpair()
         self.control.settimeout(15)
@@ -177,7 +179,7 @@ class DemoLab:
             socket.send_fds(self.control, [b"F"], [fd])
         reply = receive(self.control)
         if not reply.get("ok"):
-            raise RuntimeError("demo lab control refused: " + op)
+            raise RuntimeError(f"demo lab control refused: {op}: {reply.get('error')}")
         return reply["result"]
 
     def _receive_mail(self):

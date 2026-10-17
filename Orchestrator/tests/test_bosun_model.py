@@ -185,3 +185,11 @@ def test_only_analysts_get_a_model(tmp_path):
     state = WorkerState(tmp_path, Described(grants()))
     with pytest.raises(RecoveryRequired):
         state.assign("c-1", {**assignment(), "role": "assembler"})
+
+
+def test_a_lab_directory_left_by_a_partial_attempt_is_refused_clearly(tmp_path):
+    """Matt's run: an attempt stopped after creating the store, before writing its config."""
+    root = Path(__file__).resolve().parents[1]
+    (tmp_path / "lab" / "purser" / "store").mkdir(parents=True)
+    with pytest.raises(ValueError, match="rm -rf"):
+        DemoLab(tmp_path / "lab", root.parent / "gateway", port=0)
