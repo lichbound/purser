@@ -10,7 +10,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-17):** Purser has 24 steps, 587 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (181 tests).
+> - **State (2026-10-17):** Purser has 24 steps, 587 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (205 tests).
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
 >   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac).
 > - **Last session:**
@@ -19,14 +19,13 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - ChatGPT's **Bosun slice 4** was reviewed and approved.
 >   - Matt approved slice 4's requests as **D25**, built in [step 24](gateway/reports/gateway-24-lineage-view.md): `handle.tree` and `effects.list`, a holder's read-only view of its lineage.
 >   - **Lean test policy** (AGENTS.md): affected files while working; before committing, one full run plus the process tests three times.
-> - **With ChatGPT:** Bosun slice 5 ([brief](docs/bosun-chatgpt-prompt-5.md)).
->   - Part A: timing from `hello`'s `effect_seconds`.
->   - Part B: the inspector on `handle.tree` and `effects.list`, listing unassigned effects and blocking replacement on them.
->
->   It works in `Orchestrator/`; don't stage its in-progress files.
+>   - ChatGPT's **Bosun slice 5** (`813c33d`) was reviewed and approved. It passes 205 tests, run isolated against the step 24 gateway.
+>     - **Timing:** from `hello`'s `effect_seconds`, with explicit queue and network margins.
+>     - **The run cap:** kept at 3,600 s, refusing oversized work (six model calls fit at 180 s per call).
+>     - **The inspector:** on `handle.tree` and `effects.list`. An effect Bosun never assigned is listed as unassigned and blocks replacement.
 > - **Waiting on Matt:** optionally installing `python3-pytest-xdist` in WSL for parallel runs. The folder rename, whenever convenient.
 > - **Next session:**
->   1. Review slice 5 (its suite once, isolated, against the current gateway).
+>   1. A real two-machine rerun (`bosun.easy`). Timing, recovery, and the inspector changed since the last real run, and the tests use stand-ins.
 >   2. Then, following review 65: confined Bosun workers; one typed connector with a status and receipt contract, then an SDK; a frozen version for outside review.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.

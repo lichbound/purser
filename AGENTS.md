@@ -145,7 +145,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
 
-- **Steps:** 24 are done, 587 tests pass, and every protection has a vulnerable build. Bosun has 181 tests.
+- **Steps:** 24 are done, 587 tests pass, and every protection has a vulnerable build. Bosun has 205 tests.
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.
