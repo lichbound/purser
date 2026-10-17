@@ -51,7 +51,8 @@ class DemoLab:
     """
 
     def __init__(self, directory, gateway, port=8742, *, smtp_config=None, person=None,
-                 announce=print, pair_timeout=300, model_config=None):
+                 announce=print, pair_timeout=300, model_config=None, on_pairing=None):
+        self.on_pairing = on_pairing  # called with (code, fingerprint) when the window opens
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_path = self.directory / "coordinator.json"
@@ -142,6 +143,8 @@ class DemoLab:
             pools={person + "-effects": 10})["handle"]
         window = self.command("pair.open", peer=person)
         fp = window["certificate_sha256"]
+        if self.on_pairing:
+            self.on_pairing(window["code"], fp)
         announce("Gateway certificate fingerprint (compare on the Mac):")
         announce("  " + " ".join(fp[i:i + 4] for i in range(0, 64, 4)))
         announce(f"Pairing code for {person}: {window['code']}   (valid 5 minutes)")

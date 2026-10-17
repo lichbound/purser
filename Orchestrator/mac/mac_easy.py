@@ -1,0 +1,90 @@
+"""The Mac side of the demo: pair, open the approvals page, run the remote worker.
+
+Started by start.sh with the kit folder (iCloud Drive/Documents/Purser/kit).
+It copies the code out of iCloud, waits for the PC's pairing details, pairs
+(you create the passkey with Touch ID), opens the approvals page, then waits
+for the worker bundle, moves it out of iCloud, and starts the worker.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+FRESH = 600  # seconds: older pairing details are from an earlier run
+
+
+def say(line: str) -> None:
+    print(line, flush=True)
+
+
+def wait_for(path: Path, what: str, check=lambda data: True) -> dict:
+    say(f"Waiting for {what} ({path.name} in iCloud Drive)...")
+    while True:
+        if path.exists():
+            try:
+                data = json.loads(path.read_text())
+                if check(data):
+                    return data
+            except (ValueError, OSError):
+                pass  # still syncing
+        time.sleep(1)
+
+
+def main() -> None:
+    if not ssl.HAS_TLSv1_3:
+        sys.exit(f"This Python ({ssl.OPENSSL_VERSION}) can't do TLS 1.3. Use Homebrew's python3.")
+    kit = Path(sys.argv[1])
+    share = kit.parent
+    home = Path.home() / ".purser-kit"
+    code = home / "code"
+    if code.exists():
+        shutil.rmtree(code)
+    shutil.copytree(kit, code)  # run from a local copy, not the synced folder
+    sys.path.insert(0, str(code))
+    import purser_person
+
+    pairing = wait_for(share / "pairing.json", "the PC to start",
+                       lambda d: time.time() - d.get("created", 0) < FRESH)
+    pem, seen = purser_person.fetch_certificate(pairing["gateway"])
+    if seen != pairing["fingerprint"]:
+        sys.exit("The gateway's certificate doesn't match the one the PC published. Not pairing.")
+    say(f"Gateway {pairing['gateway']} verified. Create your passkey with Touch ID in the browser.")
+    device = purser_person.Device({"person": pairing["person"]})
+    device.serve()
+    webbrowser.open(purser_person.ORIGIN)
+    state = device.pair(pairing["gateway"], pairing["code"], pem, pairing["person"])
+    purser_person.save(state)
+    say(f"Paired as {state['peer']}. The approvals page is open: leave it there.")
+    webbrowser.open(purser_person.ORIGIN)
+
+    run = pairing["run"]
+    bundle = wait_for(share / "bundle.json", "the worker's bundle",
+                      lambda d: d.get("peer", "").startswith(run + "_"))
+    local = home / "bundle.json"
+    fd = os.open(local, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(bundle, f)
+    (share / "bundle.json").unlink(missing_ok=True)  # one-time secret: out of iCloud now
+    state_dir = Path.home() / ".bosun" / bundle["peer"]
+    worker = subprocess.Popen([sys.executable, "-m", "bosun.worker", "--remote", "--bundle", str(local),
+                               "--state", str(state_dir)], cwd=code)
+    say("Worker started. When the report is ready, approve it on the approvals page "
+        "with Touch ID. Ctrl-C here when you're done.")
+    try:
+        worker.wait()
+    except KeyboardInterrupt:
+        worker.terminate()
+        worker.wait()
+        say("Stopped.")
+
+
+if __name__ == "__main__":
+    main()

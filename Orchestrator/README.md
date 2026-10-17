@@ -118,6 +118,38 @@ The worker saves its own keys, assignment and audit database under `~/.bosun/mac
 
 For another run, use a fresh lab `--directory`, pass its configuration with coordinator `--config`, choose a fresh coordinator `--directory` and `--run`, and use the corresponding fresh Mac state. Local worker state defaults to a sibling of the coordinator runtime, keeping worker keys outside that runtime tree.
 
+## The easy way: one command on each machine
+
+Everything below, run with one command per machine. Files pass between them through iCloud Drive (`Documents/Purser`).
+
+**PC, in WSL, from `Orchestrator/`:**
+```bash
+python3 -m bosun.easy
+```
+It runs the full flow:
+1. finds the PC's network address and starts the two Windows forwarders;
+2. starts the lab with you as `matt`, real mail (`~/.purser/icloud.json`), and the model (`~/.purser/gemini.json`, if present);
+3. puts the Mac's code in `Documents/Purser/kit` and the pairing details in `Documents/Purser`;
+4. after you pair, starts the coordinator and drops the worker's bundle there too.
+
+When the run ends, it stops everything and deletes the pairing details and the bundle. Every run gets fresh names.
+
+**Mac:**
+```bash
+sh ~/Documents/Purser/kit/start.sh
+```
+Without Desktop & Documents syncing, the folder is `~/Library/Mobile Documents/com~apple~CloudDocs/Documents/Purser/kit/start.sh`.
+
+The first run sets up `~/.purser-kit` (it needs Homebrew's Python with OpenSSL). The script then:
+1. copies the code out of iCloud;
+2. waits for the PC, checks the gateway's certificate against the published fingerprint, and opens the browser so you create the passkey with Touch ID;
+3. opens the approvals page;
+4. takes the bundle out of iCloud the moment it syncs, and starts the worker.
+
+Approve the report on the page when it appears. Then check your inbox.
+
+**One trade-off:** the pairing code, the gateway fingerprint, and the bundle travel through your iCloud Drive. They're single-use, expire within minutes, and are deleted once used. The Mac trusts the fingerprint because it came through your iCloud, instead of you comparing it by eye, so this mode rests on your iCloud account's security.
+
 ## All together: Touch ID approval and real mail
 
 The same report, but the source authority belongs to **you**. Your Mac pairs as the person `matt` with Touch ID. The report is addressed to your own inbox, which is outside the agent's grant: the run may mail only your domain's sender address. So the sender asks for your approval, you approve on the Mac with Touch ID, and the report goes out through iCloud, with `report-v2` attached.

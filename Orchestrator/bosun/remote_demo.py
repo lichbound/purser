@@ -28,8 +28,12 @@ def coordinate(options):
         remote = prepare_bundle(ledger, coordinator, server, options.run, config["parent"], "analyst_b", bundle,
             gateway_address=f"{options.public_host}:{options.gateway_public_port}",
             channel_address=f"{options.public_host}:{options.channel_public_port or server.port}")
-        print(f"Remote worker bundle: {bundle.resolve()}", flush=True)
-        print("Copy this secret file to the worker, chmod 600, then run bosun.worker --remote --bundle FILE.", flush=True)
+        if getattr(options, "bundle_copy", None):  # e.g. a synced folder the worker's machine reads
+            options.bundle_copy.write_bytes(bundle.read_bytes())
+            print("The worker's bundle is in the shared folder; the Mac picks it up.", flush=True)
+        else:
+            print(f"Remote worker bundle: {bundle.resolve()}", flush=True)
+            print("Copy this secret file to the worker, chmod 600, then run bosun.worker --remote --bundle FILE.", flush=True)
         worker_directory = options.worker_directory or directory.with_name(directory.name + "-workers")
         if worker_directory.resolve().is_relative_to(directory.resolve()):
             raise ValueError("worker state must be outside the coordinator runtime")
