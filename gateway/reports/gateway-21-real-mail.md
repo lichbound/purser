@@ -31,6 +31,10 @@
   - **The message:** no dot-stuffing; the configured sender ignored; `Message-ID` ignoring the sender's domain.
 - **The demo was rehearsed** against the local server. Answering `no` sends nothing. Answering `send` sends exactly one message from the configured sender to the configured inbox, then shows `budget_exhausted` and `out_of_scope`. The password appears nowhere in the output.
 
+## The first real send
+
+**2026-10-16: Matt ran `device/mail_demo.py`, and the mail arrived** in his inbox, from his iCloud+ custom-domain address, through iCloud's mail server. A sandboxed agent sent it under a grant for one message to one address, without ever seeing the mail password.
+
 ## Limits
 
 - **Uncertain stays uncertain.** Checking the account's Sent folder over IMAP could settle it; that isn't built.
