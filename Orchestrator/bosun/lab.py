@@ -66,7 +66,10 @@ class DemoLab:
         self.process = subprocess.Popen([sys.executable, "-m", "purser.broker_server", "--root", str(self.directory / "purser"),
             "--control-fd", str(child.fileno()), "--remote", "--remote-host", "0.0.0.0", "--remote-port", str(port),
             "--clock", "real", "--tls-cert", str(cert), "--tls-key", str(key),
-            *(["--smtp-config", str(smtp_config)] if smtp_config else [])], cwd=gateway,
+            *(["--smtp-config", str(smtp_config)] if smtp_config else []),
+            # A thinking model can take well over the HTTP tool's default 5 s to answer;
+            # past the timeout a call is uncertain (it may have run, and been charged).
+            *(["--http-timeout", "90"] if model_config else [])], cwd=gateway,
             pass_fds=(child.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         child.close()
         try:
