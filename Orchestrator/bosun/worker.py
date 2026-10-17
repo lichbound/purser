@@ -45,7 +45,11 @@ def identity(directory, config):
     if path.exists():
         saved = json.loads(path.read_text())
         if any(saved[n] != config[n] for n in ("address", "pin", "peer")):
-            raise ValueError("worker identity configuration changed")
+            raise ValueError(
+                f"{directory} holds this worker's identity for another gateway or run "
+                f"(it was made for {saved['address']}). It can't be reused with this bundle. "
+                f"If that run is finished, delete it (rm -rf {directory}) or pass --state "
+                f"with a new directory, then run this again.")
     else:
         key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         saved = {n: config[n] for n in ("address", "pin", "peer", "code")}
@@ -220,6 +224,8 @@ def main():
             remote(options)
         except KeyboardInterrupt:
             say("Stopped. Worker state is kept for reconnecting to the same run.")
+        except (ValueError, RecoveryRequired) as exc:
+            raise SystemExit(f"Worker stopped: {exc}") from None
         return
     if options.fd is None or options.state is None:
         parser.error("local worker requires --fd and --state")

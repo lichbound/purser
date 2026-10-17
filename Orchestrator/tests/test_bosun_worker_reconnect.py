@@ -115,3 +115,18 @@ def test_newer_cryptography_uses_the_utc_fields(tmp_path, monkeypatch):
 
     monkeypatch.setattr(x509, "load_der_x509_certificate", lambda der: Newer(real_load(der)))
     test_the_right_certificate_connects_without_deprecation_warnings(tmp_path)
+
+
+def test_a_leftover_identity_says_what_to_do(tmp_path):
+    """Matt's second Mac run: state from the first lab met a bundle for a new lab."""
+    import json
+    from bosun.worker import identity
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "identity.json").write_text(json.dumps(
+        {"address": "192.168.0.160:8743", "pin": "a" * 64, "peer": "mac-report_analyst_b",
+         "code": None, "key": "", "pending": False}))
+    with pytest.raises(ValueError) as exc:
+        identity(state, {"address": "192.168.0.160:8743", "pin": "b" * 64,
+                         "peer": "mac-report_analyst_b", "code": "pi_x"})
+    assert f"rm -rf {state}" in str(exc.value) and "--state" in str(exc.value)
