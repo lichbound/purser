@@ -32,10 +32,13 @@ class FakeGemini:
     the call (Gemini 3 needs it echoed back). Turn 2: calls finish with a summary built
     from what it read. `mode` changes that: "rogue" first asks for a document it wasn't
     offered; "never_finish" keeps asking to read; "text" answers in plain text.
+    `busy` lists which requests (counting from 1, across both agents) get a 503, the
+    "high demand" reply Gemini gave on Matt's second agent run; "always" means every one
+    after the first.
     """
 
-    def __init__(self, delay=0.0, mode="normal"):
-        self.calls, self.delay, self.mode = [], delay, mode
+    def __init__(self, delay=0.0, mode="normal", busy=()):
+        self.calls, self.delay, self.mode, self.busy = [], delay, mode, busy
         self.signatures_echoed = []
         service = self
 
@@ -48,10 +51,15 @@ class FakeGemini:
                 service.calls.append({"path": self.path, "key": self.headers.get("x-goog-api-key"),
                                       "body": body})
                 time.sleep(service.delay)
-                answer = {"candidates": [{"content": {"role": "model",
-                                                      "parts": service.turn(body)}}]}
+                n = len(service.calls)
+                if (n > 1 if service.busy == "always" else n in service.busy):
+                    status, answer = 503, {"error": {"code": 503, "status": "UNAVAILABLE",
+                                                     "message": "This model is currently experiencing high demand."}}
+                else:
+                    status, answer = 200, {"candidates": [{"content": {"role": "model",
+                                                                       "parts": service.turn(body)}}]}
                 out = json.dumps(answer).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
@@ -235,11 +243,12 @@ def test_a_lab_directory_left_by_a_partial_attempt_is_refused_clearly(tmp_path):
 
 # ---- a model that misbehaves -----------------------------------------------------
 
-def run_flow(tmp_path, gemini, timeout=60):
+def run_flow(tmp_path, gemini, timeout=60, calls=None):
     """The demo lab, coordinator, and a remote worker, against `gemini`. Returns what happened."""
     root = Path(__file__).resolve().parents[1]
     model_config = tmp_path / "gemini.json"
-    model_config.write_text(json.dumps({"api_key": KEY, "model": MODEL, "base": gemini.base}))
+    model_config.write_text(json.dumps({"api_key": KEY, "model": MODEL, "base": gemini.base,
+                                        **({"calls": calls} if calls else {})}))
     model_config.chmod(0o600)
     lab = DemoLab(tmp_path / "lab", root.parent / "gateway", port=0, model_config=model_config)
     coordinator = worker = None
@@ -256,12 +265,14 @@ def run_flow(tmp_path, gemini, timeout=60):
             time.sleep(0.05)
         worker = subprocess.Popen([sys.executable, "-m", "bosun.worker", "--remote", "--bundle", str(bundle),
             "--state", str(tmp_path / "mac-worker")], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = time.monotonic()
         stdout, _ = coordinator.communicate(timeout=timeout + 30)
+        elapsed = time.monotonic() - started
         worker.terminate()
         worker_out, _ = worker.communicate(timeout=10)
         report = tmp_path / "lab" / "purser" / "store" / "objects" / "report" / "2.data"
         mail = tmp_path / "lab" / "receiver.jsonl"
-        return {"stdout": stdout.decode(), "worker": worker_out.decode(),
+        return {"stdout": stdout.decode(), "worker": worker_out.decode(), "elapsed": elapsed,
                 "report": report.read_text() if report.exists() else None,
                 "mail": [json.loads(x) for x in mail.read_text().splitlines()] if mail.exists() else []}
     finally:
@@ -275,13 +286,39 @@ def run_flow(tmp_path, gemini, timeout=60):
 def test_an_agent_that_never_finishes_stops_at_its_budget(tmp_path):
     g = FakeGemini(mode="never_finish")
     try:
-        got = run_flow(tmp_path, g, timeout=15)
+        got = run_flow(tmp_path, g, timeout=120)
     finally:
         g.close()
     assert "Report state: paused" in got["stdout"]
     assert "without finishing" in got["stdout"]
     assert len(g.calls) == 4  # the first analyst's budget, used once; replays cost nothing
     assert got["mail"] == []
+    assert got["elapsed"] < 90  # it gave up and said why, rather than waiting out the deadline
+
+
+def test_a_busy_model_is_retried_within_the_budget(tmp_path):
+    g = FakeGemini(busy={2})  # the first agent's second turn: 503, then fine
+    try:
+        got = run_flow(tmp_path, g)
+    finally:
+        g.close()
+    assert "Report state: complete" in got["stdout"]
+    assert len(g.calls) == 5  # 2 + 1 retry, then 2 for the other agent
+    assert g.calls[1]["body"] == g.calls[2]["body"]  # the same turn, asked again
+    assert len(got["mail"]) == 1
+
+
+def test_a_model_that_stays_busy_pauses_and_the_coordinator_says_so(tmp_path):
+    # Matt's second agent run: a 503 replayed from the record on every retry, ~250 times.
+    g = FakeGemini(busy="always")
+    try:
+        got = run_flow(tmp_path, g, timeout=300, calls=2)
+    finally:
+        g.close()
+    assert "Report state: paused" in got["stdout"]
+    assert "Last problem: the model stayed busy (HTTP 503)" in got["stdout"]
+    assert len(g.calls) == 2  # retries by the coordinator replay; they don't call the model
+    assert got["elapsed"] < 90 and got["mail"] == []
 
 
 def test_an_agent_asking_for_more_than_it_was_offered_is_refused_and_carries_on(tmp_path):

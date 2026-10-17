@@ -113,6 +113,11 @@ AGENT_SYSTEM = (
     "concern instead. You have at most {calls} turns, so read what you need in few turns.")
 
 
+# Model replies worth retrying: the service is busy or briefly down, not refusing the request.
+TRANSIENT = {429, 500, 502, 503, 504}
+RETRY_SECONDS = (5, 15, 30)
+
+
 def agent_worker(state, a, args, context, read, write):
     """An agent loop: the model chooses which documents to read, then hands in its section.
 
@@ -120,6 +125,8 @@ def agent_worker(state, a, args, context, read, write):
     pinned versions) and finish (the draft). It holds no model key: Purser adds it to each call
     and redacts it from replies. Each turn is one model call with its own operation ID, within
     the assignment's budget; on a reconnect, answered turns replay from the worker's record.
+    A busy model (429, 5xx) costs a call, not a turn: the same turn is retried as the next
+    numbered call after a pause, so replays stay deterministic.
     """
     m = a["model"]
     url = m["endpoint"].split(" ", 1)[1]
@@ -137,13 +144,24 @@ def agent_worker(state, a, args, context, read, write):
         f"Documents available: {', '.join(sorted(docs))}. Write your section of the report."}]}]
     say(f"Agent {role} starting: {len(docs)} documents, at most {m['calls']} model turns "
         "(through Purser; this worker has no API key).")
-    for turn in range(1, m["calls"] + 1):
+    turn, busy = 0, 0
+    for call_number in range(1, m["calls"] + 1):
+        if not busy:
+            turn += 1
         body = json.dumps({"systemInstruction": system, "contents": contents, "tools": tools}).encode()
-        idem = f"{a['idem']}:model:{turn}"
+        idem = f"{a['idem']}:model:{call_number}"
+        if busy and not state.answered(idem):  # a replayed retry needs no pause
+            pause = RETRY_SECONDS[min(busy, len(RETRY_SECONDS)) - 1]
+            say(f"Turn {turn}: the model is busy; retrying in {pause} s.")
+            time.sleep(pause)
         r = state.invoke(idem, "http.send", a["handles"]["model"], {
             "method": "POST", "url": url, "headers": {"content-type": "application/json"},
             "body": encode(body), "idem": idem}, context)
         response = r.get("response") or {}
+        if r.get("status") == "accepted" and response.get("status") in TRANSIENT:
+            busy += 1
+            continue
+        busy = 0
         if r.get("status") != "accepted" or response.get("service") != "succeeded":
             raise RecoveryRequired(f"model call {r.get('status')}: HTTP {response.get('status')}")
         try:
@@ -173,6 +191,9 @@ def agent_worker(state, a, args, context, read, write):
                 result = {"error": "not an available tool or document"}
             results.append({"functionResponse": {"name": name, "response": result}})
         contents.append({"role": "user", "parts": results})
+    if busy:
+        raise RecoveryRequired(f"the model stayed busy (HTTP {response.get('status')}); "
+                               f"the agent used its {m['calls']} model calls")
     raise RecoveryRequired(f"the agent used its {m['calls']} model turns without finishing")
 
 

@@ -190,6 +190,11 @@ class WorkerState:
                     raise RecoveryRequired("mail/request operation ID differs from assignment")
         return a
 
+    def answered(self, command):
+        """Whether this command already has a recorded reply (a replay returns it at once)."""
+        row = self.db.execute("SELECT state FROM commands WHERE id=?", (command,)).fetchone()
+        return bool(row and row["state"] == "done")
+
     def invoke(self, command, op, handle, args, context):
         try:
             a = self.authorize(op, handle, args, context)

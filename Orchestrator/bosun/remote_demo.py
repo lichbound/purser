@@ -15,6 +15,10 @@ from .workflow import Report, Workflow
 DEFAULT = Path("/tmp/bosun-remote-demo")
 
 
+# Pauses that aren't waiting for the person are retried this often (seconds), then reported.
+PAUSE_RETRIES = (2, 5, 10)
+
+
 def coordinate(options):
     config = read_bundle(options.config)
     coordinator = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]))
@@ -56,15 +60,24 @@ def coordinate(options):
                 addressing[k] = tuple(addressing[k])
         workflow.create(options.run, Report(config["parent"], **addressing))
         result = workflow.advance(options.run)
-        announced = False
+        announced, retries = False, 0
         while result["state"] == "paused" and time.monotonic() < deadline:
             sender = next(s for s in result["steps"] if s["name"] == "sender")
-            if sender["effect"] == "waiting_approval" and not announced:
-                print(f"The report is ready. Mailing {addressing.get('recipient', 'it')} is outside "
-                      "the agent's grant: approve it on the Mac's approvals page with Touch ID "
-                      "(within 5 minutes).", flush=True)
-                announced = True
-            time.sleep(1)
+            if sender["effect"] == "waiting_approval":
+                if not announced:
+                    print(f"The report is ready. Mailing {addressing.get('recipient', 'it')} is outside "
+                          "the agent's grant: approve it on the Mac's approvals page with Touch ID "
+                          "(within 5 minutes).", flush=True)
+                    announced = True
+                time.sleep(1)
+            else:
+                # Anything else may be passing (a remote reconnecting), or may not (a worker's
+                # recorded failure replays the same way every time): a few spaced tries, then stop.
+                if retries >= len(PAUSE_RETRIES):
+                    break
+                print(f"Paused: {workflow.last_pause}; trying again in {PAUSE_RETRIES[retries]} s.", flush=True)
+                time.sleep(PAUSE_RETRIES[retries])
+                retries += 1
             result = workflow.advance(options.run)
         print(f"Report state: {result['state']}", flush=True)
         if result["state"] != "complete":
