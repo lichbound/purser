@@ -179,8 +179,8 @@ def test_composition_mismatch_is_cancelled_before_handoff(mw, monkeypatch):
     w = mw()
     real = mail.compose
 
-    def leaky(req, files, did):
-        return real(req, files, did).replace(b"To: ", f"Cc: {STRANGER}\r\nTo: ".encode(), 1)
+    def leaky(req, files, did, *sender):
+        return real(req, files, did, *sender).replace(b"To: ", f"Cc: {STRANGER}\r\nTo: ".encode(), 1)
 
     monkeypatch.setattr(mail, "compose", leaky)
     assert denied(send_mail, w).reason == "compose_mismatch"

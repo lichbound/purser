@@ -68,6 +68,22 @@ Below the approvals, the page lists your devices:
 - **Add a device** (Touch ID) shows a pairing code for your next device, with the gateway's fingerprint. No operator is involved. On the new device, run `pair` with that code.
 - **Remove** (Touch ID) stops a device at once: its connection closes, it can't speak for you or decide anything, and approvals it gave that haven't been used are voided.
 
+## Real mail from your own domain (iCloud+)
+
+Purser can deliver through a real mail server. For an iCloud+ custom domain:
+
+1. **Create an app-specific password** at appleid.apple.com, under Sign-In and Security, App-Specific Passwords. Name it "Purser". You can revoke it there any time.
+2. **In WSL, from the `gateway` folder:**
+   ```bash
+   python3 device/mail_config.py
+   ```
+   It asks for your iCloud sign-in name, the app-specific password (not shown as you type), the address to send from (your custom-domain address), and one of your own inboxes for the demo. It writes `~/.purser/icloud.json`, readable only by you. If iCloud refuses the sign-in name, run it again with just the part before the `@`.
+3. **Send one real mail:**
+   ```bash
+   python3 device/mail_demo.py
+   ```
+   It shows the sender, recipient, and subject, and sends nothing until you type `send`. A sandboxed agent then sends that one message through iCloud. It also shows that a second message is over budget and that a message to anyone else is out of scope; neither reaches iCloud.
+
 ## Afterwards
 
 - Stop the forwarder (Ctrl-C) and the demo (Enter).

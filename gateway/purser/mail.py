@@ -126,15 +126,22 @@ def normalize_fields(to, cc, bcc, subject, body, check_subject: bool = True) -> 
     return to, cc, bcc, subject, body
 
 
-def compose(req: MailRequest, attachments: list[tuple[str, int, bytes]], message_id: str) -> bytes:
+def message_id_header(message_id: str, sender: str = FROM) -> str:
+    """The Message-ID: the decision ID, at the sender's domain (gateway.invalid in the lab)."""
+    domain = "gateway.invalid" if sender == FROM else sender.split("@", 1)[1]
+    return f"<{message_id}@{domain}>"
+
+
+def compose(req: MailRequest, attachments: list[tuple[str, int, bytes]], message_id: str,
+            sender: str = FROM) -> bytes:
     """Build the message. There is no Bcc header; Bcc exists only in the envelope."""
     msg = EmailMessage(policy=email.policy.SMTP)
-    msg["From"] = FROM
+    msg["From"] = sender
     msg["To"] = ", ".join(req.to)
     if req.cc:
         msg["Cc"] = ", ".join(req.cc)
     msg["Subject"] = req.subject
-    msg["Message-ID"] = f"<{message_id}@gateway.invalid>"
+    msg["Message-ID"] = message_id_header(message_id, sender)
     msg.set_content(req.body)
     for object_id, version, data in attachments:
         msg.add_attachment(data, maintype="application", subtype="octet-stream",
@@ -153,14 +160,14 @@ def header_recipients(raw: bytes) -> set[str]:
     return found
 
 
-def verify(raw: bytes, req: MailRequest, message_id: str) -> str | None:
+def verify(raw: bytes, req: MailRequest, message_id: str, sender: str = FROM) -> str | None:
     """Re-read the composed message; return a problem, or None if it matches the request."""
     msg = BytesParser(policy=email.policy.default).parsebytes(raw)
     if msg.get_all("Bcc") or msg.get_all("Resent-To") or msg.get_all("Resent-Bcc"):
         return "unexpected recipient header"
     if header_recipients(raw) != set(req.to + req.cc):
         return "header recipients differ from the request"
-    if msg["Message-ID"] != f"<{message_id}@gateway.invalid>":
+    if msg["Message-ID"] != message_id_header(message_id, sender):
         return "message ID differs"
     return None
 
@@ -177,7 +184,7 @@ def _same_text(a: str, b: str) -> bool:
 
 
 def verify_full(raw: bytes, req: MailRequest, files: list[tuple[str, int, bytes]],
-                message_id: str) -> str | None:
+                message_id: str, sender: str = FROM) -> str | None:
     """Check every part of a rendered message against the request.
 
     Used on any message the broker didn't compose itself (an untrusted tool
@@ -185,7 +192,7 @@ def verify_full(raw: bytes, req: MailRequest, files: list[tuple[str, int, bytes]
     or None if the message is exactly what was asked for: the recipients,
     sender, subject, one body, and the pinned attachments, nothing else.
     """
-    if (problem := verify(raw, req, message_id)) is not None:
+    if (problem := verify(raw, req, message_id, sender)) is not None:
         return problem
     try:
         msg = BytesParser(policy=email.policy.default).parsebytes(raw)
@@ -194,7 +201,7 @@ def verify_full(raw: bytes, req: MailRequest, files: list[tuple[str, int, bytes]
             return "unexpected header"
         if len(names) != len(set(names)):
             return "repeated header"
-        if msg["From"] != FROM or str(msg["Subject"]) != req.subject:
+        if msg["From"] != sender or str(msg["Subject"]) != req.subject:
             return "sender or subject differs"
         leaves = [part for part in msg.walk() if not part.is_multipart()]
         bodies = [part for part in leaves

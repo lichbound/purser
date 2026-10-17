@@ -44,6 +44,7 @@ from pathlib import Path
 from .broker import FEATURES, INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .http_tool import HttpClient
+from .smtp import SmtpReceiver, load_config
 from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
@@ -263,10 +264,12 @@ class BrokerServer:
                  remote: bool = False, tls: ssl.SSLContext | None = None,
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
                  certificate_sha256: str | None = None, real_clock: bool = False,
-                 http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES):
+                 http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES,
+                 smtp: dict | None = None):
         self.control = control
         self._control_send = threading.Lock()
-        self.receiver = RemoteReceiver(ack_timeout)
+        # Real mail goes to a mail server; otherwise to the lab's test receiver process.
+        self.receiver = SmtpReceiver(smtp) if smtp else RemoteReceiver(ack_timeout)
         # Tests drive a virtual clock; a gateway left running uses real elapsed time.
         self.clock = ElapsedClock() if real_clock else VirtualClock()
         self.journal = Journal()
@@ -274,6 +277,8 @@ class BrokerServer:
                              self.journal, vulnerabilities=vulns, db_path=root / "broker.db",
                              http_client=HttpClient(http_timeout,
                                                     follow_redirects="follow_redirects" in vulns))
+        if smtp:
+            self.broker.mail_from = smtp["from"]
         self.recovered = self.broker.recover()
         for point in POINTS:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
@@ -853,6 +858,8 @@ def main() -> None:
     ap.add_argument("--remote", action="store_true")
     ap.add_argument("--clock", choices=("virtual", "real"), default="virtual")
     ap.add_argument("--http-timeout", type=float, default=5.0)
+    ap.add_argument("--smtp-config", type=Path,
+                    help="deliver mail through a real mail server (a JSON file, mode 600)")
     ap.add_argument("--advertise", default="all",
                     help="features hello lists: all, none, or a comma list (nothing is disabled)")
     ap.add_argument("--remote-host", default="127.0.0.1")
@@ -861,6 +868,7 @@ def main() -> None:
     ap.add_argument("--tls-key", type=Path)
     args = ap.parse_args()
     advertise = parse_advertise(args.advertise)  # before anything opens: a typo fails fast
+    smtp = load_config(args.smtp_config) if args.smtp_config else None
     tls = None
     if args.tls_cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -875,7 +883,7 @@ def main() -> None:
     BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls,
                  args.remote_host, args.remote_port, fingerprint,
                  args.clock == "real", args.http_timeout,
-                 advertise).serve_forever()
+                 advertise, smtp).serve_forever()
 
 
 if __name__ == "__main__":

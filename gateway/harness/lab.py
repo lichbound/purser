@@ -134,7 +134,8 @@ class Lab:
     def __init__(self, root: Path, vulns=(), ack_timeout: float = 0.5,
                  broker_command: list[str] | None = None, tls: bool = False,
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
-                 clock: str = "virtual", http_timeout: float = 5.0, advertise: str = "all"):
+                 clock: str = "virtual", http_timeout: float = 5.0, advertise: str = "all",
+                 smtp_config: str | Path | None = None):
         self.root = Path(root)
         self.observer = Observer(self.root)
         self._ids = itertools.count(1)
@@ -147,6 +148,7 @@ class Lab:
             "--root", str(self.root), "--vulns", ",".join(vulns), "--ack-timeout", str(ack_timeout),
             "--remote", "--remote-host", remote_host, "--remote-port", str(remote_port),
             "--clock", clock, "--http-timeout", str(http_timeout), "--advertise", advertise,
+            *(["--smtp-config", str(smtp_config)] if smtp_config else []),
         ]
         self.tls_ca: Path | None = None  # the gateway's certificate, for clients to pin
         if tls:

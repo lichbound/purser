@@ -299,6 +299,8 @@ class Broker:
         self.vulns = vulns
         # Untrusted renderers by tool name. Each has render(request, files, decision_id) -> bytes.
         self.adapters: dict[str, Any] = dict(adapters or {})
+        # The address mail is sent from. A real mail provider accepts only its account's own.
+        self.mail_from = mail.FROM
         self.http = http_client or http_tool.HttpClient(
             follow_redirects="follow_redirects" in vulns)
         # One lock guards all broker state. Requests release it at pause points
@@ -1823,14 +1825,14 @@ class Broker:
             files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
             adapter = self.adapters.get("mail")
             if adapter is None:
-                raw = mail.compose(req, files, did)
+                raw = mail.compose(req, files, did, self.mail_from)
             else:
                 # An untrusted renderer gets only what this send is allowed to
                 # contain, and runs without the lock: it may be slow or stuck.
                 with self._unlocked():
                     raw = adapter.render(req, files, did)
             if adapter is None or "trust_adapter" not in self.vulns:
-                if (problem := mail.verify_full(raw, req, files, did)) is not None:
+                if (problem := mail.verify_full(raw, req, files, did, self.mail_from)) is not None:
                     raise ComposeMismatch(problem)
             # The envelope is always the broker's, never the renderer's.
             envelope = sorted(req.recipients)
