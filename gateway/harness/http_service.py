@@ -9,6 +9,7 @@ Paths with special behavior:
     /echo-auth/...  answers with the Authorization header it received
     /redirect/...   answers 302 to `redirect_to`
     /slow/...       waits `slow_seconds` before answering
+    /trickle/...    sends its 20-byte body one byte every `trickle_seconds`
     /status/NNN     answers with HTTP status NNN
 """
 
@@ -25,6 +26,7 @@ class Service:
         self.log: list[dict] = []
         self.redirect_to = redirect_to
         self.slow_seconds = slow_seconds
+        self.trickle_seconds = 0.2
         self._answers: dict[str, tuple[int, dict, bytes]] = {}
         self._lock = threading.Lock()
         service = self
@@ -50,12 +52,20 @@ class Service:
                         with service._lock:
                             service._answers.setdefault(key, prior)
                 status, headers, out = prior
+                if self.path.startswith("/trickle"):
+                    out = b"x" * 20
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
-                self.wfile.write(out)
+                if self.path.startswith("/trickle"):
+                    for byte in out:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                        time.sleep(service.trickle_seconds)
+                else:
+                    self.wfile.write(out)
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
 

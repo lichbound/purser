@@ -30,6 +30,7 @@ import ssl
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from .deadline import Deadline
 from .receiver import LostAck, Rejected
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
@@ -222,20 +223,53 @@ def redact(data: bytes, secret: str | None) -> bytes:
 
 class HttpClient:
     """Makes the request. Connecting is separate from sending, so a refused
-    connection is evidence nothing was sent; anything after is uncertain."""
+    connection is evidence nothing was sent; anything after is uncertain.
 
-    def __init__(self, timeout: float = 5.0, follow_redirects: bool = False):
+    Two deadlines of `timeout` each, not just a timeout per socket operation:
+    connecting (TCP and TLS) must finish within one, and sending the request
+    and reading the whole reply within the other. A server can't stretch an
+    exchange past `2 * timeout` by answering a byte at a time, so the gateway
+    can tell clients how long a request may take (`hello`'s `effect_seconds`).
+    """
+
+    def __init__(self, timeout: float = 5.0, follow_redirects: bool = False,
+                 deadlines: bool = True):
         self.timeout = timeout
         self.follow_redirects = follow_redirects  # only for the `follow_redirects` control
+        self.deadlines = deadlines  # off only for the `no_effect_deadline` control
+
+    @property
+    def effect_seconds(self) -> float:
+        return 2 * self.timeout
 
     def _connect(self, req: HttpRequest):
         cls = http.client.HTTPSConnection if req.scheme == "https" else http.client.HTTPConnection
-        kwargs = {"context": ssl.create_default_context()} if req.scheme == "https" else {}
-        conn = cls(req.host, req.port, timeout=self.timeout, **kwargs)
+        context = ssl.create_default_context() if req.scheme == "https" else None
+        conn = cls(req.host, req.port, timeout=self.timeout,
+                   **({"context": context} if context else {}))
+        if not self.deadlines:
+            try:
+                conn.connect()
+            except (OSError, ssl.SSLError) as e:
+                raise Rejected(f"{req.origin}: {e}") from None
+            return conn
+        guard = None
+        handle = {}  # a duplicate of the connection: TLS wrapping takes over the original
+        deadline = Deadline(self.timeout, lambda: handle.get("sock"))
         try:
-            conn.connect()
+            sock = socket.create_connection((req.host, req.port), timeout=deadline.left())
+            handle["sock"] = guard = sock.dup()
+            if context is not None:
+                sock.settimeout(deadline.left())
+                sock = context.wrap_socket(sock, server_hostname=req.host)
+            deadline.left()  # a handshake the guard cut short may still have returned
+            conn.sock = sock
         except (OSError, ssl.SSLError) as e:
             raise Rejected(f"{req.origin}: {e}") from None
+        finally:
+            deadline.cancel()
+            if guard is not None:
+                guard.close()
         return conn
 
     def connect(self, req: HttpRequest):
@@ -252,16 +286,28 @@ class HttpClient:
         headers["Idempotency-Key"] = idem
         if credential is not None:
             headers[credential.header] = credential.value
+        sock = conn.sock  # kept: getresponse may drop the connection's reference
+        # Sending and the whole reply share one deadline; at it, the connection is shut.
+        deadline = Deadline(self.timeout, lambda: sock, active=self.deadlines)
         try:
             conn.request(req.method, req.target, body=req.body or None, headers=headers)
         except (OSError, http.client.HTTPException) as e:
+            deadline.cancel()
             conn.close()
             raise LostAck(str(e)) from None
 
         def wait() -> dict:
             try:
                 resp = conn.getresponse()
-                body = resp.read(MAX_RESPONSE + 4096)  # past the limit, so a secret at the edge is redacted whole
+                # Past the limit, so a secret at the edge is redacted whole.
+                body, limit = b"", MAX_RESPONSE + 4096
+                while len(body) < limit and not resp.isclosed():  # closed once fully read
+                    part = resp.read1(limit - len(body))
+                    if not part:
+                        break
+                    body += part
+                if deadline.fired:  # cut off: what arrived may be incomplete
+                    raise socket.timeout("deadline passed")
                 got = {"status": resp.status,
                        "headers": {h: resp.getheader(h) for h in RESPONSE_HEADERS
                                    if resp.getheader(h) is not None},
@@ -269,6 +315,7 @@ class HttpClient:
             except (OSError, http.client.HTTPException, socket.timeout) as e:
                 raise LostAck(str(e)) from None
             finally:
+                deadline.cancel()
                 conn.close()
             if self.follow_redirects and 300 <= got["status"] < 400 and "location" in got["headers"]:
                 nxt = urlsplit(got["headers"]["location"])

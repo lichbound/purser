@@ -41,6 +41,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import mail
 from .broker import FEATURES, INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .http_tool import HttpClient
@@ -225,8 +226,11 @@ class RemoteAdapter:
         self._lock = threading.Lock()
         self.broken = False
 
-    def render(self, req, files, message_id: str) -> bytes:
-        job = {"message_id": message_id,
+    def render(self, req, files, message_id: str, sender: str = mail.FROM) -> bytes:
+        # The sender and Message-ID come from the broker: a real provider accepts
+        # only its account's own address, and the read-back check expects both.
+        job = {"message_id": message_id, "from": sender,
+               "message_id_header": mail.message_id_header(message_id, sender),
                # Bcc is the broker's envelope business; the renderer never sees it.
                "request": {"to": list(req.to), "cc": list(req.cc),
                            "subject": req.subject, "body": req.body},
@@ -259,6 +263,11 @@ class Peer:
     device: str | None = None  # the person's device whose session key signed, if any
 
 
+def gateway_store(root: Path, vulns=()) -> FileStore:
+    """The gateway's store: durable, except under the `no_fsync` control."""
+    return FileStore(root / "store", durable="no_fsync" not in vulns)
+
+
 class BrokerServer:
     def __init__(self, control: socket.socket, root: Path, vulns=(), ack_timeout: float = 1.0,
                  remote: bool = False, tls: ssl.SSLContext | None = None,
@@ -269,14 +278,24 @@ class BrokerServer:
         self.control = control
         self._control_send = threading.Lock()
         # Real mail goes to a mail server; otherwise to the lab's test receiver process.
-        self.receiver = SmtpReceiver(smtp) if smtp else RemoteReceiver(ack_timeout)
+        deadlines = "no_effect_deadline" not in vulns
+        self.receiver = (SmtpReceiver(smtp, deadlines=deadlines) if smtp
+                         else RemoteReceiver(ack_timeout))
         # Tests drive a virtual clock; a gateway left running uses real elapsed time.
         self.clock = ElapsedClock() if real_clock else VirtualClock()
         self.journal = Journal()
-        self.broker = Broker(FileStore(root / "store"), self.receiver, self.clock,
+        self.broker = Broker(gateway_store(root, vulns), self.receiver, self.clock,
                              self.journal, vulnerabilities=vulns, db_path=root / "broker.db",
                              http_client=HttpClient(http_timeout,
-                                                    follow_redirects="follow_redirects" in vulns))
+                                                    follow_redirects="follow_redirects" in vulns,
+                                                    deadlines=deadlines))
+        # How long each effect may take, from the request reaching the gateway's
+        # handoff to its outcome, for clients sizing their own waits (`hello`).
+        # Queueing behind the broker's lock comes on top; clients add a margin.
+        self.effect_seconds = {
+            "http.send": self.broker.http.effect_seconds,
+            "mail.send": self.receiver.effect_seconds if smtp else ack_timeout,
+            **({} if smtp else {"dispatch.send": ack_timeout})}
         if smtp:
             self.broker.mail_from = smtp["from"]
         self.recovered = self.broker.recover()
@@ -738,7 +757,10 @@ class BrokerServer:
     def _dispatch(self, peer: Peer, name: str, op: str, handle, a: dict) -> dict:
         b = self.broker
         if op == "hello":
-            return {"peer": name, "protocol": VERSION, "features": list(self.advertise)}
+            reply = {"peer": name, "protocol": VERSION, "features": list(self.advertise)}
+            if "effect_seconds" in self.advertise:
+                reply["effect_seconds"] = self.effect_seconds
+            return reply
         if op == "device.list":
             return b.device_list(name, peer.device)
         if op == "person.challenge":

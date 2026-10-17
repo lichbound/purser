@@ -19,6 +19,7 @@ import base64
 import socket
 import ssl
 import threading
+import time
 
 
 class SmtpService:
@@ -26,6 +27,8 @@ class SmtpService:
         self.username, self.password = username, password
         self.mode = "accept"
         self.cleartext_logins = 0
+        self.reply_delay = 0.0  # seconds before each reply line: a slow server
+        self.trickle_final = 0.0  # seconds per byte of the reply to the message
         self.messages: list[dict] = []
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(cert, key)
@@ -50,6 +53,7 @@ class SmtpService:
         stream = conn.makefile("rb")
 
         def say(line):
+            time.sleep(self.reply_delay)
             conn.sendall(line.encode() + b"\r\n")
 
         tls, authed, sender, rcpts = False, False, None, []
@@ -113,6 +117,11 @@ class SmtpService:
                         say("554 message refused")
                         continue
                     self.messages.append({"from": sender, "to": rcpts, "raw": raw})
+                    if self.trickle_final:
+                        for byte in b"250 queued\r\n":
+                            time.sleep(self.trickle_final)
+                            conn.sendall(bytes([byte]))
+                        continue
                     say("250 queued")
                 elif verb == "QUIT":
                     say("221 bye")

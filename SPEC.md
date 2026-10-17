@@ -205,6 +205,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
+| Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
 | Review 65's findings fixed: a reconciliation resend needs live authority (D24); authority that ends while connecting stops the effect, and connecting holds no lock; responses are redacted with the credential sent, before truncation; an uncertain effect is settled once under concurrent reconciliation | Enforced ([report](gateway/reports/gateway-22-review-65-fixes.md)) |
 | Recoverable commands: every mutating operation can be found again by its ID (sends, writes, issuance, approvals), only within the lineage that made it; lost invitation codes are reissued, never returned | Enforced ([report](gateway/reports/gateway-19-recoverable-commands.md)) |
 | HTTP results separate delivery (`accepted`) from what the service said (`succeeded`, `refused`, `failed`, `redirected`) | Enforced ([report](gateway/reports/gateway-18-http-outcome.md)) |
@@ -240,7 +241,7 @@ How the evidence was checked:
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
 - **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.
-- **Power loss.** The file store writes and renames version files without explicit fsync ordering, so process-crash evidence doesn't establish power-loss durability.
+- **Power loss.** The file store now syncs each version before it's recorded (step 23), but that is argued from the order of calls, and is only as good as the disk's write cache. No power was cut.
 - **Model agents can still be steered by what they read.** A planted instruction in a document can change what an agent writes. Purser bounds what the agent can do (no tool or grant could act on the instruction, and the person sees the exact email), not what it says.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
@@ -254,7 +255,6 @@ How the evidence was checked:
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |
-| How a client learns how long an effect may take. Purser allows an HTTP call up to its `--http-timeout`. A client that stops waiting sooner turns a slow answer into an uncertain outcome, which pauses work. Bosun hit this three times with a slow model and now hard-codes longer waits. Purser could advertise its effect timeouts in `hello` | [Bosun report](Orchestrator/reports/agents.md) |
 
 Deferred until pulled back in: updates, storage pressure, compatibility, trusted input, program identity, selective undo, ownership handoff, multiple operators, session resume, private-output UI and backup, and the name. These are notes 24–27, 30, 35, 36, 47, and 52–55.
 

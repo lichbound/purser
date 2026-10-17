@@ -99,6 +99,9 @@ VULNERABILITIES = frozenset({
     "settle_twice",       # settling an outcome doesn't check the send is still in the state expected
     "reconcile_unauthorized",  # reconciliation resends an uncertain effect without live authority (D24)
     "check_before_connect",  # the final check precedes connecting, which runs under the lock
+    "no_effect_deadline",  # HTTP and SMTP have a timeout per socket operation, not per phase
+    "no_fsync",           # the file store renames without syncing: a power cut can undo a version
+    "adapter_lab_sender",  # the mail adapter renders with the lab's sender, not the configured one
     "idem_any_parent",    # an issuance replay ignores which grant issued it
     "approval_status_open",  # approval.status answers anyone
     "status_idem_unscoped",  # status.get by operation ID ignores the caller's lineage
@@ -107,7 +110,7 @@ VULNERABILITIES = frozenset({
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
-            "http_service_outcome")
+            "http_service_outcome", "effect_seconds")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -307,7 +310,8 @@ class Broker:
         # The address mail is sent from. A real mail provider accepts only its account's own.
         self.mail_from = mail.FROM
         self.http = http_client or http_tool.HttpClient(
-            follow_redirects="follow_redirects" in vulns)
+            follow_redirects="follow_redirects" in vulns,
+            deadlines="no_effect_deadline" not in vulns)
         # One lock guards all broker state. Requests release it at pause points
         # and while waiting for a receiver, never while checking or committing.
         self.lock = threading.Lock()
@@ -1859,8 +1863,9 @@ class Broker:
             else:
                 # An untrusted renderer gets only what this send is allowed to
                 # contain, and runs without the lock: it may be slow or stuck.
+                sender = mail.FROM if "adapter_lab_sender" in self.vulns else self.mail_from
                 with self._unlocked():
-                    raw = adapter.render(req, files, did)
+                    raw = adapter.render(req, files, did, sender)
             if adapter is None or "trust_adapter" not in self.vulns:
                 if (problem := mail.verify_full(raw, req, files, did, self.mail_from)) is not None:
                     raise ComposeMismatch(problem)

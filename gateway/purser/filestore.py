@@ -9,7 +9,11 @@ interface"), so an independent observer can read it without this code:
 
 A version is published by writing both files under temporary names and
 renaming the .data file last, so a reader never sees a half-written one.
-Crash durability (fsync ordering) is phase 4's concern.
+
+It is also durable before `publish` returns, so the journal never records
+a version that a power cut could take back: each file's contents are
+synced before it is renamed, and the directory after, so the renames
+themselves survive.
 """
 
 from __future__ import annotations
@@ -21,12 +25,38 @@ from pathlib import Path
 from .store import NAME_PREFIX, UnknownObject, Version
 
 
+def _write_synced(path: Path, data: bytes) -> None:
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class FileStore:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, durable: bool = True) -> None:
         self.root = Path(root)
+        self.durable = durable  # off only for the `no_fsync` control
         (self.root / "objects").mkdir(parents=True, exist_ok=True)
         if not (self.root / "names.json").exists():
             self._write_names({})
+
+    def _write(self, path: Path, data: bytes) -> None:
+        if self.durable:
+            _write_synced(path, data)
+        else:
+            path.write_bytes(data)
+
+    def _synced(self, directory: Path) -> None:
+        if self.durable:
+            _sync_dir(directory)
 
     # -- layout helpers --
 
@@ -40,8 +70,9 @@ class FileStore:
 
     def _write_names(self, names: dict[str, str]) -> None:
         tmp = self.root / "names.json.tmp"
-        tmp.write_text(json.dumps(names, sort_keys=True))
+        self._write(tmp, json.dumps(names, sort_keys=True).encode())
         os.replace(tmp, self.root / "names.json")
+        self._synced(self.root)
 
     def _count(self, object_id: str) -> int:
         d = self._dir(object_id)
@@ -52,10 +83,11 @@ class FileStore:
     def _write_version(self, object_id: str, number: int, data: bytes, attribution: dict) -> Version:
         d = self._dir(object_id)
         meta_tmp, data_tmp = d / f".{number}.json.tmp", d / f".{number}.data.tmp"
-        meta_tmp.write_text(json.dumps(attribution, sort_keys=True))
-        data_tmp.write_bytes(data)
+        self._write(meta_tmp, json.dumps(attribution, sort_keys=True).encode())
+        self._write(data_tmp, data)
         os.replace(meta_tmp, d / f"{number}.json")
         os.replace(data_tmp, d / f"{number}.data")
+        self._synced(d)
         return Version(number, data, attribution)
 
     # -- VersionedStore interface --
@@ -65,6 +97,7 @@ class FileStore:
         if d.exists():
             raise ValueError(f"object {object_id} exists")
         d.mkdir()
+        self._synced(d.parent)
         self._write_version(object_id, 1, data, {"origin": "fixture"})
         if name is not None:
             self.bind_name(name, object_id)

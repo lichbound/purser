@@ -55,7 +55,7 @@ gateway/
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
   tests/process/   tests across real processes, sandboxes, TLS, crashes
-  reports/         one short report per step (gateway-1 … gateway-22)
+  reports/         one short report per step (gateway-1 … gateway-23)
   protocol.md      the wire protocol, kept exact
 Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy mode), mac/, tests/, reports/
 ```
@@ -140,7 +140,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
 
-- **Steps:** 22 are done, 557 tests pass, and every protection has a vulnerable build. Bosun has 162 tests.
+- **Steps:** 23 are done, 574 tests pass, and every protection has a vulnerable build. Bosun has 181 tests.
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.
@@ -152,5 +152,4 @@ The README's handoff block is the current state; SPEC.md §7–9 are the evidenc
   - encrypting stored credentials;
   - certificate issuance and renewal;
   - attesting what code a remote agent runs;
-  - how a client learns how long an effect may take (SPEC §9);
   - an outside human security review.
