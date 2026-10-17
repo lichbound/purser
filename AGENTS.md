@@ -6,6 +6,8 @@ Instructions for AI coding agents and new contributors working in this repositor
 
 **Purser** is an authority gateway for AI agents. It sits between agents and the tools that act for them: mail, documents, plain messages, and HTTP APIs. Each agent task gets explicit, bounded, expiring, revocable authority. The gateway performs every effect itself and records who authorized it.
 
+**Bosun**, in `Orchestrator/`, is an agent orchestrator built on Purser as an ordinary, untrusted client. It never imports Purser code. It has its own [README](Orchestrator/README.md), tests, and reports. Purser's invariants below don't bend for it: if Bosun needs something, it's a request to Purser.
+
 It's a **research prototype in Python**, tested against sandboxed, hostile agents. It is not production software. It grew out of an operating-system design called "Fourth OS", which is why the folder still has that name. The OS design is background now; the gateway is the project.
 
 **Matt is the sole decision-maker.** Decisions are logged in [docs/decisions.md](docs/decisions.md) as D1, D2, and so on. Don't make a design decision that belongs to him. Propose it, with a recommendation, and wait.
@@ -53,8 +55,9 @@ gateway/
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
   tests/process/   tests across real processes, sandboxes, TLS, crashes
-  reports/         one short report per step (gateway-1 … gateway-13)
+  reports/         one short report per step (gateway-1 … gateway-21)
   protocol.md      the wire protocol, kept exact
+Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy mode), mac/, tests/, reports/
 ```
 
 ## Running the tests
@@ -72,6 +75,14 @@ wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m
 From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. A full run takes about three minutes. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
 
 The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.md).
+
+Bosun's tests run the same way from `Orchestrator/`, about three minutes:
+
+```bash
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/Orchestrator && python3 -m pytest -q -rf -p no:cacheprovider --basetemp=/tmp/bosun-tests"
+```
+
+Its whole demo is one command per machine; see [Orchestrator/README.md](Orchestrator/README.md#the-easy-way-one-command-on-each-machine). It uses Matt's own files, `~/.purser/icloud.json` (mail) and `~/.purser/gemini.json` (model key). He writes them with getpass scripts. **Never read or print them.** Real mail goes out only after Matt confirms it: typing `send`, or approving with Touch ID.
 
 ## Invariants that must never regress
 
@@ -129,8 +140,11 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
 
-- **Steps:** 13 are done, 438 tests pass, and every protection has a vulnerable build.
-- **On real hardware:** Matt approved a real mail with Touch ID on his Mac.
+- **Steps:** 21 are done, 536 tests pass, and every protection has a vulnerable build. Bosun has 162 tests.
+- **On real hardware and services:**
+  - Matt approved real mail with Touch ID on his Mac.
+  - Purser delivered through iCloud from his custom domain.
+  - Two Gemini agents, one on the Mac, called the model through Purser without holding the key.
 - **Still open:**
   - a trusted time source;
   - trusted display;
@@ -138,5 +152,5 @@ The README's handoff block is the current state; SPEC.md §7–9 are the evidenc
   - encrypting stored credentials;
   - certificate issuance and renewal;
   - attesting what code a remote agent runs;
-  - trying the HTTP tool against a real API;
+  - how a client learns how long an effect may take (SPEC §9);
   - an outside human security review.

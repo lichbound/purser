@@ -228,6 +228,29 @@ def test_model_calls_must_match_the_assignment(tmp_path):
         state.authorize("http.send", "h-write", good, ctx)  # the wrong handle
 
 
+def test_an_agent_reads_the_version_it_was_assigned():
+    # The lab's documents are all at version 1, so only this catches a read of the wrong one.
+    from bosun.client import encode
+    from bosun.worker import agent_worker
+    turns = [[{"functionCall": {"name": "read_document", "args": {"name": "input-a"}}}],
+             [{"functionCall": {"name": "finish", "args": {"draft": "done"}}}]]
+
+    class State:
+        def answered(self, command):
+            return False
+
+        def invoke(self, command, op, handle, args, context):
+            body = json.dumps({"candidates": [{"content": {"parts": turns.pop(0)}}]}).encode()
+            return {"status": "accepted",
+                    "response": {"status": 200, "service": "succeeded", "body": encode(body)}}
+
+    reads = []
+    got = agent_worker(State(), assignment(calls=2), {"inputs": [["input-a", 3]]}, None,
+                       lambda name, version: reads.append((name, version)) or b"notes",
+                       lambda data: data)
+    assert reads == [("input-a", 3)] and got == b"done"
+
+
 def test_only_analysts_get_a_model(tmp_path):
     state = WorkerState(tmp_path, Described(grants()))
     with pytest.raises(RecoveryRequired):

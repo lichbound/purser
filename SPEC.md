@@ -179,6 +179,13 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 
 **Agents can see their own limits.** `handle.describe` shows a holder what its handle allows, how many sends are left, and how long it has.
 
+**The first client is Bosun** ([`Orchestrator/`](Orchestrator/README.md)), an orchestrator that uses Purser as an ordinary, untrusted client.
+- **Its report workflow:** two analyst agents, an assembler, and a sender, each a worker process holding its own Purser key, one of them on another machine.
+- **The analysts:** each is a model loop (Gemini, function calling). Its only tools are reads through Purser and handing in its draft, and its model calls are `http.send` to one endpoint with its own call budget. Purser holds the model key.
+- **The send:** the report goes to the person's inbox, outside the run's grant, so it needs the person's approval.
+
+Bosun found no gap in Purser's authority checks. It did find timing bugs on its own side; see §9.
+
 **What a gateway doesn't do: judge content.** An agent allowed to email the accountant can still email the accountant the wrong thing. The gateway limits where, how much, and until when, and it records who.
 
 ## 7. Evidence
@@ -204,7 +211,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Operation IDs on writes: a retry after a lost reply or a crash returns the first result instead of writing twice | Enforced ([report](gateway/reports/gateway-16-write-ids.md)) |
 | Object views: a write scope narrower than the read scope, and inputs pinned to one version; both inherited and never loosened by delegation | Enforced ([report](gateway/reports/gateway-15-object-views.md)) |
 | Reconciliation lookups (`status.get`) answer only the lineage that made a decision; anything else looks like an unknown ID | Enforced ([report](gateway/reports/gateway-14-status-access.md)) |
-| The HTTP tool: endpoints scoped by method and path at segment boundaries; strict URLs; the gateway holds and adds the credential and redacts it from responses; no redirects followed; budgets, idempotency, and uncertain outcomes as for any send | Enforced against a local web service ([report](gateway/reports/gateway-13-http-tool.md)); not tried against a real API |
+| The HTTP tool: endpoints scoped by method and path at segment boundaries; strict URLs; the gateway holds and adds the credential and redacts it from responses; no redirects followed; budgets, idempotency, and uncertain outcomes as for any send | Enforced against a local web service ([report](gateway/reports/gateway-13-http-tool.md)). Used against a real API: Gemini, with the key held by Purser and sent as a header, through Bosun's agents (2026-10-16) |
 | Inviting remote agents: single-use, expiring, no wider than the inviter, never an existing name; the agent's key stays with the agent | Enforced ([report](gateway/reports/gateway-12-invitations.md)) |
 | Human approval: only the delegating person approves, signing with their own key; single use; bound to the requester, the operation, and the exact effect; never widens operations or creates standing authority | Enforced for mail, plain sends, and writes ([report](gateway/reports/gateway-6-approval-beyond-mail.md)) |
 | A person's devices: kept across restarts; each device added only by the person's own signed action or by recovery after a cancellable 72-hour wait; a removed device stops at once, connections included, and its unused approvals are voided | Enforced ([report](gateway/reports/gateway-10-devices-recovery.md)) |
@@ -212,6 +219,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Untrusted tool adapters: misrendered output is cancelled before handoff; a stuck adapter holds up only its own send | Enforced for the mail adapter |
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Elapsed time and pausing on an uncertain clock (D7): deadlines pass in real time and carry on through a crash; a reboot pauses deadline-bound work until the time is confirmed; estimated time ends authority but never counts toward a wait | Enforced on a real clock ([report](gateway/reports/gateway-11-real-clock.md)); a real reboot and a paused virtual machine are simulated, not run |
+| A real orchestrated workload: an untrusted orchestrator (Bosun) runs model agents on two machines; neither agent holds the model key; the person approves the out-of-grant email with Touch ID; one delivery through a real provider | Ran for real (2026-10-16); Bosun's tests check it against the real gateway ([Bosun report](Orchestrator/reports/agents.md)) |
 | Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
 
 How the evidence was checked:
@@ -228,7 +236,8 @@ How the evidence was checked:
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](docs/proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
-- **The prototype** serializes all checks and commits under one lock, is untested against power loss, has no connection limits, and has no real mail server or human interface.
+- **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
+- **Model agents can still be steered by what they read.** A planted instruction in a document can change what an agent writes. Purser bounds what the agent can do (no tool or grant could act on the instruction, and the person sees the exact email), not what it says.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
 ## 9. Open questions
@@ -241,6 +250,7 @@ How the evidence was checked:
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
 | An outside human security review | Note 59 |
+| How a client learns how long an effect may take. Purser allows an HTTP call up to its `--http-timeout`. A client that stops waiting sooner turns a slow answer into an uncertain outcome, which pauses work. Bosun hit this three times with a slow model and now hard-codes longer waits. Purser could advertise its effect timeouts in `hello` | [Bosun report](Orchestrator/reports/agents.md) |
 
 Deferred until pulled back in: updates, storage pressure, compatibility, trusted input, program identity, selective undo, ownership handoff, multiple operators, session resume, private-output UI and backup, and the name. These are notes 24–27, 30, 35, 36, 47, and 52–55.
 

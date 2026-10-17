@@ -4,15 +4,42 @@
 
 A purser is a ship's officer who keeps the accounts and pays out only what's authorized. That's the job here.
 
-The planned agent orchestration service is named **Bosun** (D21). Its first implementation target is a remote report workflow (D22). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) proposes its capabilities, Purser integration, remote agents, and implementation milestones; architectural choices remain open.
+**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. Its plan is [note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md).
 
 ## Continue here
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Last session (2026-10-16):** reviewed the Bosun plan ([note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md), [review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md)), then built the general gateway steps it pointed to. [14](gateway/reports/gateway-14-status-access.md): fixed a disclosure (`status.get` answered anyone). [15](gateway/reports/gateway-15-object-views.md): write scopes and pinned input versions. [16](gateway/reports/gateway-16-write-ids.md): operation IDs on writes. [17](gateway/reports/gateway-17-requester-pools.md): approved effects count against the requester's pools (D23, amends D19). [18](gateway/reports/gateway-18-http-outcome.md): HTTP results separate delivery from the service's answer. Then reviewed ChatGPT's Bosun slice 1 (`Orchestrator/`) and adopted its requests to Purser as [19](gateway/reports/gateway-19-recoverable-commands.md): recoverable commands. ChatGPT delivered Bosun slice 2 (enrolled local workers, person approvals, recoverable commands; 92 tests pass against step 19). Step 20 adds `--advertise`. Bosun slice 3 put a worker on Matt's Mac over Bosun's own channel, and the report completed. [Step 21](gateway/reports/gateway-21-real-mail.md): real mail; Matt's first send through iCloud from his custom domain arrived. Then **everything together, for real**: Gemini analysts (one on the Mac, no API key on any worker), Touch ID approval of the exact email, delivery through iCloud. The report arrived (Bosun `84d6b6a`, `13b2548`). Purser 536 tests, Bosun 156. ChatGPT has a slice 3 brief ([docs/bosun-chatgpt-prompt-3.md](docs/bosun-chatgpt-prompt-3.md)): role allowlists on workers, and a worker on the Mac over Bosun's own channel. ChatGPT has a prompt ([docs/bosun-chatgpt-prompt.md](docs/bosun-chatgpt-prompt.md)) to build Bosun's first slice as an untrusted client in `bosun/`.
-> - **Waiting on Matt:** ChatGPT's Bosun slice 3, then running its Mac worker; the first real service. Decided: Bosun is an ordinary client, and cross-machine workers use Bosun's own channel, not Purser. The Mac demo rerun and remote-client trials remain available; rename the top-level folder when convenient. Note 44's reader cards are on the back burner.
-> - **Next session:** review ChatGPT's `bosun/` against the real gateway (an integration test with the lab), then act on its requests to Purser. Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
+> - **State (2026-10-16):** Purser has 21 steps, 536 tests, a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (162 tests). It is slices 1–3 by ChatGPT from Claude's briefs, then extended directly.
+> - **What ran for real, end to end:**
+>   - Two Gemini agents, one on the PC and one on Matt's Mac, each chose which documents to read through Purser and wrote a section. Neither held the API key: Purser added it to each call.
+>   - Mailing Matt's inbox was outside the run's grant, so Purser asked him. He approved the exact email with Touch ID on the Mac.
+>   - Purser delivered it through iCloud from his custom domain, once. The email arrived.
+>   - It runs with one command per machine: `python3 -m bosun.easy` in WSL, `sh ~/Documents/Purser/kit/start.sh` on the Mac. Files pass through iCloud Drive.
+> - **Last session:**
+>   - Purser steps 9–21: passkeys, durable devices and D20 recovery, a real clock, invitations, the HTTP tool, `status.get` lineage, object views, write IDs, requester pools (D23), HTTP outcomes, recoverable commands, `--advertise`, and real mail over SMTP.
+>   - Bosun: reviewed and committed ChatGPT's slices 1–3, then added real mail, the Touch ID flow, Gemini through Purser, an agent loop with function calling, and easy mode.
+>   - The first real agent runs found three timing bugs, all fixed with tests that fail without the fix ([Bosun report](Orchestrator/reports/agents.md)). Gemini 3.6 Flash often answered 503 "high demand"; agents now retry within their call budget.
+> - **[Review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md) (Codex, 2026-10-17)** found five gateway bugs, reproduced by its [probe script](docs/reviews/65-purser-review-probes.py). Claude confirmed all five in the code, and none is fixed yet:
+>   1. HTTP reconciliation resends without checking current authority, so a resend after revocation can cause the first effect (`_http_reconcile`).
+>   2. The final check comes before HTTP connect and TLS, and before the SMTP dialogue, so authority can expire in between. The connect also runs under the broker lock.
+>   3. Responses are redacted with the origin's *current* credential, so rotating it mid-flight exposes the old one (`_http_result`).
+>   4. `finish()` truncates before redacting, so a credential prefix leaks at the size boundary.
+>   5. The HTTP branch of `reconcile` doesn't recheck status after its unlocked wait, so two reconcilers settle one intent twice.
+> - **Waiting on Matt:** a decision for finding 1. Proposed **D24**: a resend requires the original grant chain to be live now; otherwise the effect stays uncertain with its budget held, and only a status query or the operator settles it. The folder rename (`fourth-os` → `purser`) is whenever convenient. Note 44's reader cards are on the back burner.
+> - **Next session:**
+>   1. **Gateway step 22: the five fixes.** Do them in the order 4, 3, 5, 1 (after D24), 2. Fix 3 stores which credential each exchange used, so recovery after a restart redacts correctly. Fix 2 connects outside the lock, then takes the lock for the final check and the write, with a new pause point after connect; SMTP too. Each fix gets a vulnerable switch, and the probes become regression tests. Then planted bugs and three full runs.
+>   2. **Bosun:**
+>      - check that an assignment fits its grant's remaining lifetime (600 s grants against sequential model turns), and say so when it doesn't;
+>      - bounded recovery of a paused analyst through `Workflow.replace`, keeping effect identity separate from attempt identity;
+>      - then a task inspector.
+>   3. **Later:** confined Bosun workers, then one typed connector with an SDK, then a frozen version for outside review (the review's order).
+>   4. **SPEC §8 should gain the review's limits:**
+>      - an allowed POST doesn't bound what its body causes;
+>      - model calls disclose documents to the provider;
+>      - the file store doesn't fsync.
+>
+>   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 
 ## What Purser adds
 
@@ -36,6 +63,12 @@ A research implementation, not production software. Under sandboxed, hostile age
 - key-bound remote sessions hold against forged and replayed requests;
 - parallel load leaves every guarantee intact.
 
+On real hardware and services (2026-10-16):
+
+- Matt approved real emails with Touch ID on his Mac.
+- Purser delivered mail through iCloud from his custom domain.
+- Gemini agents called the model through Purser's HTTP tool without ever holding the key.
+
 Each protection has a deliberately broken build that the tests must catch. An outside model attacked for two rounds without reaching any goal. Details and limits are in [SPEC.md](SPEC.md) §7–8 and the [reports](gateway/reports/).
 
 ## Run it
@@ -57,6 +90,7 @@ wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m
 | [AGENTS.md](AGENTS.md) | How to work here: the ideas, invariants that must not regress, testing discipline, conventions |
 | [SPEC.md](SPEC.md) | The specification: decisions, authority model, gateway, evidence, limits, open questions |
 | [gateway/](gateway/README.md) | The code: the `purser` package, [wire protocol](gateway/protocol.md), test harness, red-team kit, and [reports](gateway/reports/) |
+| [Orchestrator/](Orchestrator/README.md) | Bosun, the orchestrator: workers, the report workflow, the Mac worker, Gemini agents, and the one-command demo |
 | [docs/decisions.md](docs/decisions.md) | Every decision, dated |
 | [docs/](docs/README.md) | The numbered design notes, proposals, and reviews behind the spec |
 | [archive/](archive/README.md) | Historical reviews |

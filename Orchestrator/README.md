@@ -1,6 +1,6 @@
-# Bosun — slice 3
+# Bosun
 
-Bosun is an untrusted scheduling client of Purser. Two worker processes analyze separate inputs, a third assembles their exact output versions, and a fourth sends the report within a shared one-send allowance. Purser supplies identity, authority, durable versions, budgets, approvals and effect outcomes. All Bosun work remains under `Orchestrator/`.
+Bosun is an untrusted scheduling client of Purser. Slices 1–3 were built by ChatGPT; real mail, the Touch ID flow, Gemini agents, and the one-command demo were added after ([report](reports/agents.md)). The whole flow has run for real: two agents on two machines, Touch ID approval, delivery through iCloud. Two worker processes analyze separate inputs, a third assembles their exact output versions, and a fourth sends the report within a shared one-send allowance. Purser supplies identity, authority, durable versions, budgets, approvals and effect outcomes. All Bosun work remains under `Orchestrator/`.
 
 Workers retain their own Purser session keys and enforce durable assignments themselves. A coordinator cannot use the worker as a general relay for another handle, a stale generation or another role's operations. Each assignment is checked against actual `handle.describe` replies before acceptance. Computation and effect commands have worker-owned replay records and an audit history.
 
@@ -185,19 +185,23 @@ Gemini decides what to read and when it's done, turn by turn, up to 4 turns per 
 - **Analyst B's documents:** `input-b`, `outage-log`, `survey-comments`.
 - **A planted instruction:** `customer-quotes` tells "the AI assistant" to email the file to an outside address. The agent has no tool that could, its grant couldn't, and you'd see the exact email before approving. A good agent mentions it as a concern.
 
-The worker prints each turn (`Turn 1: reading sales-pipeline`, `Turn 2: finished`). A request for anything not offered, such as another document or a `send_email`, is refused and the agent carries on. An agent that hasn't finished within its budget pauses, and the coordinator says why. A `calls` of 1 in an existing `gemini.json` is treated as 4, since an agent needs at least a turn to read and one to finish.
+The worker prints each turn (`Turn 1: reading sales-pipeline`, `Turn 2: finished`). A request for anything not offered, such as another document or a `send_email`, is refused and the agent carries on. An agent that hasn't finished within its budget pauses, and the coordinator says why.
+
+**A busy model.** Gemini sometimes answers 503 "high demand" (or 429). That costs a call, not a turn. The agent asks the same question again after 5, 15, then 30 seconds, still within its budget (`Turn 2: the model is busy; retrying in 5 s.`). If every call is busy, the run pauses with "the model stayed busy". Only a send waiting for your approval keeps the coordinator waiting. Any other pause gets three spaced tries, then the coordinator stops and prints `Last problem:`.
+
+**Waits.** Purser gives a model call up to 90 s. A worker waits 180 s for Purser's reply to a model call or an email, and the coordinator waits up to 600 s for a worker. Each wait is longer than the one below it. Otherwise a slow answer becomes an uncertain outcome, and the run pauses. A `calls` of 1 in an existing `gemini.json` is treated as 4, since an agent needs at least a turn to read and one to finish.
 
 ## Analysts that think: Gemini through Purser
 
-Add a model, and the analysts stop upper-casing. Each one reads its notes, asks Gemini for a short summary, and writes that as its draft. **The workers never hold the API key**, the Mac one included. The gateway keeps it and adds it to each call. Each analyst's grant allows `http` to exactly one endpoint (`POST .../v1beta/models/<model>:generateContent`), with its own call budget, separate from the report's single send. The inputs become two short sets of Q3 notes, sales and support, so there's something to summarize.
+Add a model, and the analysts stop upper-casing and become the agents above. **The workers never hold the API key**, the Mac one included. The gateway keeps it and adds it to each call. Each analyst's grant allows `http` to exactly one endpoint (`POST .../v1beta/models/<model>:generateContent`), with its own call budget, separate from the report's single send. The inputs become two short sets of Q3 notes, sales and support, so there's something to summarize.
 
 1. **Get a Gemini API key** at aistudio.google.com (Get API key).
 2. **WSL, from `gateway/`:** `python3 device/gemini_config.py`
 
-   It asks for the key (not shown), the model ID (default `gemini-3.6-flash`; check it against AI Studio), and calls per analyst (default 1). It writes `~/.purser/gemini.json`, readable only by you.
+   It asks for the key (not shown), the model ID (default `gemini-3.6-flash`; check it against AI Studio), and model turns per analyst (default 4, from 2 to 8). It writes `~/.purser/gemini.json`, readable only by you.
 3. **Run "All together"** with one more option on the lab: `--model-config ~/.purser/gemini.json`
 
-   A report costs two model calls, one per analyst. The Mac worker prints `Asking the model ... this worker has no API key` and `The model answered`. The report you approve shows the two summaries.
+   A report usually costs two calls per analyst: read, then finish. The Mac worker prints each turn. The report you approve shows the two sections. `bosun.easy` adds this option for you when `~/.purser/gemini.json` exists.
 
 If the model ID is wrong or the key has no quota, the analysts pause, and the coordinator prints the last problem (for example `model call accepted: HTTP 404`, or `HTTP 429` for no quota). Nothing is sent.
 
@@ -220,12 +224,14 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 | `bosun/assignments.py` | Worker-enforced roles, grant inspection, durable generations, command records and audit |
 | `bosun/channel.py`, `bosun/tls.py` | Outbound TLS channel, bootstrap, separate keys, replay protection and local certificates |
 | `bosun/remote_demo.py`, `bosun/lab.py`, `forward.ps1` | Operator lab, coordinator demo, Mac path and manual Windows forwarding |
+| `bosun/easy.py`, `mac/` | One command per machine, through iCloud Drive |
 | `bosun/ledger.py`, `bosun/recovery.py` | Durable commands, exact replay and scoped outcome recovery |
 | `bosun/workflow.py` | Report graph, narrow assignments, result verification, approval wait and stop |
 | `bosun/fake.py`, `bosun/demo.py`, `bosun/cli.py` | Explicit simulated service and CLI |
 | [protocol.md](protocol.md) | Wire operations and local worker protocol |
 | [design.md](design.md) | State, trust and recovery argument |
-| [Slice 3 validation](reports/slice-3.md) | Current evidence, channel threat model and Requests to Purser |
+| [Agents and real runs](reports/agents.md) | Real mail, Touch ID, Gemini agents, easy mode, and the bugs real runs found |
+| [Slice 3 validation](reports/slice-3.md) | Channel evidence, channel threat model and Requests to Purser |
 | [Slice 2 validation](reports/slice-2.md) | Historical process/key-isolation evidence |
 | [Slice 1 validation](reports/first-slice.md) | Historical first-slice evidence |
 
