@@ -57,7 +57,7 @@ class WorkerState:
         if model is not None and (a["role"] not in ("analyst_a", "analyst_b")
                 or not isinstance(model, dict) or set(model) != {"endpoint", "calls"}
                 or not isinstance(model["endpoint"], str) or not model["endpoint"].startswith("POST ")
-                or type(model["calls"]) is not int or not 1 <= model["calls"] <= 5):
+                or type(model["calls"]) is not int or not 1 <= model["calls"] <= 8):
             raise RecoveryRequired("invalid model assignment")
         if (set(a) - {"model"} != required or a["role"] not in ROLES or not isinstance(a["run"], str)
                 or type(a["generation"]) is not int or a["generation"] < 1

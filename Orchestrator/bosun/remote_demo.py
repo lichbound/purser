@@ -48,7 +48,11 @@ def coordinate(options):
             time.sleep(0.25)
         workflow = Workflow(ledger, coordinator, workers)
         addressing = {k: config[k] for k in ("grant_recipient", "recipient", "subject",
-                                             "model_endpoint", "model_calls") if k in config}
+                                             "model_endpoint", "model_calls", "extra_a", "extra_b")
+                  if k in config}
+        for k in ("extra_a", "extra_b"):
+            if k in addressing:
+                addressing[k] = tuple(addressing[k])
         workflow.create(options.run, Report(config["parent"], **addressing))
         result = workflow.advance(options.run)
         announced = False
@@ -64,8 +68,9 @@ def coordinate(options):
         print(f"Report state: {result['state']}", flush=True)
         if result["state"] != "complete":
             paused = [c for c in result["commands"] if c.get("error")]
-            if paused:
-                print(f"Last problem: {paused[-1]['error']}", flush=True)
+            reason = getattr(workflow, "last_pause", None) or (paused[-1]["error"] if paused else None)
+            if reason:
+                print(f"Last problem: {reason}", flush=True)
         print(f"Verified artifacts: {len(result['artifacts'])}", flush=True)
         return 0 if result["state"] == "complete" else 2
     finally:

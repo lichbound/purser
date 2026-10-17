@@ -17,7 +17,7 @@ MAX_BYTES = 65_536
 MAX_ATTEMPTS = 3
 GRANT_SECONDS = 600
 GRANT_MARGIN = 5
-MAX_MODEL_CALLS = 5
+MAX_MODEL_CALLS = 8
 ANALYSTS = ("analyst_a", "analyst_b")
 VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt"})
 
@@ -48,11 +48,20 @@ class Report:
     # A model the analysts may call through Purser: "POST <url>", and calls per analyst.
     model_endpoint: str = ""
     model_calls: int = 1
+    # More documents an analyst may choose to read (version 1, pinned), beside its main input.
+    extra_a: tuple = ()
+    extra_b: tuple = ()
+
+    def objects(self):
+        return [self.input_a, self.input_b, *self.extra_a, *self.extra_b,
+                self.draft_a, self.draft_b, self.report]
 
     def validate(self):
-        objects = [self.input_a, self.input_b, self.draft_a, self.draft_b, self.report]
-        if any(not isinstance(o, str) or not o or len(o) > 200 for o in objects) or len(set(objects)) != 5:
-            raise ValueError("five distinct bounded object IDs are required")
+        objects = self.objects()
+        if any(not isinstance(o, str) or not o or len(o) > 200 for o in objects) or len(set(objects)) != len(objects):
+            raise ValueError("distinct bounded object IDs are required")
+        if len(self.extra_a) > 4 or len(self.extra_b) > 4:
+            raise ValueError("at most four extra documents per analyst")
         if any(type(v) is not int or v < 1 for v in (self.input_a_version, self.input_b_version)):
             raise ValueError("input versions must be positive integers")
         if len(self.subject) > 200 or any(c in self.subject for c in "\r\n"):
@@ -144,7 +153,7 @@ class Workflow:
                                "describe", config.parent, {})
         remaining = grant_seconds(described["expires_in"])
         bounds = {"for": self.coordinator.peer, "ops": ["derive", "read", "write", "send"],
-                  "objects": [config.input_a, config.input_b, config.draft_a, config.draft_b, config.report],
+                  "objects": config.objects(),
                   "recipients": [config.grant_recipient], "expires_in": remaining,
                   "max_sends": 1, "max_recipients": 1}
         granted = self._call(run, "run", 0, "derive", self.coordinator, "derive", config.parent, bounds)
@@ -159,9 +168,9 @@ class Workflow:
 
     def _inputs_output(self, run, role, config):
         if role == "analyst_a":
-            return [(config.input_a, config.input_a_version)], config.draft_a
+            return [(config.input_a, config.input_a_version)] + [(x, 1) for x in config.extra_a], config.draft_a
         if role == "analyst_b":
-            return [(config.input_b, config.input_b_version)], config.draft_b
+            return [(config.input_b, config.input_b_version)] + [(x, 1) for x in config.extra_b], config.draft_b
         deps = [self._artifact(run, name) for name in DEPENDENCIES[role]]
         if any(row is None for row in deps):
             raise RecoveryRequired("dependency has no verified artifact")
@@ -233,7 +242,8 @@ class Workflow:
                     self._compute(run, role, generation, inputs, output, handles, root)
             with self.ledger.transaction() as db:
                 db.execute("UPDATE runs SET state='complete' WHERE id=?", (run,))
-        except (RecoveryRequired, Unsupported):
+        except (RecoveryRequired, Unsupported) as exc:
+            self.last_pause = str(exc)  # why, for the person watching (the ledger keeps state)
             with self.ledger.transaction() as db:
                 db.execute("UPDATE runs SET state='paused' WHERE id=?", (run,))
         except PurserError:
