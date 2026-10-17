@@ -138,13 +138,27 @@ class FakePurser:
 
     def call(self, peer, op, handle, args):
         self.calls.append({"peer": peer, "op": op, "handle": handle, "args": args.copy()})
-        result = self._execute(peer, op, handle, args)
+        command = op in {"handle.derive", "agent.invite", "approval.request"} and "idem" in args
+        key = "command:" + canonical([peer, handle, op, args.get("idem")])
+        if command and key in self.replays:
+            old = self.replays[key]
+            self._grant(peer, handle)
+            if old["fingerprint"] != canonical(args):
+                raise PurserError("conflict", "replay_mismatch")
+            result = old["result"].copy()
+        else:
+            result = self._execute(peer, op, handle, args)
+            if command:
+                saved = {**result, "code": None} if op == "agent.invite" else result.copy()
+                self.replays[key] = {"fingerprint": canonical(args), "result": saved}
         if self.losses.get(op, 0):
             self.losses[op] -= 1
             raise ReplyLost("injected reply loss after the service acted")
         return result
 
     def _execute(self, peer, op, handle, args):
+        if op == "hello":
+            return {"peer": peer, "protocol": 1, "features": self.features.names()}
         needed = {"handle.derive": "derive", "agent.invite": "derive", "obj.read": "read",
                   "obj.write": "write", "mail.send": "send", "approval.request": "send"}
         if op == "handle.revoke":
@@ -153,7 +167,7 @@ class FakePurser:
                 raise PurserError("denied", "wrong_peer")
             self.grants[handle]["revoked"] = True
             return {}
-        g = self._grant(peer, handle, needed.get(op), live=op not in {"status.get", "handle.describe"})
+        g = self._grant(peer, handle, needed.get(op), live=op not in {"status.get", "handle.describe", "approval.status"})
         if op == "handle.describe":
             status = "active"
             for token in self.chain(handle):
@@ -177,7 +191,12 @@ class FakePurser:
             version = len(versions) if version is None else version
             if not 1 <= version <= len(versions):
                 raise PurserError("conflict", "version")
-            return {k: versions[version - 1][k] for k in ("version", "data")}
+            row = versions[version - 1]
+            result = {k: row[k] for k in ("version", "data")}
+            if self.features.read_attribution:
+                result["written_by"] = (None if row["writer"] == "fixture" else
+                    {"peer": row["writer"], "decision": row.get("decision", "fixture-write")})
+            return result
         if op == "obj.write":
             self._scope(g, args["object"], write=True)
             fingerprint = canonical({k: v for k, v in args.items() if k != "idem"})
@@ -191,8 +210,14 @@ class FakePurser:
             if len(versions) != args["expect_version"]:
                 raise PurserError("conflict", "version")
             decode(args["data"])
-            versions.append({"version": len(versions) + 1, "data": args["data"], "writer": peer})
+            did = f"w-{len(self.decisions) + 1:04d}"
+            versions.append({"version": len(versions) + 1, "data": args["data"], "writer": peer, "decision": did})
             result = {"version": len(versions)}
+            if self.features.send_decision:
+                result["decision"] = did
+            self.decisions[did] = {"id": did, "kind": "write", "peer": peer,
+                "idem": args.get("idem"), "requester": handle, "object": args["object"],
+                "version": len(versions), "status": "published"}
             if key:
                 self.replays[key] = {"fingerprint": fingerprint, "result": result}
             return result
@@ -203,13 +228,26 @@ class FakePurser:
                 raise PurserError("malformed", "not_approvable")
             aid = "a_" + secrets.token_hex(8)
             self.approvals[aid] = {"requester": handle, "args": args["args"],
-                                   "expires": self.now + 300, "status": "pending"}
+                                   "expires": self.now + 300, "status": "pending",
+                                   "fingerprint": hashlib.sha256(canonical(args["args"]).encode()).hexdigest()}
             return {"approval": aid, "op": "mail.send", "request": args["args"], "expires_in": 300}
+        if op == "approval.status":
+            row = self.approvals.get(args["approval"])
+            if row is None or handle not in self.chain(row["requester"]):
+                raise PurserError("denied", "unknown_approval")
+            status = row["status"]
+            if status == "pending" and row["expires"] <= self.now:
+                status = "expired"
+            return {"approval": args["approval"], "op": "mail.send", "status": status,
+                    "fingerprint": row["fingerprint"], "expires_in": max(0, row["expires"] - self.now)}
         if op == "status.get":
-            record = self.decisions.get(args["decision"])
+            record = self.decisions.get(args.get("decision"))
+            if "idem" in args:
+                record = next((r for r in self.decisions.values() if r["idem"] == args["idem"]
+                               and self.chain(handle)[-1] == self.chain(r["requester"])[-1]), None)
             if record is None or handle not in self.chain(record["requester"]):
                 raise PurserError("denied", "unknown_decision")
-            intent = {k: record[k] for k in ("id", "kind", "peer", "idem", "mail")}
+            intent = {k: v for k, v in record.items() if k not in {"status", "pools", "requester"}}
             return {"entries": [intent, {"id": "outcome-" + record["id"], "kind": "outcome",
                                          "decision": record["id"], "status": record["status"]}]}
         if op == "agent.invite":
@@ -232,6 +270,16 @@ class FakePurser:
                 raise PurserError("denied", "unknown_invite")
             inv["status"] = "cancelled"
             return {"status": "cancelled"}
+        if op == "agent.invite_reissue":
+            inv = self.invitations.get(args["invite"])
+            if not inv or handle not in self.chain(inv["parent"]):
+                raise PurserError("denied", "unknown_invite")
+            if inv["status"] != "pending" or inv["expires"] <= self.now:
+                raise PurserError("conflict", "invite_closed")
+            code = secrets.token_urlsafe(24)
+            inv["code_hash"] = hashlib.sha256(code.encode()).hexdigest()
+            return {"invite": args["invite"], "code": code, "peer": inv["name"],
+                    "expires_in": inv["expires"] - self.now, "certificate_sha256": "0" * 64}
         raise PurserError("malformed", "unknown_operation")
 
     def redeem(self, code):
@@ -267,7 +315,10 @@ class FakePurser:
             old = self.replays[key]
             if old["fingerprint"] != fingerprint:
                 raise PurserError("denied", "replay_mismatch")
-            return {"status": self.decisions[old["decision"]]["status"]}
+            result = {"status": self.decisions[old["decision"]]["status"]}
+            if self.features.send_decision:
+                result["decision"] = old["decision"]
+            return result
         recipients = set(args["to"] + args.get("cc", []) + args.get("bcc", []))
         pools = list(g["pools"])
         if approval is not None:
@@ -304,7 +355,7 @@ class FakePurser:
                                 "requester": handle, "kind": "mail", "status": status,
                                 "pools": pools, "idem": args["idem"]}
         self.replays[key] = {"fingerprint": fingerprint, "decision": did}
-        return {"status": status}
+        return {"status": status, **({"decision": did} if self.features.send_decision else {})}
 
     def settle(self, decision, accepted=True):
         row = self.decisions[decision]

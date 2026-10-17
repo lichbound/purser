@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import asdict, dataclass
 
-from .client import PurserError, Unsupported, canonical, decode, encode
+from .client import PurserError, Unsupported, WireClient, canonical, decode, encode
 from .recovery import Commands, RecoveryRequired
 
 STEPS = ("analyst_a", "analyst_b", "assembler", "sender")
@@ -17,7 +17,7 @@ MAX_BYTES = 65_536
 MAX_ATTEMPTS = 3
 GRANT_SECONDS = 600
 GRANT_MARGIN = 5
-VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox"})
+VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt"})
 
 
 def digest(data):
@@ -83,10 +83,15 @@ class Workflow:
             raise ValueError("unknown Bosun vulnerable control")
         self.ledger, self.coordinator, self.workers = ledger, coordinator, workers
         self.worker, self.vulnerabilities = worker, set(vulnerabilities)
+        if "worker_keys" not in self.vulnerabilities and any(isinstance(c, WireClient) for c in workers.values()):
+            raise ValueError("worker WireClients retain private keys; use subprocess proxies")
+        coordinator.negotiate()
+        for client in workers.values():
+            client.negotiate()
         clients = {coordinator.peer: coordinator, **{c.peer: c for c in workers.values()}}
         if len(clients) != 5 or set(workers) != set(STEPS):
             raise ValueError("coordinator and four separately bound worker clients are required")
-        self.commands = Commands(ledger, clients, checkpoint)
+        self.commands = Commands(ledger, clients, checkpoint, observer=coordinator)
 
     def create(self, run, report):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", run):
@@ -220,6 +225,15 @@ class Workflow:
     def _compute(self, run, role, generation, inputs, output, handles, root):
         client = self.workers[role]
         base = self._call(run, role, generation, "output-base", self.coordinator, "read", root, {"object": output})
+        if getattr(client, "process_worker", False):
+            args = {"role": role, "inputs": inputs, "output": output, "base": base["version"],
+                    "read_handle": handles["read"]}
+            if client.features.write_idem:
+                args["idem"] = f"{run}:{role}:{generation}:write"
+            proposed = self._call(run, role, generation, "compute", client, "compute", handles["write"], args)
+            if not self.submit(run, role, generation, proposed, base["version"]):
+                raise RecoveryRequired("worker result was not verified")
+            return
 
         def read(object, version):
             result = self._call(run, role, generation, f"read-{object}-{version}", client,
@@ -264,6 +278,9 @@ class Workflow:
             data = decode(actual["data"])
             if len(data) > MAX_BYTES or digest(data) != artifact["digest"]:
                 return False
+            if (self.coordinator.features.read_attribution and "attribution" not in self.vulnerabilities
+                    and (actual.get("written_by") or {}).get("peer") != self.workers[role].peer):
+                return False
         with self.ledger.transaction() as db:
             db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)",
                        (run, role, generation, artifact["object"], artifact["version"], artifact["digest"]))
@@ -295,8 +312,16 @@ class Workflow:
                     db.execute("UPDATE steps SET approval=?,effect='waiting_approval' WHERE run=? AND name='sender'",
                                (approval["approval"], run))
                 raise RecoveryRequired("person's exact approval required")
-            if not client.features.requester_budget:
+            if not self.coordinator.features.requester_budget:
                 raise Unsupported("requester-budget protection is required before approved delivery")
+            prior_mail = self.ledger.one("SELECT state FROM outbox WHERE id=?",
+                                          (f"{run}:sender:{generation}:mail",))
+            dispatched = prior_mail and prior_mail["state"] in {"sending", "uncertain", "needs_reconciliation", "done"}
+            if client.features.approval_status and not dispatched and "approval_poll" not in self.vulnerabilities:
+                approval = self._call(run, "sender", generation, "approval-status", client,
+                    "approval_status", handles["send"], {"approval": step["approval"]}, refresh=True)
+                if approval["status"] != "approved":
+                    raise RecoveryRequired("waiting for an approved, live person decision")
             args["approval"] = step["approval"]
         args["idem"] = f"{run}:sender:{generation}:mail"
         refresh = step["effect"] in {"uncertain", "waiting_approval"}
@@ -311,6 +336,15 @@ class Workflow:
                 raise RecoveryRequired("waiting for the person's decision") from exc
             raise
         status = result["status"]
+        if ("effect_receipt" not in self.vulnerabilities and
+                (self.coordinator.features.status_by_idem or
+                 (self.coordinator.features.send_decision and result.get("decision")))):
+            try:
+                # A worker's claimed receipt is not evidence. Query Purser
+                # through the coordinator's own authenticated connection.
+                status = self.commands.reconcile_mail(f"{run}:sender:{generation}:mail")
+            except (PurserError, RecoveryRequired) as exc:
+                raise RecoveryRequired("gateway has not confirmed the worker's exact effect") from exc
         if status not in {"accepted", "failed", "uncertain", "cancelled"}:
             raise RecoveryRequired("unknown send status")
         with self.ledger.transaction() as db:
@@ -331,6 +365,11 @@ class Workflow:
             command = self.ledger.one("SELECT * FROM outbox WHERE id=?", (f"{run}:run:0:derive",))
             if command and command["state"] == "done":
                 root = json.loads(command["reply"])["handle"]
+            elif command and self.coordinator.features.command_idem:
+                request = json.loads(command["request"])
+                recovered = self.commands.execute(command["id"], run, command["peer"], command["method"],
+                                                    request["handle"], request["args"])
+                root = recovered["handle"]
             elif command and command["state"] != "pending":
                 raise RecoveryRequired("unknown run grant; stop cannot claim revocation")
         if root:
@@ -340,7 +379,7 @@ class Workflow:
             db.execute("UPDATE steps SET state='cancelled' WHERE run=? AND state!='result_available'", (run,))
         return self.ledger.summary(run)
 
-    def reconcile(self, run, decision):
+    def reconcile(self, run, decision=None):
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name='sender'", (run,))
         if step is None:
             raise ValueError("unknown run")

@@ -60,10 +60,18 @@ def tls_lab(tmp_path):
                     enrollment = frame["enroll"]
                     worker, handle = service.redeem(enrollment["code"])
                     public_keys[worker.peer] = ed25519.Ed25519PublicKey.from_public_bytes(decode(enrollment["session_key"]))
+                    if getattr(service, "drop_enrollment_reply", False):
+                        service.drop_enrollment_reply = False
+                        conn.close()
+                        return
                     transmit(conn, {"enrolled": worker.peer, "handle": handle})
                     return
                 text, proof = frame["req"], frame["proof"]
                 peer, seq = proof["peer"], proof["seq"]
+                if peer not in public_keys:
+                    transmit(conn, {"v": 1, "re": None, "ok": False,
+                                    "error": {"code": "denied", "reason": "unknown_session"}})
+                    continue
                 assert bound in (None, peer) and seq > prior
                 message = (b"purser-remote-v1\n" + base64.b64encode(challenge) + b"\n"
                            + str(seq).encode() + b"\n" + peer.encode() + b"\n" + text.encode())
@@ -196,3 +204,35 @@ def test_bosun_upcoming_fields_are_explicit(tls_lab):
                                           "objects": ["input-a"], "pins": {"input-a": 1}, "expires_in": 10})
     with pytest.raises(Unsupported):
         client().write(report.parent, "draft-a", 1, encode(b"x"), "unsupported")
+
+
+def test_bosun_worker_recovers_its_own_lost_enrollment_reply(tls_lab, tmp_path, monkeypatch):
+    from pathlib import Path
+    from bosun.transport import start_worker
+    from bosun.recovery import RecoveryRequired
+    service, report, client, _ = tls_lab
+    coordinator = client()
+    invitation = coordinator.invite(report.parent, name="lost-enrollment", ops=[], expires_in=60)
+    state = tmp_path / "worker-identity"
+    monkeypatch.setenv("BOSUN_TEST_OPERATOR_CREDENTIAL", "must-stay-with-operator")
+    service.drop_enrollment_reply = True
+    with pytest.raises(ReplyLost):
+        start_worker(state, coordinator.address, coordinator.fingerprint, invitation["peer"], invitation["code"])
+    saved = json.loads((state / "identity.json").read_text())
+    assert saved["pending"]
+    worker = start_worker(state, coordinator.address, coordinator.fingerprint, invitation["peer"], invitation["code"])
+    try:
+        assert worker.peer == invitation["peer"]
+        after = json.loads((state / "identity.json").read_text())
+        assert after["key"] == saved["key"]
+        assert not after["pending"] and after["code"] is None
+        assert (state / "identity.json").stat().st_mode & 0o777 == 0o600
+        command_line = Path(f"/proc/{worker.process.pid}/cmdline").read_bytes()
+        assert invitation["code"].encode() not in command_line
+        assert saved["key"].encode() not in command_line
+        environment = Path(f"/proc/{worker.process.pid}/environ").read_bytes()
+        assert b"must-stay-with-operator" not in environment
+        with pytest.raises(RecoveryRequired, match="unsupported worker operation"):
+            worker.call("approval.decide", "no-authority", {})
+    finally:
+        worker.close()

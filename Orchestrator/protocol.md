@@ -1,66 +1,75 @@
-# Bosun first-slice protocol
+# Bosun slice 2 protocol
 
-Bosun calls Purser v1; this file changes no Purser wire behavior. No remote Bosun listener exists in this slice.
-
-## Transport
-
-Frames contain a four-byte unsigned big-endian length and a UTF-8 JSON object, at most 1 MiB. TLS 1.3, exact SHA-256 DER certificate pinning and certificate validity checks precede any request or enrollment code. The trusted pin replaces CA/hostname authentication. It is supplied through a trusted setup path.
-
-Sign these exact bytes with the holder's Ed25519 session key:
+Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
 ```text
 purser-remote-v1\n<base64 connection challenge>\n<sequence>\n<peer>\n<exact request JSON>
 ```
 
-The proof envelope is `{"req":text,"proof":{"peer","seq","sig"}}`. The 32-byte challenge changes on reconnect; sequence increases within a connection. Requests contain `v`, `id`, `op`, `handle`, `args`. Replies must correlate `re` with `id`. The transport never resends automatically.
+Frames are a four-byte unsigned big-endian length followed by a UTF-8 JSON object, at most 1 MiB. Request fields are `v`, `id`, `op`, `handle`, `args`. The proof envelope is `{"req":text,"proof":{"peer","seq","sig"}}`. Replies correlate `re` to `id`. A pre-request `unknown_session` denial has `re:null` and is recognized only as a session-authentication refusal. Other unusable replies become `ReplyLost`. Transport never retries effects automatically.
 
-Worker-side enrollment sends `{"enroll":{"code":string,"session_key":base64_public_key}}` after pin verification. The enrolling worker generates and retains its key. An ambiguous enrollment is not silently retried with a new key.
+## Negotiation
+
+`hello` takes `handle:null`, `args:{}` and must return the expected `peer`, `protocol:1` and optional `features` array. Omission means baseline; malformed features or wrong identity/protocol is refused. Unknown names are ignored. Live constructors accept no manually enabled feature profile.
+
+| Gateway feature | Client flag |
+|---|---|
+| `object_views` | `object_views` |
+| `write_idem` | `write_idem` |
+| `requester_pools` | `requester_budget` |
+| `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution` | Same name |
+
+Both coordinator and workers negotiate. The fake advertises fixture-selected capabilities; that is not a live override.
 
 ## Operations
 
-| Client method | Wire operation | Arguments |
-|---|---|---|
-| `derive` | `handle.derive` | `for`, `ops`, `objects`, applicable `recipients`, `expires_in`, optional `max_sends`, `max_recipients`; view fields only under explicit profile |
-| `revoke` | `handle.revoke` | `{}` |
-| `describe` | `handle.describe` | `{}` |
-| `read` | `obj.read` | `object`, optional `version` |
-| `write` | `obj.write` | `object`, `expect_version`, base64 `data`; `idem` only under explicit support profile |
-| `mail` | `mail.send` | `to`, `subject`, `body`, `idem`, attachment object/version pairs; optional `cc`, `bcc`, `approval` |
-| `approval_request` | `approval.request` | `op: "mail.send"`, exact effect `args` without `idem` |
-| `invite` | `agent.invite` | Existing invitation bounds and optional supported view fields |
-| `invite_cancel` | `agent.invite_cancel` | `invite` |
-| `status` | `status.get` | `decision`, with the holder's eligible handle |
+| Method / wire operation | Arguments and result use |
+|---|---|
+| `derive` / `handle.derive` | `for`, `ops`, `objects`, `expires_in`, applicable `recipients`, `max_sends`, `max_recipients`; advertised `pins`, `writes`, `idem` |
+| `revoke` / `handle.revoke` | `{}`; acknowledged revocation precedes stopped state |
+| `describe` / `handle.describe` | `{}`; lifetime, status and budgets |
+| `read` / `obj.read` | `object`, optional `version`; result base64 `data`, `version`, advertised `written_by:{decision,peer}` or null |
+| `write` / `obj.write` | `object`, `expect_version`, base64 `data`, advertised `idem`; result `version`, optional `decision` |
+| `mail` / `mail.send` | `to`, `subject`, `body`, attachment object/version pairs, `idem`, optional `cc`, `bcc`, `approval`; result `status`, optional `decision` |
+| `approval_request` / `approval.request` | `op:"mail.send"`, exact effect `args` without send `idem`; optional outer request `idem` under `approval_status` |
+| `approval_status` / `approval.status` | `approval`; result `approval`, `op`, `status`, `fingerprint`, `expires_in` |
+| `invite` / `agent.invite` | `name`, `ops`, `objects`, `expires_in`, advertised `idem`; result `invite`, `peer`, `code`, `expires_in`, `certificate_sha256` |
+| `invite_reissue` / `agent.invite_reissue` | `invite`; new code, same reply shape, pending invitations only |
+| `invite_cancel` / `agent.invite_cancel` | `invite` |
+| `status` / `status.get` | Exactly one of `decision` or advertised `idem`; result `entries` |
 
-Purser errors retain `code`, `reason`, optional `decision`. Lost, truncated, malformed or uncorrelated replies become `ReplyLost`. Future fields raise locally unless enabled; they are never removed to obtain a broader grant.
+Every workflow derive, invite, write and approval request uses its stable durable command ID as `idem` when supported. Identical issuance replay returns the original handle or approval. Invitation replay returns the original invitation with `code:null`; reissue invalidates the previous code and cannot replace an enrolled peer. Changed commands never get fresh IDs to escape a conflict.
 
-## Grants
+Before first dispatch, the sender waits for `approved`. Pending, declined, voided, expired and used decisions do not authorize a new effect. After dispatch, outcome recovery proceeds independently of the approval's now-used state. Person enrollment, `approval.show`, exact display signing and `approval.decide` belong to the separate person's device, represented only by the integration test helper.
 
-The supplied coordinator parent must permit `derive`, `read`, `write`, `send`, the five distinct objects, and the granted recipient. A same-peer run child has a shared one-send allowance and one-recipient cap, no later than its parent and at most 600 seconds. Unknown derive outcomes pause bootstrap.
+## Worker transport
 
-Analysts receive separate input-read and own-draft-write handles. The assembler receives draft-read and report-write handles. The sender receives report-read and report-read/send handles, sharing the run pools and with its own one-send cap. Workers receive no `derive`. Optional views pin selected read versions and restrict write objects.
+The launcher invites each worker with no operations or objects. Address, trusted pin, expected peer and code go in `BOSUN_BOOTSTRAP` to `python -m bosun.worker --fd FD --state DIRECTORY`. No code, pin or private key goes on the command line. Invitation pins must match the coordinator's authenticated pin. Only executable-path, locale and timezone variables are inherited.
 
-The four clients must already be bound to separate worker identities. The fake provisions these connections. A live integration must establish worker-side sessions without delivering their keys to the coordinator. Invitation methods exist, but the scheduler does not assume replayable issuance or invent a work queue.
+Before enrolling, the worker saves its own generated key, expected peer, address, pin and pending code in its `identity.json`: mode 0600, atomic replacement, file and directory synchronization. A POSIX lock prevents two owners. The coordinator never opens that file; worker state stays outside its runtime tree. Successful enrollment clears the code. On restart, hello signed with the persisted key also proves enrollment whose reply was lost. Failed or uncertain authentication does not justify generating a new key.
+
+The local pipe uses the same bounded framing. Startup returns `{"ready":peer}`. Requests are `{"id","op","handle","args"}`; replies echo `re:id` and contain `result`, typed `error`, `lost:true` or `paused:string`. A broken or uncorrelated pipe closes before another command can consume a stale reply. Supported gateway calls are hello, read, write, mail, status and approval request/status. Human-decision calls are not exposed.
+
+`compute` is a local pipe operation, not a gateway operation. Arguments are `role`, exact input object/version pairs, `output`, expected output `base`, `read_handle`, optional write `idem`; the envelope handle is the narrow write handle. The worker computes, reads and writes inside its process and returns exactly `{object,version,digest}`. The coordinator verifies the exact published version, bytes, digest and advertised writer peer through its own Purser read.
 
 ## Outbox and recovery
 
-Stable IDs derive from run, role, generation and action. Each outbox row commits actor, method, handle and exact arguments before dispatch. `sending` commits before the call. A result is stored afterward. Reusing an ID with changed content is refused. The ledger contains handles and bodies; POSIX creation mode is 0600, and host protection remains an assumption.
+IDs derive from run, role, generation and action. SQLite records actor, method, exact handle and arguments before dispatch. States are `pending`, `sending`, `done`, `error`, `uncertain`, `needs_reconciliation`. The ledger contains handles, invitation codes and request bodies and must be protected as secret coordinator state. It contains no worker private keys.
 
-Command states are `pending`, `sending`, `done`, `error`, `uncertain`, `needs_reconciliation`.
-
-| Ambiguous operation | Recovery |
+| Ambiguity | Recovery |
 |---|---|
-| Read, describe, scoped status | Exact query may repeat |
-| Revoke, invitation cancellation | Same monotone operation may repeat |
-| Mail | Same exact request and `idem`; refusal cannot settle an earlier unknown outcome |
-| Supported idempotent write | Same `idem`, bytes and expected version |
-| Baseline write, derive, invite, approval request | Pause without a safe service replay contract |
+| Read, describe, status, approval status | Repeat exact query |
+| Revoke, invitation cancellation | Repeat monotone operation |
+| Advertised derive/invite/request replay | Repeat same ID and arguments |
+| Advertised idempotent write / compute publication | Repeat same write ID, bytes and expected version |
+| Mail with lookup | Query known decision or `idem`, validate exact effect, use last outcome |
+| Mail without lookup / unknown lookup | Exact send `idem` may replay; refusal cannot erase prior uncertainty |
+| Baseline ambiguous issuance/write/request | Pause for reconciliation |
+| Lost open invitation code | Reissue before launching; never replace an enrolled identity |
+| Lost enrollment response | Authenticate with persisted key; pending enrollment reuses that key |
 
-`Workflow.reconcile` queries a known decision and verifies its exact mail identity/content before updating accounting. It requires Purser's receiver evidence; the coordinator does not settle based on worker claims.
+Status verification uses the coordinator's own authenticated connection and ancestor handle, binding peer, `idem`, recipient lists, subject, body SHA-256 and attachment versions. With advertised receipt lookup, the same check corroborates first-delivery claims from the worker. Baseline compatibility trusts the deterministic worker's gateway reply without this independent check. No outcome remains uncertain. An accepted receipt is terminal, even if step state did not advance. Lookup remains available after revocation. `Workflow.reconcile(run, decision=None)` uses an explicit decision, stored decision or advertised operation-ID lookup.
 
-An out-of-scope recipient stays outside the grant. The sender requests exact approval, exposes its ID and waits for the person's independent device. Approved delivery additionally requires the requester-budget support profile. Pending `not_approved` refusals may repeat with the same command and operation ID. Expired or changed requests require intervention.
+## Bounds
 
-## Limits and stop
-
-There is one run per ledger and one mutable controller, enforced by a POSIX lock. Read-only inspection is allowed concurrently. Limits are four steps, three generations per compute step, 512 commands, at most 600 seconds per derived grant within ancestors, and 64 KiB per UTF-8 input read or produced artifact. An oversized combined report pauses. Derivation leaves five seconds below the parent's reported remaining time; near-expired sources pause, and broker checks still decide if transit takes longer.
-
-Resume creates no authority. Stop confirms only after broker revocation acknowledgment. Replacement revokes known old handles before recording a new generation. Published data and prior accepted/uncertain outcomes remain intact.
+One run per ledger, one mutable controller, four roles, three compute generations, 512 commands, 64 KiB per UTF-8 input/output and at most 600 seconds per grant within ancestors. Derivation leaves five seconds below reported remaining time; near-expired sources pause. Workers receive separate narrow read/write handles; supported views pin input versions. Run and sender share one-send limits. Stop revokes before claiming success; replacement revokes known old handles before incrementing generation. Prior data and outcomes remain intact.

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 MAX_FRAME = 1_048_576
 SOCKET_TIMEOUT = 15
 PEER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+VULNERABILITIES = frozenset({"assumed_features"})
 
 
 def canonical(value: object) -> str:
@@ -53,6 +54,27 @@ class Features:
     object_views: bool = False
     write_idem: bool = False
     requester_budget: bool = False
+    send_decision: bool = False
+    status_by_idem: bool = False
+    command_idem: bool = False
+    invite_reissue: bool = False
+    approval_status: bool = False
+    read_attribution: bool = False
+
+    @classmethod
+    def from_names(cls, names, *, vulnerabilities=()):
+        if set(vulnerabilities) - VULNERABILITIES:
+            raise ValueError("unknown client vulnerable control")
+        if not isinstance(names, list) or any(not isinstance(n, str) for n in names):
+            raise ValueError("invalid gateway features")
+        if "assumed_features" in vulnerabilities:
+            return cls(**dict.fromkeys(cls.__dataclass_fields__, True))
+        return cls(**{name: ("requester_pools" if name == "requester_budget" else name) in names
+                      for name in cls.__dataclass_fields__})
+
+    def names(self):
+        return ["requester_pools" if n == "requester_budget" else n
+                for n in self.__dataclass_fields__ if getattr(self, n)]
 
 
 class PurserClient(Protocol):
@@ -66,17 +88,29 @@ class PurserClient(Protocol):
     def write(self, handle: str, object: str, expect_version: int, data: str,
               idem: str | None = None) -> dict: ...
     def mail(self, handle: str, **args) -> dict: ...
-    def approval_request(self, handle: str, op: str, args: dict) -> dict: ...
+    def negotiate(self) -> Features: ...
+    def approval_request(self, handle: str, op: str, args: dict, idem: str | None = None) -> dict: ...
+    def approval_status(self, handle: str, approval: str) -> dict: ...
     def invite(self, handle: str, **bounds) -> dict: ...
     def invite_cancel(self, handle: str, invite: str) -> dict: ...
-    def status(self, handle: str, decision: str) -> dict: ...
+    def invite_reissue(self, handle: str, invite: str) -> dict: ...
+    def status(self, handle: str, decision: str | None = None, idem: str | None = None) -> dict: ...
 
 
 class Operations:
     """Map typed methods to exact wire operations; never retry transport here."""
 
+    def negotiate(self):
+        reply = self.call("hello", None, {})
+        if reply.get("peer") != self.peer or reply.get("protocol") != 1:
+            raise ValueError("gateway hello identity or protocol mismatch")
+        self.features = Features.from_names(reply.get("features", []))
+        return self.features
+
     def derive(self, handle, **bounds):
         self._views(bounds)
+        if "idem" in bounds and not self.features.command_idem:
+            raise Unsupported("derive replay is not advertised")
         return self.call("handle.derive", handle, bounds)
 
     def revoke(self, handle):
@@ -102,18 +136,40 @@ class Operations:
     def mail(self, handle, **args):
         return self.call("mail.send", handle, args)
 
-    def approval_request(self, handle, op, args):
-        return self.call("approval.request", handle, {"op": op, "args": args})
+    def approval_request(self, handle, op, args, idem=None):
+        request = {"op": op, "args": args}
+        if idem is not None:
+            if not self.features.approval_status:
+                raise Unsupported("approval replay is not advertised")
+            request["idem"] = idem
+        return self.call("approval.request", handle, request)
+
+    def approval_status(self, handle, approval):
+        if not self.features.approval_status:
+            raise Unsupported("approval status is not advertised")
+        return self.call("approval.status", handle, {"approval": approval})
 
     def invite(self, handle, **bounds):
         self._views(bounds)
+        if "idem" in bounds and not self.features.command_idem:
+            raise Unsupported("invitation replay is not advertised")
         return self.call("agent.invite", handle, bounds)
+
+    def invite_reissue(self, handle, invite):
+        if not self.features.invite_reissue:
+            raise Unsupported("invitation reissue is not advertised")
+        return self.call("agent.invite_reissue", handle, {"invite": invite})
 
     def invite_cancel(self, handle, invite):
         return self.call("agent.invite_cancel", handle, {"invite": invite})
 
-    def status(self, handle, decision):
-        return self.call("status.get", handle, {"decision": decision})
+    def status(self, handle, decision=None, idem=None):
+        if (decision is None) == (idem is None):
+            raise ValueError("exactly one decision or operation ID is required")
+        if idem is not None and not self.features.status_by_idem:
+            raise Unsupported("status by idem is not advertised")
+        return self.call("status.get", handle,
+                         {"decision": decision} if decision is not None else {"idem": idem})
 
     def _views(self, bounds):
         if ("writes" in bounds or "pins" in bounds) and not self.features.object_views:
@@ -177,13 +233,12 @@ def pinned_socket(address: str, fingerprint: str):
 
 
 class WireClient(Operations):
-    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes,
-                 features: Features = Features()):
+    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes):
         if not PEER.fullmatch(peer):
             raise ValueError("invalid peer name")
         self.address, self.fingerprint, self.peer = address, fingerprint, peer
         self.key = Ed25519PrivateKey.from_private_bytes(key)
-        self.features, self.lock = features, threading.Lock()
+        self.features, self.lock = Features(), threading.Lock()
         self.sock, self.sequence, self.request_number = None, 0, 0
 
     def close(self):
@@ -215,6 +270,12 @@ class WireClient(Operations):
                 transmit(self.sock, {"req": text, "proof": {"peer": self.peer,
                          "seq": self.sequence, "sig": encode(self.key.sign(message))}})
                 reply = receive(self.sock)
+                # A failed session proof precedes parsing the inner request,
+                # so the real server cannot supply its correlation ID.
+                if (reply.get("re") is None and reply.get("ok") is False
+                        and reply.get("error", {}).get("reason") == "unknown_session"):
+                    self.close()
+                    raise PurserError("denied", "unknown_session")
                 if reply.get("re") != rid or type(reply.get("ok")) is not bool:
                     raise ValueError("mismatched gateway reply")
                 if not reply["ok"]:
@@ -230,9 +291,10 @@ class WireClient(Operations):
                 raise ReplyLost("no usable gateway reply; consult the durable command") from exc
 
     @classmethod
-    def enroll(cls, address: str, fingerprint: str, code: str,
-               features: Features = Features()) -> tuple[WireClient, dict]:
-        key = Ed25519PrivateKey.generate()
+    def enroll(cls, address: str, fingerprint: str, code: str, *, key_bytes=None) -> tuple[WireClient, dict]:
+        # A worker may persist its own key before enrollment to survive a lost reply.
+        key = (Ed25519PrivateKey.generate() if key_bytes is None else
+               Ed25519PrivateKey.from_private_bytes(key_bytes))
         sock = pinned_socket(address, fingerprint)
         try:
             receive(sock)
@@ -246,5 +308,5 @@ class WireClient(Operations):
         # The caller is the enrolling worker. Its private key is never returned to the inviter.
         from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
         client = cls(address, fingerprint, reply["enrolled"],
-                     key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()), features)
+                     key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
         return client, {k: v for k, v in reply.items() if k != "enrolled"}

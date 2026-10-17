@@ -17,12 +17,15 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 from cryptography.x509.oid import NameOID
 
-from bosun.client import WireClient, decode, encode, receive, transmit
+from bosun.client import Features, Operations, PurserError, ReplyLost, WireClient, decode, encode, receive, transmit
 from bosun.ledger import Ledger
+from bosun.recovery import RecoveryRequired
+from bosun.transport import launch_workers
 from bosun.workflow import Report, STEPS, Workflow
 
 
-def test_bosun_report_against_real_gateway_process(tmp_path):
+@pytest.fixture(params=["baseline", "all_features", "person_approval"])
+def real_gateway(tmp_path, request):
     gateway = Path(__file__).resolve().parents[2] / "gateway"
     if not (gateway / "purser" / "broker_server.py").exists():
         pytest.skip("sibling gateway is not installed; standalone Bosun tests still apply")
@@ -40,12 +43,18 @@ def test_bosun_report_against_real_gateway_process(tmp_path):
     key_path.write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     control, child = socket.socketpair()
     control.settimeout(15)
-    process = subprocess.Popen([sys.executable, "-m", "purser.broker_server", "--root", str(root),
+    entry = [sys.executable, "-m", "purser.broker_server"]
+    if request.param == "baseline":
+        # A real broker with only its hello advertisement suppressed. Its checks
+        # still run. This tests legacy request shapes, not a historical binary.
+        entry = [sys.executable, "-c", "import runpy; m=runpy.run_module('purser.broker_server', alter_sys=True); "
+                 "m['main'].__globals__['FEATURES']=(); m['main']()"]
+    process = subprocess.Popen([*entry, "--root", str(root),
         "--control-fd", str(child.fileno()), "--remote", "--clock", "real", "--tls-cert", str(cert_path),
         "--tls-key", str(key_path)], cwd=gateway, pass_fds=(child.fileno(),),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     child.close()
-    clients, ledger, receiver = [], None, None
+    clients, workers, receiver = [], {}, None
     serial = 0
 
     def command(op, fd=None, **args):
@@ -90,36 +99,37 @@ def test_bosun_report_against_real_gateway_process(tmp_path):
             command("store.create", object=object, data=encode(data))
         pin = hashlib.sha256(cert.public_bytes(Encoding.DER)).hexdigest()
         by_peer = {}
-        for peer in ("coordinator", *STEPS):
+        for peer in ("coordinator", "person"):
             private = ed25519.Ed25519PrivateKey.generate()
-            command("session.register", peer=peer,
+            command("human.register" if peer == "person" else "session.register", peer=peer,
                     public_key=encode(private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))
-            client = WireClient(f"127.0.0.1:{port}", pin, peer,
-                                private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
+            if peer == "person":
+                local, attached = socket.socketpair()
+                command("peer.attach", fd=attached.fileno(), peer=peer)
+                attached.close()
+                client = PersonSurface(local)
+            else:
+                client = WireClient(f"127.0.0.1:{port}", pin, peer,
+                                    private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
             clients.append(client)
             by_peer[peer] = client
-        parent = command("issue_root", holder="coordinator", ops=["derive", "read", "write", "send"],
+            if peer == "person":
+                person_key = private
+        person_root = command("issue_root", holder="person", ops=["derive", "read", "write", "send"],
                          objects=["input-a", "input-b", "draft-a", "draft-b", "report"],
-                         recipients=["accountant@example.test"], expires_in=1200,
-                         pools={"bosun-integration": 1})["handle"]
-        ledger = Ledger(tmp_path / "bosun.sqlite")
-        workflow = Workflow(ledger, by_peer["coordinator"], {r: by_peer[r] for r in STEPS})
-        workflow.create("real-test", Report(parent))
-        assert workflow.advance("real-test")["state"] == "complete"
-        assert workflow.advance("real-test")["state"] == "complete"
-        records = [json.loads(line) for line in receiver_log.read_text().splitlines()]
-        assert len(records) == 1
-        assert records[0]["recipients"] == ["accountant@example.test"]
-        report = (root / "store" / "objects" / "report" / "2.data").read_bytes()
-        assert report == b"# Analyst A\nFIRST INPUT\n# Analyst B\nSECOND INPUT"
-        assert len(list((root / "store" / "objects" / "input-a").glob("*.data"))) == 1
-        assert command("pool", pool="bosun-integration") == {"limit": 1, "reserved": 0, "spent": 1}
-        assert workflow.stop("real-test")["state"] == "stopped"
+                         recipients=["accountant@example.test", "other@example.test"], expires_in=1200,
+                         pools={"bosun-integration": 5})["handle"]
+        parent = by_peer["person"].derive(person_root, **{"for": "coordinator",
+            "ops": ["derive", "read", "write", "send"], "objects": ["input-a", "input-b", "draft-a", "draft-b", "report"],
+            "recipients": ["accountant@example.test"], "expires_in": 1100})["handle"]
+        yield {"profile": request.param, "command": command, "root": root, "clients": by_peer,
+               "parent": parent, "person_root": person_root, "person_key": person_key,
+               "receiver_log": receiver_log, "workers": workers}
     finally:
+        for worker in workers.values():
+            worker.close()
         for client in clients:
             client.close()
-        if ledger:
-            ledger.close()
         if process.poll() is None:
             try:
                 command("shutdown")
@@ -135,3 +145,192 @@ def test_bosun_report_against_real_gateway_process(tmp_path):
             process.terminate()
             stdout, stderr = process.communicate(timeout=5)
         assert process.returncode == 0, stderr.decode(errors="replace")
+
+
+def test_bosun_report_against_real_gateway_process(tmp_path, real_gateway):
+    lab = real_gateway
+    ledger = Ledger(tmp_path / "coordinator" / "bosun.sqlite")
+    coordinator = lab["clients"]["coordinator"]
+    try:
+        if lab["profile"] == "all_features":
+            original = coordinator.call
+
+            def lose_invite(op, handle, args):
+                reply = original(op, handle, args)
+                if op == "agent.invite":
+                    raise ReplyLost("test discards an acted invitation reply")
+                return reply
+
+            coordinator.call = lose_invite
+            with pytest.raises(RecoveryRequired):
+                launch_workers(ledger, coordinator, "real-test", lab["parent"], tmp_path / "workers")
+            del coordinator.call
+        workers = launch_workers(ledger, coordinator, "real-test", lab["parent"], tmp_path / "workers")
+        lab["workers"].update(workers)
+        workflow = Workflow(ledger, coordinator, workers)
+        assert bool(coordinator.features.command_idem) == (lab["profile"] != "baseline")
+        recipient = "other@example.test" if lab["profile"] == "person_approval" else "accountant@example.test"
+        workflow.create("real-test", Report(lab["parent"], recipient=recipient))
+        if lab["profile"] == "all_features":
+            class Crash(BaseException):
+                pass
+
+            def checkpoint(point, row):
+                if point == "reply" and row["method"] == "compute":
+                    raise Crash()
+
+            workflow.commands.checkpoint = checkpoint
+            with pytest.raises(Crash):
+                workflow.advance("real-test")
+            assert (lab["root"] / "store" / "objects" / "draft-a" / "2.data").exists()
+            for proxy in workers.values():
+                proxy.close()
+            workers = launch_workers(ledger, coordinator, "real-test", lab["parent"], tmp_path / "workers")
+            lab["workers"].clear()
+            lab["workers"].update(workers)
+            workflow = Workflow(ledger, coordinator, workers)
+            original_send = workers["sender"].call
+
+            def lose_mail(op, handle, args):
+                reply = original_send(op, handle, args)
+                if op == "mail.send":
+                    raise ReplyLost("test discards the real receiver-confirmed send reply")
+                return reply
+
+            workers["sender"].call = lose_mail
+        result = workflow.advance("real-test")
+        if lab["profile"] == "all_features":
+            assert result["state"] == "paused"
+            del workers["sender"].call
+            root = ledger.one("SELECT handle FROM runs")["handle"]
+            coordinator.revoke(root)
+            # Status by operation ID remains available after revocation; it
+            # must settle this exact mail without another send.
+            result = workflow.advance("real-test")
+        if lab["profile"] == "person_approval":
+            assert result["state"] == "paused"
+            aid = ledger.one("SELECT approval FROM steps WHERE name='sender'")["approval"]
+            assert not lab["receiver_log"].exists()
+            assert workflow.advance("real-test")["state"] == "paused"
+            person = lab["clients"]["person"]
+
+            def approve(approval):
+                shown = person.call("approval.show", lab["person_root"], {"approval": approval})
+                display_sha = hashlib.sha256(shown["display"].encode()).hexdigest()
+                message = b"purser-approval-v1\n" + json.dumps([approval, shown["op"], shown["fingerprint"],
+                    display_sha, "approve"], separators=(",", ":")).encode()
+                signature = encode(lab["person_key"].sign(message))
+                return person.call("approval.decide", lab["person_root"], {"approval": approval,
+                    "approve": True, "display_sha256": display_sha, "signature": signature})
+
+            approve(aid)
+            assert workflow.advance("real-test")["state"] == "complete"
+            handle = json.loads(ledger.one("SELECT handles FROM attempts WHERE step='sender'")["handles"])["send"]
+            sender = workers["sender"]
+            second = sender.approval_request(handle, "mail.send", {"to": [recipient], "subject": "second", "body": "second"}, idem="second-approval")
+            assert approve(second["approval"])["status"] == "approved"
+            with pytest.raises(PurserError, match="budget_exhausted"):
+                sender.mail(handle, to=[recipient], subject="second", body="second",
+                            idem="second-delivery", approval=second["approval"])
+            assert sender.approval_status(handle, second["approval"])["status"] == "approved"
+            assert sender.approval_status(handle, aid)["status"] == "used"
+        else:
+            assert result["state"] == "complete"
+        assert workflow.advance("real-test")["state"] == "complete"
+        records = [json.loads(line) for line in lab["receiver_log"].read_text().splitlines()]
+        assert len(records) == 1
+        assert records[0]["recipients"] == [recipient]
+        report = (lab["root"] / "store" / "objects" / "report" / "2.data").read_bytes()
+        assert report == b"# Analyst A\nFIRST INPUT\n# Analyst B\nSECOND INPUT"
+        assert all(len(list((lab["root"] / "store" / "objects" / o).glob("*.data"))) == 2
+                   for o in ("draft-a", "draft-b", "report"))
+        assert len(list((lab["root"] / "store" / "objects" / "input-a").glob("*.data"))) == 1
+        assert lab["command"]("pool", pool="bosun-integration") == {"limit": 5, "reserved": 0, "spent": 1}
+        assert len(ledger.all("SELECT id FROM outbox WHERE method='compute'")) == 3
+        if coordinator.features.command_idem:
+            issuance = ledger.one("SELECT * FROM outbox WHERE id='real-test:run:0:derive'")
+            command = json.loads(issuance["request"])
+            assert coordinator.derive(command["handle"], **command["args"]) == json.loads(issuance["reply"])
+            invitation = ledger.one("SELECT reply FROM outbox WHERE method='invite'")
+            iid = json.loads(invitation["reply"])["invite"]
+            with pytest.raises(PurserError, match="invite_closed"):
+                coordinator.invite_reissue(lab["parent"], iid)
+        # Observer-only access: the coordinator never opens these state files.
+        reachable = reachable_material(workflow)
+        runtime_bytes = b"".join(p.read_bytes() for p in (tmp_path / "coordinator").rglob("*") if p.is_file())
+        for role, proxy in workers.items():
+            saved = json.loads((tmp_path / "workers" / role / "identity.json").read_text())
+            raw = decode(saved["key"])
+            for secret in (raw, encode(raw).encode(), raw.hex().encode()):
+                assert secret not in reachable
+                assert secret not in runtime_bytes
+            assert not hasattr(proxy, "key")
+            if coordinator.features.read_attribution and role != "sender":
+                artifact = ledger.one("SELECT * FROM artifacts WHERE step=?", (role,))
+                actual = coordinator.read(lab["parent"], artifact["object"], artifact["version"])
+                assert actual["written_by"]["peer"] == proxy.peer
+        # Proxies can reconnect to the SAME persisted identities without keys
+        # ever entering the controller, including after invitation consumption.
+        for proxy in workers.values():
+            proxy.close()
+        workers = launch_workers(ledger, coordinator, "real-test", lab["parent"], tmp_path / "workers")
+        lab["workers"].clear()
+        lab["workers"].update(workers)
+        assert {p.peer for p in workers.values()} == {f"real-test_{r}" for r in STEPS}
+        workflow = Workflow(ledger, coordinator, workers)
+        assert workflow.stop("real-test")["state"] == "stopped"
+    finally:
+        ledger.close()
+
+
+def reachable_material(root):
+    """Traverse owned state and callable captures, excluding module globals."""
+    import types
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    seen, pending, result = set(), [root], bytearray()
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, bytes):
+            result.extend(value)
+        elif isinstance(value, str):
+            result.extend(value.encode())
+        elif isinstance(value, Ed25519PrivateKey):
+            result.extend(value.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
+        elif isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, (tuple, list, set)):
+            pending.extend(value)
+        elif isinstance(value, types.MethodType):
+            pending.extend((value.__self__, value.__func__))
+        elif isinstance(value, types.FunctionType):
+            pending.extend(cell.cell_contents for cell in (value.__closure__ or ()))
+            pending.extend((value.__defaults__, value.__kwdefaults__, vars(value)))
+        elif not isinstance(value, type) and hasattr(value, "__dict__"):
+            pending.extend(vars(value).values())
+    return bytes(result)
+
+
+class PersonSurface(Operations):
+    """Test device's local connection, separate from all coordinator state."""
+    peer = "person"
+    features = Features()
+
+    def __init__(self, sock):
+        self.sock, self.serial = sock, 0
+        sock.settimeout(15)
+
+    def call(self, op, handle, args):
+        self.serial += 1
+        transmit(self.sock, {"v": 1, "id": str(self.serial), "op": op, "handle": handle, "args": args})
+        reply = receive(self.sock)
+        assert reply["re"] == str(self.serial)
+        if not reply["ok"]:
+            raise PurserError(**reply["error"])
+        return reply["result"]
+
+    def close(self):
+        self.sock.close()
