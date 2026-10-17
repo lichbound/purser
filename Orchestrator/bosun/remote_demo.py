@@ -46,6 +46,7 @@ def coordinate(options):
             if time.monotonic() >= deadline:
                 raise TimeoutError("remote worker did not connect before demo deadline")
             time.sleep(0.25)
+        print("Remote analyst connected. Running the report (agents can take a minute or two)...", flush=True)
         workflow = Workflow(ledger, coordinator, workers)
         addressing = {k: config[k] for k in ("grant_recipient", "recipient", "subject",
                                              "model_endpoint", "model_calls", "extra_a", "extra_b")

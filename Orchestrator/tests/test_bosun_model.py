@@ -90,8 +90,9 @@ class FakeGemini:
 
 @pytest.fixture
 def gemini():
-    # Slower than the HTTP tool's 5 s default, as Gemini 3.6 Flash was on Matt's first run.
-    g = FakeGemini(delay=6.0)
+    # Slower than the HTTP tool's 5 s default (Matt's first model run), and two turns of it
+    # outlast the coordinator's old 20 s wait for a worker's reply (his first agent run).
+    g = FakeGemini(delay=12.0)
     yield g
     g.close()
 
@@ -110,7 +111,7 @@ def test_analysts_summarize_through_purser_without_the_key(tmp_path, gemini):
         runtime = tmp_path / "coordinator"
         coordinator = subprocess.Popen([sys.executable, "-m", "bosun.remote_demo", "coordinator",
             "--config", str(lab.config_path), "--directory", str(runtime), "--port", "0",
-            "--gateway-public-port", port, "--channel-public-port", "0", "--timeout", "60"],
+            "--gateway-public-port", port, "--channel-public-port", "0", "--timeout", "120"],
             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         bundle = runtime / "analyst-b-bundle.json"
         deadline = time.monotonic() + 15
@@ -118,7 +119,7 @@ def test_analysts_summarize_through_purser_without_the_key(tmp_path, gemini):
             time.sleep(0.05)
         worker = subprocess.Popen([sys.executable, "-m", "bosun.worker", "--remote", "--bundle", str(bundle),
             "--state", str(tmp_path / "mac-worker")], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        stdout, stderr = coordinator.communicate(timeout=90)
+        stdout, stderr = coordinator.communicate(timeout=150)
         assert coordinator.returncode == 0, stdout.decode() + stderr.decode()
         assert b"Report state: complete" in stdout
 

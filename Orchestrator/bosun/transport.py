@@ -16,6 +16,7 @@ from .recovery import Commands, RecoveryRequired
 from .workflow import STEPS, grant_seconds
 
 VULNERABILITIES = frozenset({"pipe_correlation"})
+REPLY_SECONDS = 600  # how long the coordinator waits for one worker reply
 
 
 class WorkerProxy(Operations):
@@ -89,7 +90,8 @@ class WorkerProxy(Operations):
 
 def start_worker(state_directory, address, pin, peer, code=None):
     parent, child = socket.socketpair()
-    parent.settimeout(20)
+    # A reply can be minutes away: an agent's compute is several model turns. (See channel.py.)
+    parent.settimeout(REPLY_SECONDS)
     config = {"address": address, "pin": pin, "peer": peer, "code": code}
     env = {n: os.environ[n] for n in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if n in os.environ}
     env["BOSUN_BOOTSTRAP"] = json.dumps(config)

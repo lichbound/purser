@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from .client import Features, ReplyLost, canonical, decode, encode, pinned_socket, receive, transmit
 from .recovery import RecoveryRequired
-from .transport import WorkerProxy
+from .transport import REPLY_SECONDS, WorkerProxy
 
 PORT = 8744
 VULNERABILITIES = frozenset({"channel_token", "channel_expiry", "channel_challenge", "channel_signature",
@@ -224,7 +224,7 @@ class ChannelServer:
             transmit(conn, {"challenge": challenge})
             peer = self.authenticate(receive(conn), challenge)
             transmit(conn, {"authenticated": peer})
-            conn.settimeout(20)
+            conn.settimeout(REPLY_SECONDS)  # the coordinator's side waits out a long compute
             with self.lock:
                 if not self.stop.is_set():
                     self.proxies.setdefault(peer, RemoteProxy(peer)).attach(Frames(conn, vulnerabilities=self.vulnerabilities))
