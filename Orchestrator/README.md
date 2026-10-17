@@ -112,7 +112,7 @@ chmod 600 ~/Downloads/analyst-b-bundle.json
 python -m bosun.worker --remote --bundle ~/Downloads/analyst-b-bundle.json
 ```
 
-The worker saves its own keys, assignment and audit database under `~/.bosun/mac-report_analyst_b/`. Optional `--state DIRECTORY` chooses another private state directory. It enrolls with Purser and connects outward to Bosun, so no Mac listener or incoming port is needed. The PC prints `Report state: complete` and `Verified artifacts: 3`. The lab's receiver file should have one record. No real email is sent.
+The worker saves its own keys, assignment and audit database under `~/.bosun/mac-report_analyst_b/`. Optional `--state DIRECTORY` chooses another private state directory. It enrolls with Purser and connects outward to Bosun, so no Mac listener or incoming port is needed. The Mac prints `Enrolled with Purser as ...`, `Connected to the coordinator.`, `Assigned: analyst_b (generation 1)` and `Wrote draft-b version 2`. The PC prints `Report state: complete` and `Verified artifacts: 3`. When the coordinator then exits, the Mac says it is retrying; press Ctrl-C. The lab's receiver file should have one record. No real email is sent.
 
 **6. Stop the Mac worker, forwarders and lab with Ctrl-C.** The coordinator revokes its run grant when it exits. Retain worker state to reconnect to the same run; never discard it to try to reuse a consumed invitation. A worker that loses its state needs a new run/peer name, invitation and bundle. A fresh lab also needs fresh runtime directories and worker identities because its gateway pin changes.
 

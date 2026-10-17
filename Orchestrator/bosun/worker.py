@@ -99,6 +99,37 @@ def compute(state, write_handle, args, context):
     return deterministic_worker(Job(args["role"], args["inputs"], args["output"], args["base"], read, write))
 
 
+def channel_failure(exc):
+    """'fatal' for a certificate refusal (retrying can't fix it); 'retry' otherwise.
+
+    A connection closed during the TLS handshake is also an SSLError, but it
+    means the coordinator isn't there (finished, restarting, or a forwarder
+    with nothing behind it), not that it's an impostor.
+    """
+    from .client import CertificateRefused
+    if isinstance(exc, CertificateRefused):
+        return "fatal"
+    return "retry" if isinstance(exc, (OSError, ConnectionError)) else "fatal"
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def report(request, reply):
+    """One status line per notable step, so a remote worker's terminal isn't silent."""
+    op, args = request.get("op"), request.get("args") or {}
+    if "paused" in reply:
+        say(f"Paused: {reply['paused']}")
+    elif "error" in reply:
+        say(f"Refused by Purser: {reply['error'].get('reason')}")
+    elif op == "assign":
+        say(f"Assigned: {args.get('role')} (generation {args.get('generation')})")
+    elif op == "compute":
+        result = reply.get("result") or {}
+        say(f"Wrote {result.get('object')} version {result.get('version')}")
+
+
 def respond(state, request):
     rid = request["id"]
     try:
@@ -129,6 +160,7 @@ def remote(options):
     config = {"address": bundle["gateway_address"], "pin": bundle["gateway_pin"],
               "peer": bundle["peer"], "code": bundle["invitation_code"]}
     client, lock = identity(directory, config)
+    say(f"Enrolled with Purser as {client.peer}; state in {directory}")
     state = WorkerState(directory, client)
     key = channel_identity(directory, client)
     registration = directory / "channel-registration.json"
@@ -137,6 +169,7 @@ def remote(options):
     if (saved["address"], saved["pin"]) != (bundle["channel_address"], bundle["channel_pin"]):
         raise RecoveryRequired("worker channel destination changed")
     secret_file(registration, saved)
+    waiting = False
     try:
         while True:
             frames = None
@@ -150,12 +183,20 @@ def remote(options):
                     frames = connect_channel(bundle, key, saved["token"])
                 saved["token"] = None
                 secret_file(registration, saved)
+                say("Connected to the coordinator.")
+                waiting = False
                 while True:
-                    frames.send(respond(state, frames.receive()))
-            except ssl.SSLError:
-                raise  # A pin or TLS failure cannot be repaired by retrying.
-            except (OSError, ConnectionError):
-                time.sleep(0.25)
+                    request = frames.receive()
+                    reply = respond(state, request)
+                    report(request, reply)
+                    frames.send(reply)
+            except Exception as exc:
+                if channel_failure(exc) == "fatal":
+                    raise
+                if not waiting:
+                    say("Coordinator not reachable (it may have finished); retrying. Ctrl-C to stop.")
+                    waiting = True
+                time.sleep(1)
             finally:
                 if frames:
                     frames.close()
@@ -175,7 +216,10 @@ def main():
     if options.remote:
         if not options.bundle or options.fd is not None:
             parser.error("--remote requires --bundle, without --fd")
-        remote(options)
+        try:
+            remote(options)
+        except KeyboardInterrupt:
+            say("Stopped. Worker state is kept for reconnecting to the same run.")
         return
     if options.fd is None or options.state is None:
         parser.error("local worker requires --fd and --state")

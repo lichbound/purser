@@ -45,6 +45,10 @@ class ReplyLost(ConnectionError):
     """The caller cannot infer whether the gateway acted."""
 
 
+class CertificateRefused(ssl.SSLError):
+    """The peer's certificate isn't the pinned one, or is out of date: retrying can't help."""
+
+
 class Unsupported(RuntimeError):
     pass
 
@@ -222,13 +226,18 @@ def pinned_socket(address: str, fingerprint: str):
     seen = hashlib.sha256(conn.getpeercert(binary_form=True)).hexdigest()
     if seen != expected:
         conn.close()
-        raise ssl.SSLError("gateway certificate does not match the configured pin")
+        raise CertificateRefused("certificate does not match the configured pin")
     from cryptography import x509
     certificate = x509.load_der_x509_certificate(conn.getpeercert(binary_form=True))
-    now = datetime.now(UTC).replace(tzinfo=None)
-    if not certificate.not_valid_before <= now <= certificate.not_valid_after:
+    now = datetime.now(UTC)
+    if hasattr(certificate, "not_valid_before_utc"):  # cryptography 42+
+        start, end = certificate.not_valid_before_utc, certificate.not_valid_after_utc
+    else:
+        start, end = (certificate.not_valid_before.replace(tzinfo=UTC),
+                      certificate.not_valid_after.replace(tzinfo=UTC))
+    if not start <= now <= end:
         conn.close()
-        raise ssl.SSLError("gateway certificate is outside its validity period")
+        raise CertificateRefused("certificate is outside its validity period")
     return conn
 
 
