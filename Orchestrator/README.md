@@ -137,6 +137,20 @@ It needs the mail config from `gateway/device/mail_config.py` (`~/.purser/icloud
 5. **Copy** `\\wsl$\Ubuntu-24.04\tmp\together\bosun\analyst-b-bundle.json` to the Mac. **Mac:** `python3 -m bosun.worker --remote --bundle ~/analyst-b-bundle.json`
 6. When the coordinator says the report is ready, **approve it on the Mac's page** with Touch ID, within 5 minutes. The coordinator prints `Report state: complete`, and the report arrives in your inbox.
 
+## Analysts that think: Gemini through Purser
+
+Add a model, and the analysts stop upper-casing. Each one reads its notes, asks Gemini for a short summary, and writes that as its draft. **The workers never hold the API key**, the Mac one included. The gateway keeps it and adds it to each call. Each analyst's grant allows `http` to exactly one endpoint (`POST .../v1beta/models/<model>:generateContent`), with its own call budget, separate from the report's single send. The inputs become two short sets of Q3 notes, sales and support, so there's something to summarize.
+
+1. **Get a Gemini API key** at aistudio.google.com (Get API key).
+2. **WSL, from `gateway/`:** `python3 device/gemini_config.py`
+
+   It asks for the key (not shown), the model ID (default `gemini-3.6-flash`; check it against AI Studio), and calls per analyst (default 1). It writes `~/.purser/gemini.json`, readable only by you.
+3. **Run "All together"** with one more option on the lab: `--model-config ~/.purser/gemini.json`
+
+   A report costs two model calls, one per analyst. The Mac worker prints `Asking the model ... this worker has no API key` and `The model answered`. The report you approve shows the two summaries.
+
+If the model ID is wrong or the key has no quota, the analysts pause, and the coordinator prints the last problem (for example `model call accepted: HTTP 404`, or `HTTP 429` for no quota). Nothing is sent.
+
 ## Limits
 
 - Process separation keeps worker keys out of coordinator-owned state, ledger and runtime files. It does not isolate hostile programs sharing an OS account. OS permissions, code integrity and trustworthy launch configuration remain assumptions; these workers are not sandboxed.

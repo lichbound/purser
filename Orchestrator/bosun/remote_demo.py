@@ -43,7 +43,8 @@ def coordinate(options):
                 raise TimeoutError("remote worker did not connect before demo deadline")
             time.sleep(0.25)
         workflow = Workflow(ledger, coordinator, workers)
-        addressing = {k: config[k] for k in ("grant_recipient", "recipient", "subject") if k in config}
+        addressing = {k: config[k] for k in ("grant_recipient", "recipient", "subject",
+                                             "model_endpoint", "model_calls") if k in config}
         workflow.create(options.run, Report(config["parent"], **addressing))
         result = workflow.advance(options.run)
         announced = False
@@ -57,6 +58,10 @@ def coordinate(options):
             time.sleep(1)
             result = workflow.advance(options.run)
         print(f"Report state: {result['state']}", flush=True)
+        if result["state"] != "complete":
+            paused = [c for c in result["commands"] if c.get("error")]
+            if paused:
+                print(f"Last problem: {paused[-1]['error']}", flush=True)
         print(f"Verified artifacts: {len(result['artifacts'])}", flush=True)
         return 0 if result["state"] == "complete" else 2
     finally:
@@ -80,6 +85,8 @@ def main():
     lab.add_argument("--port", type=int, default=8742)
     lab.add_argument("--smtp-config", type=Path, help="deliver through a real mail server")
     lab.add_argument("--person", help="a real person who pairs a device during setup (e.g. matt)")
+    lab.add_argument("--model-config", type=Path,
+                     help="let the analysts call a model through Purser (gemini.json: api_key, model)")
     coordinator = commands.add_parser("coordinator")
     coordinator.add_argument("--config", type=Path, default=DEFAULT / "lab" / "coordinator.json")
     coordinator.add_argument("--directory", type=Path, default=DEFAULT / "bosun")
@@ -95,6 +102,7 @@ def main():
         from .lab import DemoLab
         target = DemoLab(options.directory, options.gateway, options.port,
                          smtp_config=options.smtp_config, person=options.person,
+                         model_config=options.model_config,
                          announce=lambda line: print(line, flush=True))
         try:
             print(f"Coordinator configuration: {target.config_path.resolve()}", flush=True)

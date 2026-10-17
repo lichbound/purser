@@ -17,6 +17,8 @@ MAX_BYTES = 65_536
 MAX_ATTEMPTS = 3
 GRANT_SECONDS = 600
 GRANT_MARGIN = 5
+MAX_MODEL_CALLS = 5
+ANALYSTS = ("analyst_a", "analyst_b")
 VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt"})
 
 
@@ -43,6 +45,9 @@ class Report:
     grant_recipient: str = "accountant@example.test"
     recipient: str = "accountant@example.test"
     subject: str = "Bosun report"
+    # A model the analysts may call through Purser: "POST <url>", and calls per analyst.
+    model_endpoint: str = ""
+    model_calls: int = 1
 
     def validate(self):
         objects = [self.input_a, self.input_b, self.draft_a, self.draft_b, self.report]
@@ -57,6 +62,9 @@ class Report:
                 raise ValueError("use one unambiguous bare recipient address")
         if not self.parent:
             raise ValueError("a preauthorized coordinator grant is required")
+        if self.model_endpoint and (not self.model_endpoint.startswith("POST ")
+                                    or not 1 <= self.model_calls <= MAX_MODEL_CALLS):
+            raise ValueError("a model endpoint is 'POST <url>', with 1-5 calls")
 
 
 class Job:
@@ -178,9 +186,16 @@ class Workflow:
                              "max_sends": 1, "max_recipients": 1}
             if self.coordinator.features.object_views:
                 roles["send"]["pins"] = dict(inputs)
+        config = self._config(run)[1]
+        if role in ANALYSTS and config.model_endpoint and getattr(client, "process_worker", False):
+            # Its own budget, beside the run's: a model call must never spend the report's one send.
+            # Derived from the parent, so stop() revokes it separately (below).
+            roles["model"] = {**common, "ops": ["http"], "objects": [],
+                              "endpoints": [config.model_endpoint], "max_sends": config.model_calls}
         for kind, bounds in roles.items():
             if kind not in handles:
-                got = self._call(run, role, generation, "grant-" + kind, self.coordinator, "derive", root, bounds)
+                source = config.parent if kind == "model" else root
+                got = self._call(run, role, generation, "grant-" + kind, self.coordinator, "derive", source, bounds)
                 handles[kind] = got["handle"]
                 with self.ledger.transaction() as db:
                     db.execute("UPDATE attempts SET handles=?,state='assigned' WHERE run=? AND step=? AND generation=?",
@@ -273,6 +288,8 @@ class Workflow:
             "inputs": inputs, "output": output, "base": base,
             "idem": f"{run}:{role}:{generation}:" + ("mail" if role == "sender" else "write"),
             "recipients": [config.grant_recipient], "recipient": config.recipient, "subject": config.subject}
+        if "model" in handles:
+            assignment["model"] = {"endpoint": config.model_endpoint, "calls": config.model_calls}
         client.bind(assignment)
         self._call(run, role, generation, "assign", client, "assign", None, assignment, refresh=True)
 
@@ -392,6 +409,12 @@ class Workflow:
                 raise RecoveryRequired("unknown run grant; stop cannot claim revocation")
         if root:
             self._call(run, "run", 0, "stop", self.coordinator, "revoke", root, {})
+        # Model handles hang off the parent, not the run grant: revoke each one too.
+        for attempt in self.ledger.all("SELECT step, generation, handles FROM attempts WHERE run=?", (run,)):
+            model = json.loads(attempt["handles"]).get("model")
+            if model:
+                self._call(run, attempt["step"], attempt["generation"], "stop-model", self.coordinator,
+                           "revoke", model, {})
         with self.ledger.transaction() as db:
             db.execute("UPDATE runs SET state='stopped' WHERE id=?", (run,))
             db.execute("UPDATE steps SET state='cancelled' WHERE run=? AND state!='result_available'", (run,))

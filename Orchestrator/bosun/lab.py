@@ -19,6 +19,24 @@ from .tls import certificate
 
 
 OBJECTS = ["input-a", "input-b", "draft-a", "draft-b", "report"]
+GEMINI = "https://generativelanguage.googleapis.com"
+NOTES = {
+    "input-a": b"Q3 sales notes. Revenue up 12% on the quarter, led by the new annual plans. Two large "
+               b"renewals slipped to October. Churn steady at 3%. The EU launch is on track for "
+               b"November, pending one translation review.",
+    "input-b": b"Q3 support notes. Ticket volume up 20% after the September release; most were about "
+               b"the new login flow. Median first reply 3 hours, down from 5. Two outages, 40 and 15 "
+               b"minutes, both traced to a certificate renewal. Customer satisfaction 4.4 of 5.",
+}
+
+
+def model_settings(path):
+    """The model the analysts may call, and its key (kept by the gateway, never by them)."""
+    cfg = json.loads(Path(path).read_text())
+    base = cfg.get("base", GEMINI)
+    endpoint = f"POST {base}/v1beta/models/{cfg['model']}:generateContent"
+    return {"origin": base, "key": cfg["api_key"], "endpoint": endpoint,
+            "calls": int(cfg.get("calls", 1))}
 SUBJECT = "Purser + Bosun: your report"
 
 
@@ -33,7 +51,7 @@ class DemoLab:
     """
 
     def __init__(self, directory, gateway, port=8742, *, smtp_config=None, person=None,
-                 announce=print, pair_timeout=300):
+                 announce=print, pair_timeout=300, model_config=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_path = self.directory / "coordinator.json"
@@ -56,9 +74,14 @@ class DemoLab:
             receiving.close()
             self.thread = threading.Thread(target=self._receive_mail, daemon=True)
             self.thread.start()
-            for object, data in {"input-a": b"first input", "input-b": b"second input",
-                                 "draft-a": b"", "draft-b": b"", "report": b""}.items():
+            model = model_settings(model_config) if model_config else None
+            inputs = NOTES if model else {"input-a": b"first input", "input-b": b"second input"}
+            for object, data in {**inputs, "draft-a": b"", "draft-b": b"", "report": b""}.items():
                 self.command("store.create", object=object, data=encode(data))
+            self.model = model
+            if model:  # the key goes to the gateway; agents get only an endpoint and a budget
+                self.command("http.credential", origin=model["origin"], header="x-goog-api-key",
+                             value=model["key"], idempotent=False)
             coordinator = Ed25519PrivateKey.generate()
             self.command("session.register", peer="coordinator", public_key=encode(coordinator.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))
             if person:
@@ -71,17 +94,20 @@ class DemoLab:
             # Fixture person owns the source; its key is never exported to Bosun.
             person_key = Ed25519PrivateKey.generate()
             self.command("human.register", peer="demo-person", public_key=encode(person_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)))
-            source = self.command("issue_root", holder="demo-person", ops=["derive", "read", "write", "send"],
+            fixture_ops = ["derive", "read", "write", "send"] + (["http"] if model else [])
+            fixture_endpoints = [model["endpoint"]] if model else []
+            source = self.command("issue_root", holder="demo-person", ops=fixture_ops,
                 objects=["input-a", "input-b", "draft-a", "draft-b", "report"], recipients=["accountant@example.test"],
-                expires_in=3600, pools={"demo-source": 5})["handle"]
+                endpoints=fixture_endpoints, expires_in=3600, pools={"demo-source": 10})["handle"]
             person, attached = socket.socketpair()
             self.command("peer.attach", fd=attached.fileno(), peer="demo-person")
             attached.close()
             try:
                 transmit(person, {"v": 1, "id": "setup", "op": "handle.derive", "handle": source,
-                    "args": {"for": "coordinator", "ops": ["derive", "read", "write", "send"],
+                    "args": {"for": "coordinator", "ops": fixture_ops,
                         "objects": ["input-a", "input-b", "draft-a", "draft-b", "report"],
-                        "recipients": ["accountant@example.test"], "expires_in": 3000, "idem": "demo-coordinator"}})
+                        "recipients": ["accountant@example.test"], "endpoints": fixture_endpoints,
+                        "expires_in": 3000, "idem": "demo-coordinator"}})
                 reply = receive(person)
                 if not reply["ok"]:
                     raise RuntimeError("demo delegation refused")
@@ -89,7 +115,8 @@ class DemoLab:
                 person.close()
             secret_file(config_path, {"address": f"127.0.0.1:{port}", "pin": pin, "peer": "coordinator",
                 "key": encode(coordinator.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
-                "parent": reply["result"]["handle"]})
+                "parent": reply["result"]["handle"],
+                **({"model_endpoint": model["endpoint"], "model_calls": model["calls"]} if model else {})})
             self.config_path = config_path
         except BaseException:
             self.close()
@@ -102,9 +129,12 @@ class DemoLab:
         inbox = mail.get("demo_to", sender)
         if inbox == sender:
             raise ValueError("the demo needs demo_to to differ from the sender address")
-        source = self.command("issue_root", holder=person, ops=["derive", "read", "write", "send"],
-            objects=OBJECTS, recipients=sorted({sender, inbox}), expires_in=3600,
-            pools={person + "-mail": 5})["handle"]
+        model = self.model
+        ops = ["derive", "read", "write", "send"] + (["http"] if model else [])
+        endpoints = [model["endpoint"]] if model else []
+        source = self.command("issue_root", holder=person, ops=ops, objects=OBJECTS,
+            recipients=sorted({sender, inbox}), endpoints=endpoints, expires_in=3600,
+            pools={person + "-effects": 10})["handle"]
         window = self.command("pair.open", peer=person)
         fp = window["certificate_sha256"]
         announce("Gateway certificate fingerprint (compare on the Mac):")
@@ -127,15 +157,18 @@ class DemoLab:
         attached.close()
         try:
             transmit(local, {"v": 1, "id": "setup", "op": "handle.derive", "handle": source,
-                "args": {"for": "coordinator", "ops": ["derive", "read", "write", "send"],
-                    "objects": OBJECTS, "recipients": [sender], "expires_in": 3000,
+                "args": {"for": "coordinator", "ops": ops, "objects": OBJECTS,
+                    "recipients": [sender], "endpoints": endpoints, "expires_in": 3000,
                     "idem": "demo-coordinator"}})
             reply = receive(local)
             if not reply["ok"]:
                 raise RuntimeError("demo delegation refused")
         finally:
             local.close()
-        return reply, {"grant_recipient": sender, "recipient": inbox, "subject": SUBJECT}
+        extra = {"grant_recipient": sender, "recipient": inbox, "subject": SUBJECT}
+        if model:
+            extra.update(model_endpoint=model["endpoint"], model_calls=model["calls"])
+        return reply, extra
 
     def command(self, op, fd=None, **args):
         self.serial += 1

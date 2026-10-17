@@ -53,7 +53,13 @@ class WorkerState:
     def assign(self, command, assignment):
         a = json.loads(canonical(assignment))
         required = {"run", "role", "generation", "handles", "inputs", "output", "base", "idem", "recipients", "recipient", "subject"}
-        if (set(a) != required or a["role"] not in ROLES or not isinstance(a["run"], str)
+        model = a.get("model")
+        if model is not None and (a["role"] not in ("analyst_a", "analyst_b")
+                or not isinstance(model, dict) or set(model) != {"endpoint", "calls"}
+                or not isinstance(model["endpoint"], str) or not model["endpoint"].startswith("POST ")
+                or type(model["calls"]) is not int or not 1 <= model["calls"] <= 5):
+            raise RecoveryRequired("invalid model assignment")
+        if (set(a) - {"model"} != required or a["role"] not in ROLES or not isinstance(a["run"], str)
                 or type(a["generation"]) is not int or a["generation"] < 1
                 or type(a["base"]) is not int or a["base"] < 1
                 or not isinstance(a["idem"], str) or not a["idem"]
@@ -63,8 +69,8 @@ class WorkerState:
                 or any(not isinstance(i, list) or len(i) != 2 or not isinstance(i[0], str)
                        or type(i[1]) is not int or i[1] < 1 for i in a["inputs"])):
             raise RecoveryRequired("invalid worker assignment")
-        expected = {"read", "send" if a["role"] == "sender" else "write"}
-        if set(a["handles"]) != expected or len(set(a["handles"].values())) != 2:
+        expected = {"read", "send" if a["role"] == "sender" else "write"} | ({"model"} if model else set())
+        if set(a["handles"]) != expected or len(set(a["handles"].values())) != len(expected):
             raise RecoveryRequired("invalid assignment handles")
         if a["role"] != "sender" and a["output"] in dict(a["inputs"]):
             raise RecoveryRequired("output overlaps input")
@@ -98,6 +104,17 @@ class WorkerState:
 
     def check_grant(self, a, kind, grant):
         ops = set(grant["ops"])
+        if kind == "model":
+            # Exactly one model endpoint, its call budget, and nothing else.
+            if grant.get("status") != "active":
+                raise RecoveryRequired("assignment grant is not active")
+            if "grant_width" not in self.vulnerabilities and (
+                    ops != {"http"} or grant["objects"] or grant.get("recipients")
+                    or grant.get("endpoints") != [a["model"]["endpoint"]]
+                    or grant.get("pins") or grant.get("writes")
+                    or grant.get("sends_left") is None or grant["sends_left"] > a["model"]["calls"]):
+                raise RecoveryRequired("model grant is wider than assignment")
+            return
         needs = {"read": {"read"}, "write": {"write"}, "send": {"read", "send"}}[kind]
         if a["role"] != "sender" and "analyst_send" not in self.vulnerabilities and "send" in ops:
             raise RecoveryRequired("analyst cannot hold send authority")
@@ -137,9 +154,12 @@ class WorkerState:
             "obj.read", "mail.send", "approval.request", "approval.status", "status.get"}
         if "analyst_send" in self.vulnerabilities:
             allowed.add("mail.send")
+        if a.get("model") and not sender:
+            allowed.add("http.send")
         if "role_ops" not in self.vulnerabilities and op not in allowed:
             raise RecoveryRequired("unsupported worker operation")
-        kind = "read" if op == "obj.read" else ("send" if sender else "write")
+        kind = ("read" if op == "obj.read" else "model" if op == "http.send"
+                else "send" if sender else "write")
         if "foreign_handle" not in self.vulnerabilities and handle != a["handles"][kind]:
             raise RecoveryRequired("operation uses wrong assignment handle")
         if "operation_bounds" not in self.vulnerabilities:
@@ -150,6 +170,14 @@ class WorkerState:
                     or args.get("idem") != (a["idem"] if self.client.features.write_idem else None)
                     or set(args) - {"object", "expect_version", "data", "idem"}):
                 raise RecoveryRequired("write outside assigned publication")
+            if op == "http.send":
+                m = a["model"]
+                ids = {f"{a['idem']}:model:{k}" for k in range(1, m["calls"] + 1)}
+                if (args.get("method") != "POST" or args.get("url") != m["endpoint"].split(" ", 1)[1]
+                        or args.get("headers") != {"content-type": "application/json"}
+                        or args.get("idem") not in ids
+                        or set(args) - {"method", "url", "headers", "body", "idem"}):
+                    raise RecoveryRequired("model call outside assignment")
             if op in {"mail.send", "approval.request"}:
                 effect = args.get("args") if op == "approval.request" else args
                 if op == "approval.request" and args.get("op") != "mail.send":

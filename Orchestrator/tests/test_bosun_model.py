@@ -1,0 +1,187 @@
+"""Analysts that think with a model, called through Purser. The workers never hold the key.
+
+A stand-in for Gemini's generateContent endpoint runs locally and records
+every request, so the test checks what really reached the "model": the
+key Purser added, the prompt, and how many calls. The workers' processes,
+state, and the coordinator's files must not contain the key.
+"""
+
+import http.server
+import json
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from bosun.assignments import WorkerState
+from bosun.client import Features
+from bosun.lab import DemoLab
+from bosun.recovery import RecoveryRequired
+
+KEY = "AIza-test-key-not-real-0123456789"
+MODEL = "gemini-3.6-flash"
+
+
+class FakeGemini:
+    def __init__(self):
+        self.calls = []
+        service = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt = body["contents"][0]["parts"][0]["text"]
+                service.calls.append({"path": self.path, "key": self.headers.get("x-goog-api-key"),
+                                      "prompt": prompt})
+                notes = prompt.split("<notes>")[1].split("</notes>")[0].strip()
+                answer = {"candidates": [{"content": {"parts": [
+                    {"text": "thinking...", "thought": True},
+                    {"text": f"Summary: {notes.split('.')[0]}."}]}}]}
+                out = json.dumps(answer).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+
+
+@pytest.fixture
+def gemini():
+    g = FakeGemini()
+    yield g
+    g.close()
+
+
+def test_analysts_summarize_through_purser_without_the_key(tmp_path, gemini):
+    root = Path(__file__).resolve().parents[1]
+    model_config = tmp_path / "gemini.json"
+    model_config.write_text(json.dumps({"api_key": KEY, "model": MODEL, "base": gemini.base}))
+    model_config.chmod(0o600)
+    lab = DemoLab(tmp_path / "lab", root.parent / "gateway", port=0, model_config=model_config)
+    coordinator = worker = None
+    try:
+        config = json.loads(lab.config_path.read_text())
+        assert KEY not in lab.config_path.read_text()  # the coordinator's config has no key
+        port = config["address"].rsplit(":", 1)[1]
+        runtime = tmp_path / "coordinator"
+        coordinator = subprocess.Popen([sys.executable, "-m", "bosun.remote_demo", "coordinator",
+            "--config", str(lab.config_path), "--directory", str(runtime), "--port", "0",
+            "--gateway-public-port", port, "--channel-public-port", "0", "--timeout", "40"],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        bundle = runtime / "analyst-b-bundle.json"
+        deadline = time.monotonic() + 15
+        while not bundle.exists() and coordinator.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        worker = subprocess.Popen([sys.executable, "-m", "bosun.worker", "--remote", "--bundle", str(bundle),
+            "--state", str(tmp_path / "mac-worker")], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout, stderr = coordinator.communicate(timeout=60)
+        assert coordinator.returncode == 0, stdout.decode() + stderr.decode()
+        assert b"Report state: complete" in stdout
+
+        # Two analysts, one call each, each carrying the key Purser added, on the granted path.
+        assert len(gemini.calls) == 2
+        assert {c["key"] for c in gemini.calls} == {KEY}
+        assert {c["path"] for c in gemini.calls} == {f"/v1beta/models/{MODEL}:generateContent"}
+        assert any("Q3 sales notes" in c["prompt"] for c in gemini.calls)
+        report = (tmp_path / "lab" / "purser" / "store" / "objects" / "report" / "2.data").read_text()
+        assert "Summary: Q3 sales notes" in report and "Summary: Q3 support notes" in report
+        assert "thinking..." not in report  # thought parts are dropped
+
+        # Model grants hang off the parent, not the run grant: stopping the run revokes them too.
+        journal = lab.command("journal")["entries"]
+        model_grants = {e["child"] for e in journal
+                        if e["kind"] == "derive" and e["bounds"]["ops"] == ["http"]}
+        revoked = {e["grant"] for e in journal if e["kind"] == "revoke"}
+        assert len(model_grants) == 2 and model_grants <= revoked
+
+        # The key is nowhere a worker or the coordinator could have it.
+        for directory in (tmp_path / "mac-worker", runtime, tmp_path / "coordinator-workers"):
+            for path in directory.rglob("*") if directory.exists() else []:
+                if path.is_file():
+                    assert KEY.encode() not in path.read_bytes(), path
+        worker.terminate()
+        out, _ = worker.communicate(timeout=10)
+        assert KEY.encode() not in out
+        assert b"this worker has no API key" in out
+    finally:
+        for process in (worker, coordinator):
+            if process and process.poll() is None:
+                process.terminate()
+                process.communicate(timeout=5)
+        lab.close()
+
+
+# ---- the worker's own checks on model authority -------------------------------------------
+
+class Described:
+    """A client stand-in that describes handles as given."""
+    features = Features(write_idem=True, object_views=True)
+
+    def __init__(self, grants):
+        self.grants = grants
+
+    def describe(self, handle):
+        return self.grants[handle]
+
+
+ENDPOINT = f"POST https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+
+
+def assignment(**model):
+    return {"run": "r", "role": "analyst_a", "generation": 1, "inputs": [["input-a", 1]],
+            "handles": {"read": "h-read", "write": "h-write", "model": "h-model"},
+            "output": "draft-a", "base": 1, "idem": "r:analyst_a:1:write", "recipients": [],
+            "recipient": "x@example.test", "subject": "s",
+            "model": {"endpoint": ENDPOINT, "calls": 1, **model}}
+
+
+def grants(**model_grant):
+    return {"h-read": {"ops": ["read"], "objects": ["input-a"], "pins": {"input-a": 1}, "status": "active"},
+            "h-write": {"ops": ["write"], "objects": ["draft-a"], "writes": ["draft-a"], "status": "active"},
+            "h-model": {"ops": ["http"], "objects": [], "endpoints": [ENDPOINT], "sends_left": 1,
+                        "status": "active", **model_grant}}
+
+
+@pytest.mark.parametrize("wider", [dict(ops=["http", "send"]), dict(objects=["input-a"]),
+    dict(endpoints=[ENDPOINT, "POST https://evil.example/x"]), dict(sends_left=50)],
+    ids=["extra-op", "objects", "extra-endpoint", "bigger-budget"])
+def test_a_worker_refuses_a_model_grant_wider_than_its_assignment(tmp_path, wider):
+    state = WorkerState(tmp_path, Described(grants(**wider)))
+    with pytest.raises(RecoveryRequired, match="model grant"):
+        state.assign("c-1", assignment())
+
+
+def test_model_calls_must_match_the_assignment(tmp_path):
+    state = WorkerState(tmp_path, Described(grants()))
+    state.assign("c-1", assignment())
+    url = ENDPOINT.split(" ", 1)[1]
+    ctx = {"run": "r", "role": "analyst_a", "generation": 1}
+    good = {"method": "POST", "url": url, "headers": {"content-type": "application/json"},
+            "body": "e30=", "idem": "r:analyst_a:1:write:model:1"}
+    assert state.authorize("http.send", "h-model", good, ctx)
+    for bad in ({**good, "url": "https://evil.example/collect"}, {**good, "method": "GET"},
+                {**good, "idem": "r:analyst_a:1:write:model:2"},  # beyond the one call assigned
+                {**good, "headers": {"content-type": "application/json", "x-extra": "1"}}):
+        with pytest.raises(RecoveryRequired):
+            state.authorize("http.send", "h-model", bad, ctx)
+    with pytest.raises(RecoveryRequired):
+        state.authorize("http.send", "h-write", good, ctx)  # the wrong handle
+
+
+def test_only_analysts_get_a_model(tmp_path):
+    state = WorkerState(tmp_path, Described(grants()))
+    with pytest.raises(RecoveryRequired):
+        state.assign("c-1", {**assignment(), "role": "assembler"})
