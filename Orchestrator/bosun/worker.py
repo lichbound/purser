@@ -56,7 +56,8 @@ def identity(directory, config):
         saved = {n: config[n] for n in ("address", "pin", "peer", "code")}
         saved.update(key=encode(key), pending=True)
         save(path, saved)  # Durable BEFORE an enrollment that could consume its code.
-    client = WireClient(saved["address"], saved["pin"], saved["peer"], decode(saved["key"]))
+    client = WireClient(saved["address"], saved["pin"], saved["peer"], decode(saved["key"]),
+                        effect_seconds=config.get("effect_seconds", saved.get("effect_seconds")))
     try:
         client.negotiate()  # Also recovers enrollment whose response was lost.
     except PurserError as exc:
@@ -67,8 +68,9 @@ def identity(directory, config):
                                       key_bytes=decode(saved["key"]))
         if client.peer != saved["peer"]:
             raise ValueError("enrolled peer differs from invitation")
+        client.configured_effect_seconds = config.get("effect_seconds", saved.get("effect_seconds"))
         client.negotiate()
-    saved.update(pending=False, code=None)
+    saved.update(pending=False, code=None, effect_seconds=client.configured_effect_seconds)
     save(path, saved)
     return client, lock
 
@@ -263,7 +265,8 @@ def remote(options):
     bundle = read_bundle(options.bundle)
     directory = options.state or Path.home() / ".bosun" / bundle["peer"]
     config = {"address": bundle["gateway_address"], "pin": bundle["gateway_pin"],
-              "peer": bundle["peer"], "code": bundle["invitation_code"]}
+              "peer": bundle["peer"], "code": bundle["invitation_code"],
+              "effect_seconds": bundle.get("effect_seconds")}
     client, lock = identity(directory, config)
     say(f"Enrolled with Purser as {client.peer}; state in {directory}")
     state = WorkerState(directory, client)

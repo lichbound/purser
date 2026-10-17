@@ -11,7 +11,6 @@ from .ledger import Ledger
 from .tls import certificate
 from .transport import launch_workers
 from .workflow import Report, Workflow
-from .timing import run_seconds
 
 DEFAULT = Path("/tmp/bosun-remote-demo")
 
@@ -22,7 +21,10 @@ PAUSE_RETRIES = (2, 5, 10)
 
 def coordinate(options):
     config = read_bundle(options.config)
-    coordinator = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]))
+    coordinator = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]),
+                              effect_seconds=config.get("effect_seconds"))
+    coordinator.negotiate()
+    print(f"Effect timing: {coordinator.timing.source}; {coordinator.timing.bounds}", flush=True)
     directory = options.directory
     cert, key, _ = certificate(directory / "channel-tls")
     server = ChannelServer(directory / "channel", cert, key, host="0.0.0.0", port=options.port)
@@ -45,7 +47,7 @@ def coordinate(options):
         workers = launch_workers(ledger, coordinator, options.run, config["parent"], worker_directory,
             roles=("analyst_a", "assembler", "sender"))
         workers["analyst_b"] = remote
-        duration = run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") else 0)
+        duration = coordinator.timing.run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") else 0)
         deadline = time.monotonic() + (options.timeout if options.timeout is not None else duration + 600)
         print("Waiting for the remote analyst...", flush=True)
         while remote.channel is None:

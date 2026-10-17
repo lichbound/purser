@@ -1,4 +1,4 @@
-# Bosun protocol through slice 4
+# Bosun protocol through slice 5
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
@@ -18,8 +18,11 @@ Frames are a four-byte unsigned big-endian length followed by a UTF-8 JSON objec
 | `write_idem` | `write_idem` |
 | `requester_pools` | `requester_budget` |
 | `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution` | Same name |
+| `effect_seconds`, `lineage_view` | Same name |
 
 Both coordinator and workers negotiate. The fake advertises fixture-selected capabilities; that is not a live override.
+
+With `effect_seconds`, `hello` must carry a map including positive finite `http.send` and `mail.send` figures; `dispatch.send` is optional. Missing, boolean, zero, negative or nonfinite advertised bounds are refused. An unadvertised map is ignored. Configured fallback figures are carried as `effect_seconds` in coordinator configuration, bootstrap metadata and remote bundles; they never enable a feature. The timing source is printed in live coordination and inspector output. Effect reply waits add 30 s queueing plus 15 s transport. Pipe and TLS proxies derive complete-assignment waits from the negotiated bound and assigned call count; direct effect requests also cover the effect wait. These margins do not bound arbitrary queueing.
 
 ## Operations
 
@@ -37,6 +40,10 @@ Both coordinator and workers negotiate. The fake advertises fixture-selected cap
 | `invite_reissue` / `agent.invite_reissue` | `invite`; new code, same reply shape, pending invitations only |
 | `invite_cancel` / `agent.invite_cancel` | `invite` |
 | `status` / `status.get` | Exactly one of `decision` or advertised `idem`; result `entries` |
+| `tree` / `handle.tree` | `{}`; requires advertised `lineage_view`; result `chain` (holder names above, root first), `grants` (caller root with `parent:null`, then descendants parent-first) |
+| `effects` / `effects.list` | Optional `after`, `limit` 1–200; requires `lineage_view`; result `effects`, `next` (decision cursor or null) |
+
+Tree entries carry `grant`, `parent`, `holder`, `ops`, `objects`, `writes`, `pins`, `recipients`, `endpoints`, `max_recipients`, `sends_left`, `expires_in`, `status`. Effect entries carry `decision`, `op`, `grant`, `holder`, optional `requester_grant` and `idem`, `target`, `status`, `reservation`. Send reservations are `held`, `spent`, `released`; writes have null. `in_flight` and `uncertain` remain unresolved. Both APIs work through the coordinator's held handles after expiry or revocation, and never return handles. The inspector's input/generation/assigned-ID labels are separate coordinator-ledger classifications.
 
 Every workflow derive, invite, write and approval request uses its stable durable command ID as `idem` when supported. Identical issuance replay returns the original handle or approval. Invitation replay returns the original invitation with `code:null`; reissue invalidates the previous code and cannot replace an enrolled peer. Changed commands never get fresh IDs to escape a conflict.
 
@@ -69,7 +76,7 @@ All other operations are refused, including derive, revoke, invite and person de
 
 The worker connects to Bosun on TLS 1.3, default port 8744, pinning the coordinator's DER SHA-256 certificate with the same strict client used for Purser. Windows demo forwarding is 8745 → 8744; Purser remains 8743 → 8742. Pins and private keys are separate for the two services.
 
-The coordinator writes a mode-0600 JSON bundle with `gateway_address`, `gateway_pin`, `invitation_code`, `channel_address`, `channel_pin`, `channel_token`, `peer`. The token contains 32 random bytes encoded as base64; only its hash is stored in the coordinator's channel registry. Pending tokens expire after 600 seconds by default. Reissue of an unconsumed channel token preserves its existing expiry. A registered peer cannot be replaced. Bundle copying is an operator action through a trusted route, never an argument containing the secret itself or a log dump.
+The coordinator writes a mode-0600 JSON bundle with `gateway_address`, `gateway_pin`, `invitation_code`, `channel_address`, `channel_pin`, `channel_token`, `peer`, and `effect_seconds` (configured fallback map or null; older bundles omit it). The token contains 32 random bytes encoded as base64; only its hash is stored in the coordinator's channel registry. Pending tokens expire after 600 seconds by default. Reissue of an unconsumed channel token preserves its existing expiry. A registered peer cannot be replaced. Bundle copying is an operator action through a trusted route, never an argument containing the secret itself or a log dump.
 
 On each TLS connection, the server sends `{challenge:base64_32_random_bytes}`. The worker signs these exact ASCII bytes with its **separate channel Ed25519 key**:
 
@@ -107,4 +114,4 @@ Status verification uses the coordinator's own authenticated connection and ance
 
 One run per ledger, one mutable controller, four roles, three compute generations (one automatic replacement per compute step), 512 commands, 64 KiB per UTF-8 input/output and at most 3,600 seconds per grant within ancestors. The run duration comes from the workload. Derivation leaves five seconds below reported remaining time; assignments pause when any handle cannot cover their estimate. Workers receive separate narrow read/write handles; supported views pin input versions. Run and sender share one-send limits. Model generations share a separate per-step allowance. Stop revokes before claiming success and returns the read-only inspection. Prior data and outcomes remain intact.
 
-The inspector and replacement checks use `status.get` on the coordinator's source handle for every assigned write, mail and model slot, including previous generations. HTTP intents use journal kind `send` with an `http` summary. Write intents do not include `idem`; lookup by that ID identifies the write decision. Accepted transport delivery is separate from a model service's successful response. An unresolved send retains a reservation; unresolved writes are labeled separately. A missing decision is not proof that a live worker has stopped. Replacement queries only after confirmed revocation. No reconciliation resend is initiated by Bosun's inspector.
+With `lineage_view`, the inspector and replacement checks enumerate all decisions under the run and step model allowance handles, including unassigned IDs. Pagination continues to null, with cursor/order checks and a 100-page bound per branch; failure or truncation is incomplete evidence and blocks replacement. Worker limits come from `handle.tree` on the coordinator's source, with no worker impersonation. Without the feature, `status.get` covers known assigned slots only, and stale worker descriptions stay labeled. Accepted transport delivery is separate from model service success. Replacement queries follow confirmed revocation. No inspector query initiates a reconciliation resend.

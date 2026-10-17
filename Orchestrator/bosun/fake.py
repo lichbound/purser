@@ -6,6 +6,7 @@ import hashlib
 import secrets
 
 from .client import Features, Operations, PurserError, ReplyLost, canonical, decode, encode
+from .timing import LAB_EFFECT_SECONDS
 
 VULNERABILITIES = frozenset({"peer_binding", "narrowing", "scope", "shared_budget",
                              "liveness", "replay", "pins", "writes"})
@@ -14,6 +15,7 @@ VULNERABILITIES = frozenset({"peer_binding", "narrowing", "scope", "shared_budge
 class FakeClient(Operations):
     def __init__(self, service, peer):
         self.service, self.peer, self.features = service, peer, service.features
+        self.configured_effect_seconds = dict(LAB_EFFECT_SECONDS)
 
     def call(self, op, handle, args):
         return self.service.call(self.peer, op, handle, args)

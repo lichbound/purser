@@ -1,6 +1,6 @@
 # Bosun
 
-Slice 4 adds work-based lifetime checks, bounded compute replacement with shared model allowances, and a read-only inspector. See [the slice 4 report](reports/slice-4.md).
+Slice 5 uses Purser's advertised effect deadlines to size waits and assignments, and its D25 lineage view for live grant limits and all task effects. See [the slice 5 report](reports/slice-5.md); [slice 4](reports/slice-4.md) introduced bounded recovery and the read-only inspector.
 
 Inspect a live or stopped run using only the coordinator's own configuration:
 
@@ -8,11 +8,11 @@ Inspect a live or stopped run using only the coordinator's own configuration:
 python3 -m bosun.inspect --ledger /tmp/bosun-remote-demo/bosun/controller/run.sqlite --config /tmp/bosun-remote-demo/lab/coordinator.json --run mac-report
 ```
 
-The JSON separates coordinator records, worker-reported limits, and Purser effect outcomes. It includes pinned inputs, verified artifacts and writer attribution, model destinations, accepted effects and unresolved reservations. Handle tokens are represented by hashes. It creates no authority and changes no ledger records. The source/run and model pools have live limits from Purser; worker grant limits are explicitly labeled as the last worker-reported sample. Purser currently refuses an ancestor's `handle.describe` for a worker-owned grant, so independent live child limits and the full upstream delegation chain need protocol support. Stop prints this same inspection after revoking authority; accepted effects and uncertain reservations remain visible.
+The JSON separates coordinator records, worker claims, and Purser evidence. With `lineage_view`, current worker limits come from `handle.tree` through the coordinator's own connection. `effects.list` enumerates the run branch and the separate model allowance branches, including unassigned IDs and held reservations. Input selections, generation and assignment labels come from the coordinator ledger; Purser supplies grant IDs, holders, limits, outcomes and reservations. No handle tokens are printed. Stop prints this same inspection after revocation. If the feature is absent, descriptions remain explicitly labeled as stale worker reports, and effects can only be checked by known IDs.
 
-An analyst estimate is `calls × (90 + 30) + 30` seconds. Other computation gets 30 seconds; the sender gets 120 seconds, with a separate 300-second approval window in the run estimate. Two analysts, assembly, sending, approval and setup margin determine the run's lifetime, capped at 3,600 seconds. Before assignment, every worker handle is described afresh and compared with the step estimate. These are conservative scheduling estimates using the lab's configured timeouts; a socket timeout is not a total provider execution deadline.
+An analyst estimate is `calls × (advertised HTTP bound + 30 queue + 15 transport + 30 retry) + 30 I/O` seconds. Purser's model-lab bound is 180 seconds: connect/TLS and send/reply each get up to 90. Effect waits add 45 seconds; the coordinator wait covers the complete assignment plus 30 seconds. Two sequential analysts, assembly, sending, the person's 300-second approval window and setup margin determine run lifetime. The cap stays 3,600 seconds. With a local receiver, eight-call runs need 4,576 and are refused; six calls fit at 3,556. With SMTP's 60-second bound, six calls need 3,615 and are refused; five fit. Other gateways can advertise different bounds. Without the feature, lab configuration travels in coordinator configuration and worker bootstrap metadata, with its fallback source stated. If that configuration is also absent, legacy defaults (180-second HTTP, 60-second mail) are labeled as such. Nonstandard legacy gateways need explicit configuration. Queueing allowances are finite planning margins, not a guarantee about arbitrary broker load.
 
-One recoverable pause per compute step can automatically replace its attempt, within the three-generation limit. Busy/unfinished model work and lost compute replies are candidates. The old grants are revoked before querying all known effect slots through the coordinator's own session. Unsettled effects or unavailable evidence block replacement, preserving their IDs and reservations. Every analyst generation draws from the same step pool; spending all model calls leaves no calls for a replacement. Approval pauses and the sender are never automatically replaced, and a consumed result cannot be replaced.
+One recoverable pause per compute step can automatically replace its attempt, within the three-generation limit. Busy/unfinished model work and lost compute replies are candidates. Old grants are revoked before outcome enumeration; unsettled effects, including unassigned IDs, or unavailable evidence block replacement. A settled publication can be independently verified and reused without another version. Every analyst generation draws from the same step pool. Approval pauses and the sender are never automatically replaced, and a consumed result cannot be replaced.
 
 Bosun is an untrusted scheduling client of Purser. Slices 1–3 were built by ChatGPT; real mail, the Touch ID flow, Gemini agents, and the one-command demo were added after ([report](reports/agents.md)). The whole flow has run for real: two agents on two machines, Touch ID approval, delivery through iCloud. Two worker processes analyze separate inputs, a third assembles their exact output versions, and a fourth sends the report within a shared one-send allowance. Purser supplies identity, authority, durable versions, budgets, approvals and effect outcomes. All Bosun work remains under `Orchestrator/`.
 
@@ -203,7 +203,7 @@ The worker prints each turn (`Turn 1: reading sales-pipeline`, `Turn 2: finished
 
 **A busy model.** Gemini sometimes answers 503 "high demand" (or 429). That costs a call, not a turn. The agent asks the same question again after 5, 15, then 30 seconds, still within its budget (`Turn 2: the model is busy; retrying in 5 s.`). If every call is busy, the run pauses with "the model stayed busy". Only a send waiting for your approval keeps the coordinator waiting. Any other pause gets three spaced tries, then the coordinator stops and prints `Last problem:`.
 
-**Waits.** Purser gives a model call up to 90 s. A worker waits 180 s for Purser's reply to a model call or an email, and the coordinator waits up to 1,200 s for a complete worker assignment. `bosun/timing.py` checks the order and coverage of eight model calls. Otherwise a slow answer becomes an uncertain outcome, and the run pauses. A `calls` of 1 in an existing `gemini.json` is treated as 4, since an agent needs at least a turn to read and one to finish.
+**Waits.** With the model lab's advertised 180-second HTTP bound, a worker waits 225 seconds per call. The coordinator's four-call compute wait is 1,080 seconds. Both are derived from authenticated `hello` metadata; `bosun/timing.py` checks the queue margin and complete-assignment coverage. Missing metadata uses labeled lab configuration. A `calls` of 1 in an existing `gemini.json` is treated as 4, since an agent needs at least a turn to read and one to finish. The kit is republished every run; the Mac still needs only its existing Python/OpenSSL and `cryptography`.
 
 ## Analysts that think: Gemini through Purser
 
@@ -248,19 +248,20 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 | [design.md](design.md) | State, trust and recovery argument |
 | [Agents and real runs](reports/agents.md) | Real mail, Touch ID, Gemini agents, easy mode, and the bugs real runs found |
 | [Slice 4 validation](reports/slice-4.md) | Deadlines, bounded recovery, inspector evidence and Requests to Purser |
+| [Slice 5 validation](reports/slice-5.md) | Advertised timing, D25 lineage evidence, unassigned-effect attacks and lean validation |
 | [Slice 3 validation](reports/slice-3.md) | Channel evidence, channel threat model and Requests to Purser |
 | [Slice 2 validation](reports/slice-2.md) | Historical process/key-isolation evidence |
 | [Slice 1 validation](reports/first-slice.md) | Historical first-slice evidence |
 
 ```bash
 python3 -m pytest -q -rf -p no:cacheprovider --basetemp=/tmp/bosun-orchestrator-tests
-python3 tools/mutation_check.py
+python3 tools/mutation_slice5.py
 ```
 
 Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/e`. The mutation runner first requires a passing unmodified suite, plants one bug at a time, requires test failure rather than collection failure, and restores source in `finally`. Ignored logs live in `.runtime/mutations/`.
 
 ## Requests to Purser
 
-Slice 4 needs an ancestor-scoped read-only description/delegation contract for independently current worker limits, advertised effect timeouts/total deadlines, and lineage-scoped effect enumeration for a complete audit. The [slice 4 report](reports/slice-4.md#requests-to-purser) gives the exact gaps and current source labels. Existing wire operations suffice for bounded scheduling and known-effect recovery; no gateway changes are made here.
+Purser steps 23 and 24 answer the slice 4 requests: `effect_seconds`, `handle.tree` and `effects.list` are used when advertised. No new wire operation is requested by slice 5. Older profiles retain labeled limitations.
 
 The baseline integration now uses Purser's official `--advertise none` option. It verifies conservative client behavior against the current broker; it does not claim compatibility with a separately installed historical binary.

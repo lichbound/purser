@@ -14,7 +14,7 @@ import secrets
 from .client import Features, Operations, PurserError, ReplyLost, receive, transmit
 from .recovery import Commands, RecoveryRequired
 from .workflow import STEPS, grant_seconds
-from .timing import REPLY_SECONDS
+from .timing import REPLY_SECONDS, COORDINATOR_MARGIN, Timing
 
 VULNERABILITIES = frozenset({"pipe_correlation"})
 
@@ -27,6 +27,8 @@ class WorkerProxy(Operations):
             raise ValueError("unknown transport vulnerable control")
         self.process, self.pipe, self.peer = process, pipe, peer
         self.features = Features()
+        self.timing = Timing()
+        self.reply_wait = REPLY_SECONDS
         self.serial, self.lock, self.vulnerabilities = 0, threading.Lock(), set(vulnerabilities)
         self.assignment, self.command = None, None
         self.connection_id = secrets.token_hex(12)
@@ -47,6 +49,10 @@ class WorkerProxy(Operations):
 
     def _call(self, op, handle, args):
         try:
+            calls = ((self.assignment or {}).get("model") or {}).get("calls", 0) if op == "compute" else 0
+            self.reply_wait = self.timing.worker_wait(calls)
+            if op in self.timing.bounds:
+                self.reply_wait = max(self.reply_wait, self.timing.effect_wait(op) + COORDINATOR_MARGIN)
             self.serial += 1
             rid = str(self.serial)
             command, self.command = self.command or f"{self.connection_id}:{rid}", None
@@ -70,6 +76,7 @@ class WorkerProxy(Operations):
             raise ReplyLost("worker pipe reply lost") from exc
 
     def send(self, request):
+        self.pipe.settimeout(self.reply_wait)
         transmit(self.pipe, request)
 
     def receive(self):
@@ -88,11 +95,11 @@ class WorkerProxy(Operations):
             self.process.wait(timeout=3)
 
 
-def start_worker(state_directory, address, pin, peer, code=None):
+def start_worker(state_directory, address, pin, peer, code=None, *, effect_seconds=None):
     parent, child = socket.socketpair()
     # A reply can be minutes away: an agent's compute is several model turns. (See channel.py.)
     parent.settimeout(REPLY_SECONDS)
-    config = {"address": address, "pin": pin, "peer": peer, "code": code}
+    config = {"address": address, "pin": pin, "peer": peer, "code": code, "effect_seconds": effect_seconds}
     env = {n: os.environ[n] for n in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if n in os.environ}
     env["BOSUN_BOOTSTRAP"] = json.dumps(config)
     try:
@@ -106,6 +113,7 @@ def start_worker(state_directory, address, pin, peer, code=None):
     finally:
         child.close()
     proxy = WorkerProxy(process, parent, peer)
+    proxy.configured_effect_seconds = effect_seconds
     try:
         ready = receive(parent)
         if ready != {"ready": peer}:
@@ -158,7 +166,8 @@ def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STE
                 # Its result is intentionally not cached as an indefinitely usable code.
                 invitation = coordinator.invite_reissue(parent, invitation["invite"])
                 code = invitation["code"]
-            workers[role] = start_worker(state, coordinator.address, coordinator.fingerprint, peer, code)
+            workers[role] = start_worker(state, coordinator.address, coordinator.fingerprint, peer, code,
+                                        effect_seconds=coordinator.configured_effect_seconds)
         return workers
     except BaseException:
         for worker in workers.values():

@@ -234,6 +234,9 @@ def test_bosun_delayed_pipe_reply_cannot_settle_another_command(vulnerable):
         body = canonical({"re": "previous-command", "result": {"status": "accepted"}}).encode()
         remaining = struct.pack(">I", len(body)) + body
 
+        def settimeout(self, seconds):
+            self.timeout = seconds
+
         def sendall(self, data):
             pass
 

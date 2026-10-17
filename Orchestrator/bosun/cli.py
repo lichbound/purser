@@ -76,7 +76,7 @@ def main(argv=None):
             result = workflow.advance(args.run)
         else:
             result = workflow.stop(args.run)
-        print(json.dumps({"backend": "simulated; no real mail", **result}, indent=2))
+        print(json.dumps({"backend": "simulated; no real mail", "timing": workflow.timing.describe(), **result}, indent=2))
         return 0 if result["state"] in {"complete", "stopped"} else 2
     except (PurserError, RecoveryRequired, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))

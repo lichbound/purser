@@ -87,6 +87,7 @@ class RemoteProxy(WorkerProxy):
 
     def send(self, request):
         channel = self._connection()
+        channel.sock.settimeout(self.reply_wait)
         if self.assignment and self.bound_channel is not channel and request["op"] != "assign":
             a = self.assignment
             channel.send({"id": "restore", "command": f"{a['run']}:{a['role']}:{a['generation']}:assign",
@@ -303,7 +304,9 @@ def prepare_bundle(ledger, coordinator, server, run, parent, role, path, *, gate
         bundle = read_bundle(path)
         if (bundle["peer"], bundle["gateway_pin"], bundle["channel_pin"]) != (peer, coordinator.fingerprint, server.pin):
             raise RecoveryRequired("bundle identity or pins changed")
-        return server.proxy(peer)
+        proxy = server.proxy(peer)
+        proxy.configured_effect_seconds = coordinator.configured_effect_seconds
+        return proxy
     commands = Commands(ledger, {coordinator.peer: coordinator})
     cid = f"{run}:{role}:0:invite"
     row = ledger.one("SELECT request FROM outbox WHERE id=?", (cid,))
@@ -318,5 +321,8 @@ def prepare_bundle(ledger, coordinator, server, run, parent, role, path, *, gate
     token = server.prepare(peer, reissue=True)
     secret_file(path, {"gateway_address": gateway_address, "gateway_pin": coordinator.fingerprint,
         "invitation_code": invitation["code"], "channel_address": channel_address,
-        "channel_pin": server.pin, "channel_token": token, "peer": peer})
-    return server.proxy(peer)
+        "channel_pin": server.pin, "channel_token": token, "peer": peer,
+        "effect_seconds": coordinator.configured_effect_seconds})
+    proxy = server.proxy(peer)
+    proxy.configured_effect_seconds = coordinator.configured_effect_seconds
+    return proxy

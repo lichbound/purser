@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from .client import PurserError, ReplyLost, Unsupported, WireClient, canonical, decode, encode
 from .recovery import Commands, RecoveryRequired
-from .timing import MAX_MODEL_CALLS, RUN_CAP, run_seconds, step_seconds
+from .timing import MAX_MODEL_CALLS, RUN_CAP
 
 STEPS = ("analyst_a", "analyst_b", "assembler", "sender")
 DEPENDENCIES = {"analyst_a": (), "analyst_b": (),
@@ -21,7 +21,7 @@ GRANT_MARGIN = 5
 ANALYSTS = ("analyst_a", "analyst_b")
 VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt",
     "assignment_lifetime", "model_allowance", "recovery_uncertain", "automatic_limit",
-    "attempt_limit", "effect_identity", "consumed_result"})
+    "attempt_limit", "effect_identity", "consumed_result", "known_effects_only"})
 
 
 def digest(data):
@@ -76,7 +76,6 @@ class Report:
         if self.model_endpoint and (not self.model_endpoint.startswith("POST ")
                                     or not 1 <= self.model_calls <= MAX_MODEL_CALLS):
             raise ValueError("a model endpoint is 'POST <url>', with 1-8 calls")
-        run_seconds(self.model_calls if self.model_endpoint else 0)
 
 
 class Job:
@@ -106,6 +105,7 @@ class Workflow:
         if "worker_keys" not in self.vulnerabilities and any(isinstance(c, WireClient) for c in workers.values()):
             raise ValueError("worker WireClients retain private keys; use subprocess proxies")
         coordinator.negotiate()
+        self.timing = coordinator.timing
         for client in workers.values():
             client.negotiate()
         clients = {coordinator.peer: coordinator, **{c.peer: c for c in workers.values()}}
@@ -122,6 +122,7 @@ class Workflow:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", run):
             raise ValueError("invalid run ID")
         report.validate()
+        self.timing.run_seconds(report.model_calls if report.model_endpoint else 0)
         with self.ledger.transaction() as db:
             old = self.ledger.one("SELECT config FROM runs WHERE id=?", (run,))
             if old:
@@ -164,7 +165,7 @@ class Workflow:
             return row["handle"]
         described = self._call(run, "run", 0, "describe", self.coordinator,
                                "describe", config.parent, {})
-        remaining = min(run_seconds(config.model_calls if config.model_endpoint else 0),
+        remaining = min(self.timing.run_seconds(config.model_calls if config.model_endpoint else 0),
                         grant_seconds(described["expires_in"]))
         bounds = {"for": self.coordinator.peer, "ops": ["derive", "read", "write", "send"],
                   "objects": config.objects(),
@@ -243,12 +244,12 @@ class Workflow:
             sent = self.ledger.one("SELECT state FROM outbox WHERE id=?", (f"{run}:sender:{generation}:mail",))
             if sent and sent["state"] in {"sending", "uncertain", "needs_reconciliation", "done"}:
                 return  # Outcome lookup must still work after authority ends.
-        needed = step_seconds(role, config.model_calls if config.model_endpoint else 0)
+        needed = self.timing.step_seconds(role, config.model_calls if config.model_endpoint else 0)
         for kind, handle in handles.items():
             limits = self._call(run, role, generation, "current-" + kind, self.workers[role],
                                 "describe", handle, {}, refresh=True)
             if limits["status"] != "active" or limits["expires_in"] < needed:
-                raise RecoveryRequired(f"{role} may need {needed} s; its {kind} grant has "
+                raise RecoveryRequired(f"{role} may need {needed:g} s; its {kind} grant has "
                                        f"{limits['expires_in']:.0f} s left ({limits['status']})")
             if kind == "model" and limits.get("sends_left") == 0:
                 pause = self.ledger.one("SELECT reason FROM pauses WHERE run=? AND step=? ORDER BY generation DESC LIMIT 1", (run, role))
@@ -287,6 +288,10 @@ class Workflow:
         if row["state"] == "stopping":
             return self.stop(run)
         try:
+            try:
+                self.timing.run_seconds(config.model_calls if config.model_endpoint else 0)
+            except ValueError as exc:
+                raise RecoveryRequired(str(exc)) from exc
             self.commands.replay_pending(run)
             root = self._bootstrap(run, config)
             for role in STEPS:
@@ -440,7 +445,8 @@ class Workflow:
         if not outcomes or outcomes[-1].get("status") != "published":
             return False
         from .inspect import effect_evidence
-        evidence = effect_evidence(self.ledger, self.coordinator, run, role)
+        evidence = effect_evidence(self.ledger, self.coordinator, run, role,
+                                   vulnerabilities=self.vulnerabilities & {"known_effects_only"})
         if evidence["unresolved"] or evidence["unavailable"]:
             return False
         if head.get("peer") != self.workers[role].peer or head.get("object") != args["output"]:
@@ -593,7 +599,8 @@ class Workflow:
         # pass Purser's final check after revocation. No resend occurs here.
         if "recovery_uncertain" not in self.vulnerabilities:
             from .inspect import effect_evidence
-            evidence = effect_evidence(self.ledger, self.coordinator, run, role)
+            evidence = effect_evidence(self.ledger, self.coordinator, run, role,
+                                       vulnerabilities=self.vulnerabilities & {"known_effects_only"})
             if evidence["unresolved"] or evidence["unavailable"]:
                 raise RecoveryRequired("earlier effect is unresolved; its identity and reservation are retained")
         if automatic and self._recover_publication(run, role, step["generation"]):

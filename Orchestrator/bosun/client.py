@@ -14,17 +14,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from .timing import EFFECT_REPLY_SECONDS
+from .timing import Timing
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 MAX_FRAME = 1_048_576
 SOCKET_TIMEOUT = 15
-# An effect's reply waits on the outside service: Purser gives an HTTP call up to 90 s
-# (model labs) and mail its SMTP exchange. Wait longer than that, or a slow model's
-# answer arrives after we gave up and the call becomes uncertain (Matt's third agent run).
-EFFECT_OPS = {"http.send", "mail.send"}
+# Effect replies wait on the outside service. Use Purser's advertised whole-effect
+# bound plus client margins; a shorter wait can lose a slow model's answer and
+# leave the call uncertain (Matt's third agent run).
 PEER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 VULNERABILITIES = frozenset({"assumed_features"})
 
@@ -70,6 +69,8 @@ class Features:
     invite_reissue: bool = False
     approval_status: bool = False
     read_attribution: bool = False
+    effect_seconds: bool = False
+    lineage_view: bool = False
 
     @classmethod
     def from_names(cls, names, *, vulnerabilities=()):
@@ -114,7 +115,10 @@ class Operations:
         reply = self.call("hello", None, {})
         if reply.get("peer") != self.peer or reply.get("protocol") != 1:
             raise ValueError("gateway hello identity or protocol mismatch")
-        self.features = Features.from_names(reply.get("features", []))
+        features = Features.from_names(reply.get("features", []))
+        timing = Timing.hello(reply, features.effect_seconds,
+                              getattr(self, "configured_effect_seconds", None))
+        self.features, self.timing = features, timing
         return self.features
 
     def derive(self, handle, **bounds):
@@ -128,6 +132,19 @@ class Operations:
 
     def describe(self, handle):
         return self.call("handle.describe", handle, {})
+
+    def tree(self, handle):
+        if not self.features.lineage_view:
+            raise Unsupported("lineage_view is not advertised")
+        return self.call("handle.tree", handle, {})
+
+    def effects(self, handle, *, after=None, limit=100):
+        if not self.features.lineage_view:
+            raise Unsupported("lineage_view is not advertised")
+        args = {"limit": limit}
+        if after is not None:
+            args["after"] = after
+        return self.call("effects.list", handle, args)
 
     def read(self, handle, object, version=None):
         args = {"object": object}
@@ -248,12 +265,14 @@ def pinned_socket(address: str, fingerprint: str):
 
 
 class WireClient(Operations):
-    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes):
+    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes, *, effect_seconds=None):
         if not PEER.fullmatch(peer):
             raise ValueError("invalid peer name")
         self.address, self.fingerprint, self.peer = address, fingerprint, peer
         self.key = Ed25519PrivateKey.from_private_bytes(key)
         self.features, self.lock = Features(), threading.Lock()
+        self.configured_effect_seconds = effect_seconds
+        self.timing = Timing.hello({}, False, effect_seconds)
         self.sock, self.sequence, self.request_number = None, 0, 0
 
     def close(self):
@@ -284,7 +303,7 @@ class WireClient(Operations):
                            + b"\n" + text.encode("utf-8"))
                 transmit(self.sock, {"req": text, "proof": {"peer": self.peer,
                          "seq": self.sequence, "sig": encode(self.key.sign(message))}})
-                self.sock.settimeout(EFFECT_REPLY_SECONDS if op in EFFECT_OPS else SOCKET_TIMEOUT)
+                self.sock.settimeout(self.timing.effect_wait(op) if op in self.timing.bounds else SOCKET_TIMEOUT)
                 reply = receive(self.sock)
                 # A failed session proof precedes parsing the inner request,
                 # so the real server cannot supply its correlation ID.

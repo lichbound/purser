@@ -72,11 +72,13 @@ def test_assignment_lifetime(flow, vulnerable):
     assert (len(observed(lab)) == 2) is vulnerable
     if not vulnerable:
         assert got["state"] == "paused"
-        assert "may need 270 s" in engine.last_pause and "100 s left" in engine.last_pause
+        assert "may need 540 s" in engine.last_pause and "100 s left" in engine.last_pause
 
 
 def test_duration_and_wait_order(monkeypatch):
-    assert run_seconds(8) > run_seconds(4) > run_seconds(0)
+    with pytest.raises(ValueError, match="cap is 3600"):
+        run_seconds(8)
+    assert run_seconds(6) > run_seconds(4) > run_seconds(0)
     assert run_seconds(4) >= 2 * step_seconds("analyst_a", 4) + 300
     for waits in [(180, 90, 1200), (90, 180, 180), (90, 180, 600)]:
         with pytest.raises(ValueError):
@@ -88,10 +90,10 @@ def test_duration_and_wait_order(monkeypatch):
 
 
 def test_lab_sizes_source_and_refuses_impossible_config(flow, tmp_path):
-    engine, lab, _, config = flow(calls=8)
-    assert engine.coordinator.describe(config.parent)["expires_in"] > run_seconds(8)
+    engine, lab, _, config = flow(calls=6)
+    assert engine.coordinator.describe(config.parent)["expires_in"] > run_seconds(6)
     root = engine._bootstrap("slice4", config)
-    assert engine.coordinator.describe(root)["expires_in"] > run_seconds(8) - 5
+    assert engine.coordinator.describe(root)["expires_in"] > run_seconds(6) - 5
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"api_key": KEY, "model": MODEL, "calls": 99}))
     with pytest.raises(ValueError, match="model calls"):
@@ -222,7 +224,8 @@ def test_inspector_read_only_and_stop_evidence(flow):
     assert engine.ledger.path.read_bytes() == raw
     stopped = engine.stop("slice4")["inspection"]
     assert stopped["state"] == "stopped" and len(stopped["effects"]["accepted"]) == 5
-    assert all(a["limits"]["status"] == "revoked" for a in stopped["authority"] if "limits" in a and a["name"] != "source")
+    assert all(a["limits"]["status"] == "revoked" for a in stopped["authority"]
+               if "limits" in a and a["name"] != "source" and a["limits"]["ops"])
 
 
 def test_settled_lost_worker_reply_reuses_publication(flow):

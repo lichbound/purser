@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from .channel import secret_file
 from .client import encode, receive, transmit
 from .tls import certificate
-from .timing import HTTP_SECONDS, RUN_CAP, run_seconds
+from .timing import HTTP_SECONDS, RUN_CAP, MAX_MODEL_CALLS, Timing
 
 
 OBJECTS = ["input-a", "input-b", "draft-a", "draft-b", "report"]
@@ -54,7 +54,8 @@ def model_settings(path):
     # one-call default, so use the agent's default instead.
     calls = int(cfg.get("calls", 4))
     calls = calls if calls >= 2 else 4
-    run_seconds(calls)  # Reject impossible work before starting the gateway.
+    if not 1 <= calls <= MAX_MODEL_CALLS:
+        raise ValueError(f"model calls must be between 1 and {MAX_MODEL_CALLS}")
     return {"origin": base, "key": cfg["api_key"], "endpoint": endpoint,
             "calls": calls}
 SUBJECT = "Purser + Bosun: your report"
@@ -74,7 +75,10 @@ class DemoLab:
                  announce=print, pair_timeout=300, model_config=None, on_pairing=None):
         self.on_pairing = on_pairing  # called with (code, fingerprint) when the window opens
         model = model_settings(model_config) if model_config else None
-        duration = run_seconds(model["calls"] if model else 0)
+        self.effect_seconds = {"http.send": 2 * (HTTP_SECONDS if model else 5),
+                               "mail.send": 60 if smtp_config else 1,
+                               **({} if smtp_config else {"dispatch.send": 1})}
+        duration = Timing(self.effect_seconds).run_seconds(model["calls"] if model else 0)
         self.parent_seconds = min(RUN_CAP - 5, duration + 600)
         self.source_seconds = min(RUN_CAP, duration + 900)
         self.effect_limit = 2 * model["calls"] + 1 if model else 1
@@ -119,7 +123,7 @@ class DemoLab:
                 reply, extra = self._real_person(person, smtp_config, announce, pair_timeout)
                 secret_file(config_path, {"address": f"127.0.0.1:{port}", "pin": pin, "peer": "coordinator",
                     "key": encode(coordinator.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
-                    "parent": reply["result"]["handle"], **extra})
+                    "parent": reply["result"]["handle"], "effect_seconds": self.effect_seconds, **extra})
                 self.config_path = config_path
                 return
             # Fixture person owns the source; its key is never exported to Bosun.
@@ -146,7 +150,7 @@ class DemoLab:
                 person.close()
             secret_file(config_path, {"address": f"127.0.0.1:{port}", "pin": pin, "peer": "coordinator",
                 "key": encode(coordinator.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())),
-                "parent": reply["result"]["handle"],
+                "parent": reply["result"]["handle"], "effect_seconds": self.effect_seconds,
                 **({"model_endpoint": model["endpoint"], "model_calls": model["calls"],
                     "extra_a": list(EXTRA_A), "extra_b": list(EXTRA_B)} if model else {})})
             self.config_path = config_path
