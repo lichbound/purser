@@ -205,6 +205,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
+| Review 65's findings fixed: a reconciliation resend needs live authority (D24); authority that ends while connecting stops the effect, and connecting holds no lock; responses are redacted with the credential sent, before truncation; an uncertain effect is settled once under concurrent reconciliation | Enforced ([report](gateway/reports/gateway-22-review-65-fixes.md)) |
 | Recoverable commands: every mutating operation can be found again by its ID (sends, writes, issuance, approvals), only within the lineage that made it; lost invitation codes are reissued, never returned | Enforced ([report](gateway/reports/gateway-19-recoverable-commands.md)) |
 | HTTP results separate delivery (`accepted`) from what the service said (`succeeded`, `refused`, `failed`, `redirected`) | Enforced ([report](gateway/reports/gateway-18-http-outcome.md)) |
 | Approved effects count against the requester's own limits as well as the approver's budget (D23) | Enforced ([report](gateway/reports/gateway-17-requester-pools.md)) |
@@ -237,6 +238,9 @@ How the evidence was checked:
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
+- **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
+- **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.
+- **Power loss.** The file store writes and renames version files without explicit fsync ordering, so process-crash evidence doesn't establish power-loss durability.
 - **Model agents can still be steered by what they read.** A planted instruction in a document can change what an agent writes. Purser bounds what the agent can do (no tool or grant could act on the instruction, and the person sees the exact email), not what it says.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
 
@@ -283,6 +287,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D21 | The planned agent orchestration service is named Bosun; architecture and implementation remain open |
 | D22 | Bosun's first implementation target is a remote report workflow: split inputs, assemble, approve, and deliver |
 | D23 | Amends D19: an approved effect also counts against the requester's own pools; the approver still pays |
+| D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

@@ -81,3 +81,27 @@ def test_an_uncertain_request_is_settled_after_a_crash(shop):
     assert [m["status"] for m in made] == ["accepted"]
     assert len(shop.api.effects()) == 1  # once, whatever the retries
     assert ok(call(shop, "/slow", idem="s-1"))["response"]["status"] == 200
+
+
+@pytest.mark.parametrize("vulns", [(), ("check_before_connect",)], ids=["real", "check_before_connect"])
+def test_revocation_after_connecting_stops_the_request(make_setup, api, vulns):
+    """Paused once the gateway has connected to the service (send.connected): a
+    revocation then is caught by the final check, and the service sees nothing.
+    The control checks before connecting, so it never stops there."""
+    s = make_setup(vulns, http_timeout=0.5)
+    s.api = api
+    s.lab.control("http.credential", origin=api.origin, header="Authorization", value=TOKEN)
+    s.task = s.lab.issue_root("worker", ops={"http"}, expires_in=600, pools={"policy:api": 3},
+                              endpoints={f"POST {api.origin}/v1/invoices"})
+    if vulns:
+        assert ok(call(s, "/v1/invoices"))["status"] == "accepted" and len(api.log) == 1
+        return
+    s.lab.control("pause.arm", point="send.connected")
+    s.p["worker"].start("http.send", s.task, method="POST", url=api.origin + "/v1/invoices",
+                        headers={"content-type": "application/json"}, idem="c-1",
+                        body=base64.b64encode(b"{}").decode())
+    assert s.lab.wait_paused()["point"] == "send.connected"
+    s.lab.control("revoke_grant", handle=s.task)
+    s.lab.control("resume")
+    assert reason(s.p["worker"].finish()) == "revoked"
+    assert api.log == []

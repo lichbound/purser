@@ -10,34 +10,27 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-16):** Purser has 21 steps, 536 tests, a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (162 tests). It is slices 1–3 by ChatGPT from Claude's briefs, then extended directly.
-> - **What ran for real, end to end:**
->   - Two Gemini agents, one on the PC and one on Matt's Mac, each chose which documents to read through Purser and wrote a section. Neither held the API key: Purser added it to each call.
->   - Mailing Matt's inbox was outside the run's grant, so Purser asked him. He approved the exact email with Touch ID on the Mac.
->   - Purser delivered it through iCloud from his custom domain, once. The email arrived.
->   - It runs with one command per machine: `python3 -m bosun.easy` in WSL, `sh ~/Documents/Purser/kit/start.sh` on the Mac. Files pass through iCloud Drive.
-> - **Last session:**
->   - Purser steps 9–21: passkeys, durable devices and D20 recovery, a real clock, invitations, the HTTP tool, `status.get` lineage, object views, write IDs, requester pools (D23), HTTP outcomes, recoverable commands, `--advertise`, and real mail over SMTP.
->   - Bosun: reviewed and committed ChatGPT's slices 1–3, then added real mail, the Touch ID flow, Gemini through Purser, an agent loop with function calling, and easy mode.
->   - The first real agent runs found three timing bugs, all fixed with tests that fail without the fix ([Bosun report](Orchestrator/reports/agents.md)). Gemini 3.6 Flash often answered 503 "high demand"; agents now retry within their call budget.
-> - **[Review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md) (Codex, 2026-10-17)** found five gateway bugs, reproduced by its [probe script](docs/reviews/65-purser-review-probes.py). Claude confirmed all five in the code, and none is fixed yet:
->   1. HTTP reconciliation resends without checking current authority, so a resend after revocation can cause the first effect (`_http_reconcile`).
->   2. The final check comes before HTTP connect and TLS, and before the SMTP dialogue, so authority can expire in between. The connect also runs under the broker lock.
->   3. Responses are redacted with the origin's *current* credential, so rotating it mid-flight exposes the old one (`_http_result`).
->   4. `finish()` truncates before redacting, so a credential prefix leaks at the size boundary.
->   5. The HTTP branch of `reconcile` doesn't recheck status after its unlocked wait, so two reconcilers settle one intent twice.
-> - **Waiting on Matt:** a decision for finding 1. Proposed **D24**: a resend requires the original grant chain to be live now; otherwise the effect stays uncertain with its budget held, and only a status query or the operator settles it. The folder rename (`fourth-os` → `purser`) is whenever convenient. Note 44's reader cards are on the back burner.
+> - **State (2026-10-17):** Purser has 22 steps, 557 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (162 tests).
+>   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
+>   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac). See [the Bosun report](Orchestrator/reports/agents.md).
+> - **Last session:** [review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md) (Codex) found five gateway bugs. [Step 22](gateway/reports/gateway-22-review-65-fixes.md) fixes all five:
+>   - a reconciliation resend needs live authority (**D24**, decided by Matt);
+>   - connecting comes before the final check and outside the lock, mail too, with a new pause point `send.connected`;
+>   - redaction uses the credential sent, before truncation;
+>   - an uncertain request is settled once.
+>
+>   Each fix has a vulnerable switch; 12 planted bugs were caught. Review 65's limits are now in SPEC §8.
+> - **Handed to ChatGPT:** Bosun slice 4 ([brief](docs/bosun-chatgpt-prompt-4.md)):
+>   - work sized to its grants' remaining lifetime;
+>   - automatic, bounded recovery of a paused analyst without a fresh model budget;
+>   - a read-only task inspector.
+>
+>   ChatGPT works in `Orchestrator/`. Don't stage its in-progress files.
+> - **Waiting on Matt:** running the slice 4 brief. The folder rename (`fourth-os` → `purser`) is whenever convenient. Note 44's reader cards are on the back burner.
 > - **Next session:**
->   1. **Gateway step 22: the five fixes.** Do them in the order 4, 3, 5, 1 (after D24), 2. Fix 3 stores which credential each exchange used, so recovery after a restart redacts correctly. Fix 2 connects outside the lock, then takes the lock for the final check and the write, with a new pause point after connect; SMTP too. Each fix gets a vulnerable switch, and the probes become regression tests. Then planted bugs and three full runs.
->   2. **Bosun:**
->      - check that an assignment fits its grant's remaining lifetime (600 s grants against sequential model turns), and say so when it doesn't;
->      - bounded recovery of a paused analyst through `Workflow.replace`, keeping effect identity separate from attempt identity;
->      - then a task inspector.
->   3. **Later:** confined Bosun workers, then one typed connector with an SDK, then a frozen version for outside review (the review's order).
->   4. **SPEC §8 should gain the review's limits:**
->      - an allowed POST doesn't bound what its body causes;
->      - model calls disclose documents to the provider;
->      - the file store doesn't fsync.
+>   1. Review ChatGPT's slice 4 against the real gateway.
+>   2. Then, following review 65: confined Bosun workers (the gateway as their only protected route); one typed connector with a status and receipt contract, then a small SDK; a frozen version for outside review.
+>   3. Smaller: advertise effect timeouts in `hello` (SPEC §9); settle uncertain mail by reading the Sent folder over IMAP.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

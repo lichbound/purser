@@ -75,6 +75,7 @@
 | 2026-10-16 | D21: the planned agent orchestration service is named **Bosun**, continuing Purser's nautical naming theme. This decides the name; the architecture and implementation remain open. | Matt |
 | 2026-10-16 | D22: Bosun's first implementation target is a **remote report workflow**: split inputs, assemble a report, approve it, and deliver it. Architecture and implementation choices remain open. | Matt |
 | 2026-10-16 | D23 (amends D19): an approved effect **also counts against the requester's own pools**. The approver still pays; the requester's limits now see the effect too, so separately approved requests can't exceed what the requester was allowed. A pool on both grants is charged once. Chosen with the gateway steps that followed review 63 and note 64. | Matt |
+| 2026-10-17 | D24: reconciliation **resends an uncertain effect only while its authority is live**. Every grant that had to be live at the original handoff (the grant's whole chain, and for an approved effect the requester's too) must still be live, on a certain clock, at the moment of the resend. Otherwise nothing is resent: the effect stays uncertain and keeps its reservation, and only a status lookup or the operator settles it. Answers review 65's first finding. | Matt |
 
 ## Dispositions
 

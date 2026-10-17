@@ -6,6 +6,8 @@ outcome follows the commit path's rules:
 
 - anything that goes wrong before the message itself is sent (connecting,
   TLS, login, a refused sender or recipient) is `Rejected`: nothing went out;
+- that setup runs without the broker's lock (`stage_mail` returns a handoff
+  with a `connect` phase), and the final check comes after it;
 - the message is sent under the broker's lock, coupled to the final check;
 - the server's reply to the message is awaited without the lock. 250 is
   accepted; a refusal is `Rejected`; no reply is `LostAck` (uncertain),
@@ -75,35 +77,67 @@ class SmtpReceiver:
         return None  # SMTP can't answer "did message X arrive?"
 
     def deliver_mail(self, recipients: list[str], raw: bytes, idem: str):
-        context = ssl.create_default_context(cafile=self.cfg.get("ca_file"))
+        handoff = self.stage_mail(recipients, raw, idem)
+        handoff.connect()
+        return handoff()
+
+    def stage_mail(self, recipients: list[str], raw: bytes, idem: str) -> "_Submission":
+        return _Submission(self, recipients, raw)
+
+
+class _Submission:
+    """One message: `connect` logs in and gets the sender and recipients accepted
+    (nothing of the message is sent), then calling it starts DATA and sends it.
+    `abort` ends the session; a transaction without DATA delivers nothing."""
+
+    def __init__(self, receiver: SmtpReceiver, recipients: list[str], raw: bytes):
+        self.receiver, self.recipients, self.raw = receiver, recipients, raw
+        self.server = None
+
+    def abort(self) -> None:
+        if self.server is not None:
+            _quit(self.server)
+
+    def connect(self) -> None:
+        cfg = self.receiver.cfg
+        context = ssl.create_default_context(cafile=cfg.get("ca_file"))
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         server = None
         try:
-            server = smtplib.SMTP(self.cfg["host"], self.cfg["port"], timeout=self.timeout)
+            server = smtplib.SMTP(cfg["host"], cfg["port"], timeout=self.receiver.timeout)
             server.ehlo()
             if not server.has_extn("starttls"):
                 raise Rejected("the mail server doesn't offer STARTTLS")
             server.starttls(context=context)
             server.ehlo()
-            server.login(self.cfg["username"], self.cfg["password"])
-            code, reply = server.mail(self.sender)
+            server.login(cfg["username"], cfg["password"])
+            code, reply = server.mail(self.receiver.sender)
             if code != 250:
                 raise Rejected(f"sender refused: {code}")
-            for r in recipients:
+            for r in self.recipients:
                 code, reply = server.rcpt(r)
                 if code not in (250, 251):
                     raise Rejected(f"recipient refused: {code}")
-            code, reply = server.docmd("DATA")
-            if code != 354:
-                raise Rejected(f"DATA refused: {code}")
         except Rejected:
             _close(server)
             raise
         except (smtplib.SMTPException, OSError, ssl.SSLError) as e:
             _close(server)
             raise Rejected(f"{type(e).__name__}: {e}") from None
+        self.server = server
+
+    def __call__(self):
+        server = self.server
         try:
-            server.send(_data(raw))
+            code, reply = server.docmd("DATA")
+        except (smtplib.SMTPException, OSError) as e:
+            _close(server)
+            raise Rejected(f"DATA failed: {e}") from None
+        if code != 354:
+            _close(server)
+            raise Rejected(f"DATA refused: {code}")
+        try:
+            server.send(_data(self.raw))
         except (smtplib.SMTPException, OSError) as e:
             _close(server)
             raise LostAck(f"sending the message failed partway: {e}") from None

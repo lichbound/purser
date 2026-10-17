@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D23 so far)
+docs/decisions.md  every decision, dated (D1–D24 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -55,7 +55,7 @@ gateway/
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
   tests/process/   tests across real processes, sandboxes, TLS, crashes
-  reports/         one short report per step (gateway-1 … gateway-21)
+  reports/         one short report per step (gateway-1 … gateway-22)
   protocol.md      the wire protocol, kept exact
 Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy mode), mac/, tests/, reports/
 ```
@@ -140,7 +140,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
 
-- **Steps:** 21 are done, 536 tests pass, and every protection has a vulnerable build. Bosun has 162 tests.
+- **Steps:** 22 are done, 557 tests pass, and every protection has a vulnerable build. Bosun has 162 tests.
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

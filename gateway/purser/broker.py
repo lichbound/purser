@@ -94,6 +94,11 @@ VULNERABILITIES = frozenset({
     "unpinned_reads",     # a pinned object can be read at any version
     "no_write_idem",      # a write's operation ID is ignored: a retry writes again
     "approver_pays_alone",  # an approved effect skips the requester's own pools (before D23)
+    "truncate_then_redact",  # an HTTP body is cut at the limit before the credential is removed
+    "redact_current_credential",  # a response is redacted with the origin's credential now, not the one sent
+    "settle_twice",       # settling an outcome doesn't check the send is still in the state expected
+    "reconcile_unauthorized",  # reconciliation resends an uncertain effect without live authority (D24)
+    "check_before_connect",  # the final check precedes connecting, which runs under the lock
     "idem_any_parent",    # an issuance replay ignores which grant issued it
     "approval_status_open",  # approval.status answers anyone
     "status_idem_unscoped",  # status.get by operation ID ignores the caller's lineage
@@ -1386,9 +1391,15 @@ class Broker:
         return None if row is None else {"request": json.loads(row[0]),
                                          "response": json.loads(row[1]) if row[1] else None}
 
-    def _http_result(self, got: dict, origin: str) -> dict:
-        shown = http_tool.finish(got, self._credential(origin),
-                                 redacting="leak_credentials" not in self.vulns)
+    def _http_result(self, got: dict, origin: str, sent: http_tool.Credential | None) -> dict:
+        """What the agent sees, redacted with the credential this exchange carried.
+
+        Not the origin's credential now: it may have been replaced while the
+        response was awaited, and the reply could still echo the old one.
+        """
+        cred = self._credential(origin) if "redact_current_credential" in self.vulns else sent
+        shown = http_tool.finish(got, cred, redacting="leak_credentials" not in self.vulns,
+                                 truncate_first="truncate_then_redact" in self.vulns)
         return {**shown, "body": base64.b64encode(shown["body"]).decode()}
 
     def _http_reconcile(self, did: str, exchange: dict) -> dict | None:
@@ -1399,16 +1410,31 @@ class Broker:
         cred = self._credential(req.origin)
         if cred is None or not cred.idempotent:
             return None  # a resend could do it twice: stay uncertain
+        # A resend may be the first time the effect reaches the service (the
+        # original may never have arrived), so it needs authority now, as the
+        # original handoff did (D24). Without it, the effect stays uncertain.
+        if "reconcile_unauthorized" not in self.vulns and self._authority_lost(did):
+            return None
         try:
             with self._unlocked():
                 got = self.http.send(req, cred, did)()
         except (Rejected, LostAck):
             return None
-        result = self._http_result(got, req.origin)
+        if self._send_status(did) != "uncertain" and "settle_twice" not in self.vulns:
+            return None  # settled by another reconciler while this one waited
+        result = self._http_result(got, req.origin, cred)
         self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
                         (json.dumps(result), did))
         self._record_http_answer(did, result)
         return result
+
+    def _authority_lost(self, did: str) -> str | None:
+        """Why the grants behind a decision can't act now, or None if they all still can."""
+        entry = next((e for e in self.journal.find(did) if e["id"] == did), None)
+        if entry is None:
+            return "unknown_decision"
+        gids = [entry["grant"]] + ([entry["requester_grant"]] if "requester_grant" in entry else [])
+        return next((w for gid in gids if (w := self._lost_authority(self._grant(gid)))), None)
 
     def _record_http_answer(self, did: str, response: dict) -> None:
         """Journal what the service answered, so status.get shows it beside the outcome."""
@@ -1435,15 +1461,19 @@ class Broker:
             self.db.execute("INSERT INTO http_exchanges VALUES (?, ?, NULL)", (did, json.dumps(
                 {**req.summary(), "headers": req.headers,
                  "body": base64.b64encode(req.body).decode()})))
-            cred = self._credential(req.origin)
+            seen["cred"] = cred = self._credential(req.origin)
+            if not hasattr(self.http, "transmit"):  # a client with only send(): one phase
 
-            def handoff():
-                wait = self.http.send(req, cred, did)
+                def handoff():
+                    wait = self.http.send(req, cred, did)
 
-                def waiter():
-                    seen["got"] = wait()
-                return waiter
-            return handoff
+                    def waiter():
+                        seen["got"] = wait()
+                    return waiter
+                return handoff
+            return _Staged(lambda: self.http.connect(req),
+                           lambda conn: self.http.transmit(conn, req, cred, did),
+                           lambda got: seen.__setitem__("got", got))
 
         attempt = Attempt("send", peer, grant, req.url)
         if approval is None:
@@ -1459,7 +1489,7 @@ class Broker:
                                     prepare=prepare, also_live=grant, admit=use.still_usable,
                                     in_tx=use.mark_used)
         if "got" in seen:
-            response = self._http_result(seen["got"], req.origin)
+            response = self._http_result(seen["got"], req.origin, seen["cred"])
             self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
                             (json.dumps(response), seen["did"]))
             self._record_http_answer(seen["did"], response)
@@ -1836,6 +1866,8 @@ class Broker:
                     raise ComposeMismatch(problem)
             # The envelope is always the broker's, never the renderer's.
             envelope = sorted(req.recipients)
+            if hasattr(self.receiver, "stage_mail"):  # setup (connect, TLS, login) is its own phase
+                return self.receiver.stage_mail(envelope, raw, did)
             return lambda: self.receiver.deliver_mail(envelope, raw, did)
 
         return self._dispatch(
@@ -1921,17 +1953,37 @@ class Broker:
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid,
                        detail=f"{type(e).__name__}: {e}")
 
+        # A handoff with a `connect` phase (a connection, TLS, a login) sets up
+        # first, without the lock: setup can't perform the effect, and a slow
+        # server mustn't hold up everyone else. The final check comes after it.
+        connect = getattr(handoff, "connect", None)
+        staged = connect is not None and "check_before_connect" not in self.vulns
+        if staged:
+            try:
+                with self._unlocked():
+                    connect()
+            except Exception as e:
+                # Nothing of the effect was sent: a clean failure.
+                self._resolve_send(did, charged, "failed", reason="connect_failed",
+                                   detail=f"{type(e).__name__}: {e}")
+                return "failed"
+            self._point("send.connected", attempt)
+
         # Final check at the handoff boundary, after preparing (which may have
-        # waited on a renderer). Nothing has been handed over yet, so a denial
-        # here is evidence of no effect.
+        # waited on a renderer) and connecting. Nothing has been handed over
+        # yet, so a denial here is evidence of no effect.
         why = None
         if "no_commit_recheck" not in self.vulns:
             why = next((w for g in live if (w := self._lost_authority(g))), None)
         if why:
+            if connect is not None:
+                handoff.abort()
             self._resolve_send(did, charged, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
         try:
+            if connect is not None and not staged:
+                connect()  # the `check_before_connect` control: under the lock, after the check
             # Transmission happens under the lock, coupled to the final check;
             # waiting for the receiver's answer does not.
             waiter = handoff()
@@ -2061,24 +2113,35 @@ class Broker:
             if exchange is not None:
                 if (got := self._http_reconcile(did, exchange)) is None:
                     continue
-                self._resolve_send(did, json.loads(pools), "accepted", reconciled=True)
+                if not self._resolve_send(did, json.loads(pools), "accepted", expect="uncertain",
+                                          reconciled=True):
+                    continue
                 made.append({"decision": did, "status": "accepted", "http_status": got["status"]})
                 continue
             with self._unlocked():
                 arrived = self.receiver.query(did)
             if arrived is None or self._send_status(did) != "uncertain":
                 continue
-            self._resolve_send(did, json.loads(pools), "accepted" if arrived else "failed",
-                               reconciled=True)
+            if not self._resolve_send(did, json.loads(pools), "accepted" if arrived else "failed",
+                                      expect="uncertain", reconciled=True):
+                continue
             made.append({"decision": did, "status": "accepted" if arrived else "failed"})
         return made
 
     # ---- internals ------------------------------------------------------
 
-    def _resolve_send(self, did: str, pools: Iterable[str], status: str, **extra) -> None:
-        """Record a send's outcome and settle its reservation accordingly."""
+    def _resolve_send(self, did: str, pools: Iterable[str], status: str,
+                      expect: str | None = None, **extra) -> bool:
+        """Record a send's outcome and settle its reservation accordingly.
+
+        With `expect`, only a send still in that state is settled, checked in
+        the same transaction: one reservation is never settled twice.
+        """
         pools = list(pools)
         with self._tx():
+            if (expect is not None and "settle_twice" not in self.vulns
+                    and self._send_status(did) != expect):
+                return False
             if status == "accepted":
                 self._adjust_pools(pools, reserved=-1, spent=1)
             elif status in ("failed", "cancelled"):
@@ -2086,6 +2149,7 @@ class Broker:
             # "uncertain" keeps the reservation; never refund on a guess.
             self._set_send_status(did, status)
             self.journal.record("outcome", protected=True, decision=did, status=status, **extra)
+        return True
 
     def _clone_pool(self, pid: str, child_gid: str) -> str:
         clone = f"{pid}#copy-{child_gid}"
@@ -2159,6 +2223,29 @@ class Broker:
         with self._unlocked():
             for fn in hooks:
                 fn(attempt)
+
+
+class _Staged:
+    """A handoff in two phases: `connect` (no effect yet), then calling it transmits.
+
+    Calling returns a waiter for the answer, as a one-phase handoff does.
+    """
+
+    def __init__(self, connect, transmit, answered):
+        self._open, self._transmit, self._answered = connect, transmit, answered
+        self.conn = None
+
+    def connect(self) -> None:
+        self.conn = self._open()
+
+    def abort(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+
+    def __call__(self):
+        conn, self.conn = self.conn, None
+        wait = self._transmit(conn)
+        return lambda: self._answered(wait())
 
 
 def _new_token() -> str:

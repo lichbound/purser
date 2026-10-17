@@ -238,9 +238,16 @@ class HttpClient:
             raise Rejected(f"{req.origin}: {e}") from None
         return conn
 
+    def connect(self, req: HttpRequest):
+        """Open the connection (and TLS). Nothing of the request is sent yet."""
+        return self._connect(req)
+
     def send(self, req: HttpRequest, credential: Credential | None, idem: str):
         """Connect and transmit; returns a waiter that reads the response."""
-        conn = self._connect(req)
+        return self.transmit(self._connect(req), req, credential, idem)
+
+    def transmit(self, conn, req: HttpRequest, credential: Credential | None, idem: str):
+        """Send the request on an open connection; returns a waiter that reads the response."""
         headers = dict(req.headers)
         headers["Idempotency-Key"] = idem
         if credential is not None:
@@ -288,11 +295,19 @@ def service_outcome(status: int) -> str:
     return "failed"
 
 
-def finish(got: dict, credential: Credential | None, redacting: bool = True) -> dict:
-    """What the agent sees: status, a few headers, and the body, without the credential."""
+def finish(got: dict, credential: Credential | None, redacting: bool = True,
+           truncate_first: bool = False) -> dict:
+    """What the agent sees: status, a few headers, and the body, without the credential.
+
+    Redact, then truncate: cutting first can split a credential at the limit,
+    and its first part would no longer match. The client reads past the limit,
+    so a credential that starts before it is there whole.
+    """
     secret = credential.value if (credential and redacting) else None
     body = got["body"]
+    shown = (redact(body[:MAX_RESPONSE], secret) if truncate_first
+             else redact(body, secret)[:MAX_RESPONSE])
     return {"status": got["status"], "service": service_outcome(got["status"]),
             "headers": {k: redact(v.encode(), secret).decode("latin-1")
                         for k, v in got["headers"].items()},
-            "body": redact(body[:MAX_RESPONSE], secret), "truncated": len(body) > MAX_RESPONSE}
+            "body": shown, "truncated": len(body) > MAX_RESPONSE}

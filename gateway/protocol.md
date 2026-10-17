@@ -146,8 +146,9 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
   - A refused connection is `failed`, and its reservation released: nothing was sent.
   - Any HTTP response is `accepted` (delivered), and the response goes back to the agent. Its `service` field says what the service said: `succeeded` (2xx), `redirected` (3xx), `refused` (4xx), or `failed` (5xx). **`accepted` is not success.** The answer is journaled as `http_answer` beside the outcome, so `status.get` shows both.
   - No response is `uncertain`, and the reservation is kept.
-- **The response** carries the status, `Content-Type`, `Location`, and `Retry-After`, and the body up to 64,000 bytes. The credential is replaced with `[redacted]`, as is each part of it 8 characters or longer (the token in `Bearer <token>`). **Redirects are never followed:** the agent sees the 3xx and its `Location`.
-- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain.
+- **The response** carries the status, `Content-Type`, `Location`, and `Retry-After`, and the body up to 64,000 bytes. The credential is replaced with `[redacted]`, as is each part of it 8 characters or longer (the token in `Bearer <token>`). Redaction uses the credential that request carried, even if the operator has replaced it since, and runs before the body is cut to its limit, so a credential crossing the limit is removed whole. **Redirects are never followed:** the agent sees the 3xx and its `Location`.
+- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. An uncertain request is settled at most once, even by concurrent reconcilers.
+- **Connecting comes before the final check.** The gateway opens the connection (and TLS) without holding its lock, then runs the final check, then sends the request. Authority that ends while connecting stops the request, and a slow server doesn't hold up other requests. A connection that fails is `failed`: nothing was sent. Mail does the same: connecting, TLS, login, sender, and recipients come first; `DATA` and the message follow the final check.
 - **Approvals.** `http.send` is approvable like the other effects. The request must hold `http`, and the approver's grant must cover the endpoint.
 
 ## The approval step
@@ -281,7 +282,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
 | `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |
 | `clock.read` | `{}` | `{"now", "measured", "certain"}` |
-| `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, or `send.handed` |
+| `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, `send.connected`, or `send.handed` |
 | `resume` | `{}` | Release the most recent pause |
 | `pool` | `{"pool"}` | `{"limit", "reserved", "spent"}` |
 | `journal` | `{}` | All journal entries |
@@ -324,6 +325,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | `write.intent` | The write decision, naming the object and version it will publish |
 | `write.published` | That, plus the version in the store, whose attribution names the decision |
 | `send.intent` | The send decision, the operation ID, and a reservation in every pool |
+| `send.connected` | That, plus an open connection to the service (HTTP, and mail through a mail server only); nothing of the effect has been sent. The final check comes after this point |
 | `send.handed` | That, plus whatever the receiver did |
 
 On startup, the broker resolves anything left between intent and outcome:

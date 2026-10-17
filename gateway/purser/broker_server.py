@@ -75,7 +75,7 @@ def _is_p256(spki: bytes) -> bool:
 
 
 POINTS = ("write.admitted", "write.intent", "write.published",
-          "send.admitted", "send.intent", "send.handed")
+          "send.admitted", "send.intent", "send.connected", "send.handed")
 
 VERSION = 1
 PEER_READ_TIMEOUT = 2.0  # once a frame has started, the rest must arrive within this
