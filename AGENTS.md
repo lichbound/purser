@@ -106,7 +106,12 @@ If a change would weaken any of these, stop and ask.
 1. **Vulnerable builds.** Each protection has a named switch in `VULNERABILITIES` (in `broker.py`) that turns off exactly that protection. Tests run the attack on the real build *and* on that switch. The attack must fail on one and succeed on the other. That's how a test proves it can see the failure.
 2. **Planted bugs.** After a change, plant small bugs one at a time (a script in your scratch space that edits, runs the relevant tests, and restores) and confirm each is caught. **Run the unmodified tests first and stop if they fail**: a collection error once made every planted bug look "caught". When one survives, add a test, or explain why it's equivalent.
 3. **Independent observation.** Process tests check outcomes through the observer (the store files and the receiver's log) or the test web service's log, not through what the broker says it did.
-4. **The full suite three times in a row** before committing. Concurrency bugs show up as flakes.
+4. **Test runs, leanly (Matt, 2026-10-17).**
+   - **While working:** run only the test files the change touches.
+   - **Planted bugs:** aim them at the risky lines, and run only the relevant files with `-x`.
+   - **Before committing:** one full run, plus the concurrency and process tests (`tests/process/`, `test_concurrency*`) **three times in a row**, since that's where flakes have shown up.
+   - **Speed:** if `python3-pytest-xdist` is installed, run with `-n auto`.
+   - **Reviewing another agent's work:** run its suite once, in an isolated copy against the current gateway, rather than repeating its runs.
 5. **Write it down.**
    - A short report in `gateway/reports/`.
    - Update `SPEC.md` (evidence, limits, open questions) and `gateway/protocol.md` (exact wire behavior).
