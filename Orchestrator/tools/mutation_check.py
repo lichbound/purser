@@ -63,8 +63,8 @@ CASES = [
     ("inherit_operator_credentials", "bosun/transport.py",
      'env = {n: os.environ[n] for n in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if n in os.environ}',
      'env = dict(os.environ)', "test_bosun_wire.py::test_bosun_worker_recovers_its_own_lost_enrollment_reply"),
-    ("compute_in_coordinator", "bosun/workflow.py", 'if getattr(client, "process_worker", False):',
-     'if False:', "test_bosun_real_gateway.py::test_bosun_report_against_real_gateway_process[baseline]"),
+    ("compute_in_coordinator", "bosun/workflow.py", 'if getattr(client, "process_worker", False):\n            self._assign_worker(run, role, generation, inputs, output, base["version"], handles)',
+     'if False:\n            self._assign_worker(run, role, generation, inputs, output, base["version"], handles)', "test_bosun_real_gateway.py::test_bosun_report_against_real_gateway_process[baseline]"),
     ("recheck_used_approval", "bosun/workflow.py", 'client.features.approval_status and not dispatched and "approval_poll" not in self.vulnerabilities',
      'client.features.approval_status and "approval_poll" not in self.vulnerabilities',
      "test_bosun_slice2.py::test_bosun_used_approval_does_not_block_outcome_recovery[False]"),
@@ -77,6 +77,42 @@ CASES = [
     ("trust_worker_delivery_receipt", "bosun/workflow.py",
      '"effect_receipt" not in self.vulnerabilities and',
      'False and', "test_bosun_slice2.py::test_bosun_worker_cannot_invent_a_delivery_receipt"),
+]
+
+# Each rule is disabled alone, against the normal (non-vulnerable) assertion.
+for switch, test in [
+    ("foreign_handle", "test_bosun_worker_foreign_handle[False]"),
+    ("role_ops", "test_bosun_worker_disallowed_operation[False]"),
+    ("generation", "test_bosun_worker_stale_generation"),
+    ("grant_width", "test_bosun_worker_overbroad_grant[False]"),
+    ("analyst_send", "test_bosun_analyst_induced_to_send[False]"),
+    ("audit", "test_bosun_worker_audit[False]"),
+    ("operation_bounds", "test_bosun_worker_restricts_versions_on_baseline[False]"),
+    ("assignment_persistence", "test_bosun_worker_remembers_generation_after_restart[False]"),
+    ("command_replay", "test_bosun_worker_command_content_is_immutable[False]"),
+]:
+    CASES.append(("worker_" + switch, "bosun/assignments.py",
+        'self.client, self.vulnerabilities = client, set(vulnerabilities)',
+        'self.client, self.vulnerabilities = client, set(vulnerabilities) | {' + repr(switch) + '}',
+        "test_bosun_assignments.py::" + test))
+
+CASES += [
+    ("reuse_channel_token", "bosun/channel.py", '(used or not hmac.compare_digest',
+     '(False or not hmac.compare_digest', "test_bosun_channel.py::test_bosun_channel_token_is_single_use[False]"),
+    ("guess_channel_token", "bosun/channel.py", 'not hmac.compare_digest(token_hash, hashlib.sha256(proof["token"].encode()).hexdigest())',
+     'False', "test_bosun_channel.py::test_bosun_channel_wrong_token[False]"),
+    ("expired_channel_token", "bosun/channel.py", 'if "channel_expiry" not in self.vulnerabilities and time.time() >= expires:',
+     'if False:', "test_bosun_channel.py::test_bosun_channel_expired_token[False]"),
+    ("replay_channel_challenge", "bosun/channel.py", 'if "channel_challenge" not in self.vulnerabilities and proof["challenge"] != challenge:',
+     'if False:', "test_bosun_channel.py::test_bosun_channel_challenge_replay[False]"),
+    ("forge_channel_signature", "bosun/channel.py", 'if "channel_signature" not in self.vulnerabilities:',
+     'if False:', "test_bosun_channel.py::test_bosun_channel_wrong_signing_key[False]"),
+    ("replay_channel_sequence", "bosun/channel.py", 'if "channel_sequence" not in self.vulnerabilities and frame["seq"] != self.seen + 1:',
+     'if False:', "test_bosun_channel.py::test_bosun_channel_message_sequence"),
+    ("reuse_purser_channel_key", "bosun/channel.py", 'if "channel_key_separation" not in vulnerabilities and',
+     'if False and', "test_bosun_channel.py::test_bosun_channel_key_is_separate[False]"),
+    ("public_bootstrap_bundle", "bosun/channel.py", 'if "bundle_mode" not in vulnerabilities and path.stat().st_mode & 0o077:',
+     'if False:', "test_bosun_channel.py::test_bosun_bundle_permissions[False]"),
 ]
 
 

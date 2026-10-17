@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
+import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
@@ -14,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from .client import PurserError, ReplyLost, WireClient, decode, encode, receive, transmit
 from .recovery import RecoveryRequired
 from .workflow import Job, MAX_BYTES, deterministic_worker, digest
+from .assignments import WorkerState
 
 
 def save(path, value):
@@ -65,9 +68,17 @@ def identity(directory, config):
     return client, lock
 
 
-def compute(client, write_handle, args):
+def compute(state, write_handle, args, context):
+    a = state.assignment
+    if not a or any(args.get(k) != a[k] for k in ("role", "inputs", "output", "base")) or args.get("read_handle") != a["handles"]["read"]:
+        raise RecoveryRequired("compute differs from assigned work")
+    if a["role"] == "sender":
+        raise RecoveryRequired("sender cannot compute a publication")
+    client = state.client
     def read(object, version):
-        data = decode(client.read(args["read_handle"], object, version)["data"])
+        result = state.invoke(a["idem"] + f":read:{object}:{version}", "obj.read", args["read_handle"],
+                              {"object": object, "version": version}, context)
+        data = decode(result["data"])
         if len(data) > MAX_BYTES:
             raise RecoveryRequired("input exceeds report limit")
         try:
@@ -79,45 +90,110 @@ def compute(client, write_handle, args):
     def write(data):
         if len(data) > MAX_BYTES:
             raise RecoveryRequired("output exceeds report limit")
-        result = client.write(write_handle, args["output"], args["base"], encode(data), args.get("idem"))
+        request = {"object": args["output"], "expect_version": args["base"], "data": encode(data)}
+        if client.features.write_idem:
+            request["idem"] = args.get("idem")
+        result = state.invoke(a["idem"], "obj.write", write_handle, request, context)
         return {"object": args["output"], "version": result["version"], "digest": digest(data)}
 
     return deterministic_worker(Job(args["role"], args["inputs"], args["output"], args["base"], read, write))
 
 
+def respond(state, request):
+    rid = request["id"]
+    try:
+        op, handle, args = request["op"], request["handle"], request["args"]
+        command, context = request["command"], request.get("context")
+        if op == "hello":
+            result = state.client.call("hello", None, {})
+        elif op == "assign":
+            result = state.assign(command, args)
+        elif op == "compute":
+            result = compute(state, handle, args, context)
+            state.note(command, op, args, context["generation"], "done")
+        else:
+            result = state.invoke(command, op, handle, args, context)
+        return {"re": rid, "result": result}
+    except PurserError as exc:
+        return {"re": rid, "error": {"code": exc.code, "reason": exc.reason, "decision": exc.decision}}
+    except ReplyLost:
+        return {"re": rid, "lost": True}
+    except (RecoveryRequired, ValueError, KeyError, TypeError) as exc:
+        return {"re": rid, "paused": str(exc)}
+
+
+def remote(options):
+    from .channel import channel_identity, connect_channel, read_bundle, secret_file
+    bundle = read_bundle(options.bundle)
+    directory = options.state or Path.home() / ".bosun" / bundle["peer"]
+    config = {"address": bundle["gateway_address"], "pin": bundle["gateway_pin"],
+              "peer": bundle["peer"], "code": bundle["invitation_code"]}
+    client, lock = identity(directory, config)
+    state = WorkerState(directory, client)
+    key = channel_identity(directory, client)
+    registration = directory / "channel-registration.json"
+    saved = json.loads(registration.read_text()) if registration.exists() else {
+        "address": bundle["channel_address"], "pin": bundle["channel_pin"], "token": bundle["channel_token"]}
+    if (saved["address"], saved["pin"]) != (bundle["channel_address"], bundle["channel_pin"]):
+        raise RecoveryRequired("worker channel destination changed")
+    secret_file(registration, saved)
+    try:
+        while True:
+            frames = None
+            try:
+                # This also recovers first registration whose acknowledgment was lost.
+                try:
+                    frames = connect_channel(bundle, key)
+                except RecoveryRequired:
+                    if not saved["token"]:
+                        raise
+                    frames = connect_channel(bundle, key, saved["token"])
+                saved["token"] = None
+                secret_file(registration, saved)
+                while True:
+                    frames.send(respond(state, frames.receive()))
+            except ssl.SSLError:
+                raise  # A pin or TLS failure cannot be repaired by retrying.
+            except (OSError, ConnectionError):
+                time.sleep(0.25)
+            finally:
+                if frames:
+                    frames.close()
+    finally:
+        state.close()
+        client.close()
+        os.close(lock)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fd", type=int, required=True)
-    parser.add_argument("--state", type=Path, required=True)
+    parser.add_argument("--fd", type=int)
+    parser.add_argument("--state", type=Path)
+    parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--bundle", type=Path)
     options = parser.parse_args()
+    if options.remote:
+        if not options.bundle or options.fd is not None:
+            parser.error("--remote requires --bundle, without --fd")
+        remote(options)
+        return
+    if options.fd is None or options.state is None:
+        parser.error("local worker requires --fd and --state")
     pipe = socket.socket(fileno=options.fd)
-    client, lock = None, None
+    client, lock, state = None, None, None
     try:
         config = json.loads(os.environ.pop("BOSUN_BOOTSTRAP"))
         client, lock = identity(options.state, config)
+        state = WorkerState(options.state, client)
         transmit(pipe, {"ready": client.peer})
-        allowed = {"hello", "obj.read", "obj.write", "mail.send", "status.get", "approval.request", "approval.status"}
         while True:
             request = receive(pipe)
-            rid = request["id"]
-            try:
-                op, handle, args = request["op"], request["handle"], request["args"]
-                if op == "compute":
-                    result = compute(client, handle, args)
-                elif op in allowed:
-                    result = client.call(op, handle, args)
-                else:
-                    raise ValueError("unsupported worker operation")
-                transmit(pipe, {"re": rid, "result": result})
-            except PurserError as exc:
-                transmit(pipe, {"re": rid, "error": {"code": exc.code, "reason": exc.reason, "decision": exc.decision}})
-            except ReplyLost:
-                transmit(pipe, {"re": rid, "lost": True})
-            except (RecoveryRequired, ValueError) as exc:
-                transmit(pipe, {"re": rid, "paused": str(exc)})
+            transmit(pipe, respond(state, request))
     except (OSError, ConnectionError):
         pass
     finally:
+        if state:
+            state.close()
         if client:
             client.close()
         if lock is not None:

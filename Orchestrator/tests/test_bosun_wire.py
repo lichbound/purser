@@ -232,7 +232,7 @@ def test_bosun_worker_recovers_its_own_lost_enrollment_reply(tls_lab, tmp_path, 
         assert saved["key"].encode() not in command_line
         environment = Path(f"/proc/{worker.process.pid}/environ").read_bytes()
         assert b"must-stay-with-operator" not in environment
-        with pytest.raises(RecoveryRequired, match="unsupported worker operation"):
+        with pytest.raises(RecoveryRequired, match="worker has no assignment"):
             worker.call("approval.decide", "no-authority", {})
     finally:
         worker.close()

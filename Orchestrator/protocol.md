@@ -1,4 +1,4 @@
-# Bosun slice 2 protocol
+# Bosun slice 3 protocol
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
@@ -48,9 +48,42 @@ The launcher invites each worker with no operations or objects. Address, trusted
 
 Before enrolling, the worker saves its own generated key, expected peer, address, pin and pending code in its `identity.json`: mode 0600, atomic replacement, file and directory synchronization. A POSIX lock prevents two owners. The coordinator never opens that file; worker state stays outside its runtime tree. Successful enrollment clears the code. On restart, hello signed with the persisted key also proves enrollment whose reply was lost. Failed or uncertain authentication does not justify generating a new key.
 
-The local pipe uses the same bounded framing. Startup returns `{"ready":peer}`. Requests are `{"id","op","handle","args"}`; replies echo `re:id` and contain `result`, typed `error`, `lost:true` or `paused:string`. A broken or uncorrelated pipe closes before another command can consume a stale reply. Supported gateway calls are hello, read, write, mail, status and approval request/status. Human-decision calls are not exposed.
+Both transports use a shared request dispatcher. Local startup returns `{"ready":peer}`. Requests contain `id`, durable `command`, `context:{run,role,generation}`, `op`, `handle` and `args`; replies echo `re:id` and contain `result`, typed `error`, `lost:true` or `paused:string`. A broken or uncorrelated connection closes before another command can consume a stale reply. `hello` is available before assignment and grants no authority.
 
-`compute` is a local pipe operation, not a gateway operation. Arguments are `role`, exact input object/version pairs, `output`, expected output `base`, `read_handle`, optional write `idem`; the envelope handle is the narrow write handle. The worker computes, reads and writes inside its process and returns exactly `{object,version,digest}`. The coordinator verifies the exact published version, bytes, digest and advertised writer peer through its own Purser read.
+`assign` has `handle:null` and arguments `{run,role,generation,handles,inputs,output,base,idem,recipients,recipient,subject}`. The last three fields specify the permitted grant recipient set, intended delivery recipient (possibly requiring approval) and report subject. Handles are `{read,write}` for a compute role or `{read,send}` for the sender. Inputs are exact `[object,version]` pairs. Assignments are recorded in the worker's own synchronized SQLite database before acknowledgment.
+
+One worker state directory is bound to its first run/role. Only a higher generation can replace its assignment. A fresh equal/lower assignment is refused. Replaying the **same command ID and identical current assignment** returns its existing receipt, allowing acknowledgment-loss recovery; this does not accept a new equal-generation assignment. An old assignment receipt cannot rewind a later generation.
+
+Before accepting, the worker describes each handle through its own Purser session. Required operations must be present and no extras are allowed. Objects, writable objects, pins, endpoints, recipients and sender limits must fit the assignment. Supported read pins must exactly match assigned input versions. Baseline grants may lack pins, but worker-side reads still require the exact assigned object/version. No coordinator-supplied metadata substitutes for the gateway description.
+
+| Role | Permitted operations |
+|---|---|
+| Analysts, assembler | `obj.read` on the assigned read handle; `obj.write` on the assigned write handle |
+| Sender | `obj.read` on the read handle; `mail.send`, `approval.request`, `approval.status`, `status.get` on the send handle |
+
+All other operations are refused, including derive, revoke, invite and person decisions. Write object/base/ID and send recipient/input attachment/ID constraints are checked locally. Every operation must carry the current context and assigned handle. Worker command IDs bind exact content; the worker commits a sending record before a broker call and records its result plus decision/operation ID afterward. The append-only audit records assignments, attempts, outcomes and denials. Reads are audited locally; Purser intentionally does not journal each read, so those cannot all be corroborated against a gateway journal.
+
+`compute` is a Bosun operation, not a gateway operation. Arguments are `role`, exact input pairs, `output`, expected output `base`, `read_handle`, optional write `idem`; they must match the current assignment. The envelope handle is the assigned write handle. The worker computes, reads and writes inside its process and returns exactly `{object,version,digest}`. The coordinator verifies that version, bytes, digest and advertised writer peer through its own Purser read.
+
+## Outbound network channel
+
+The worker connects to Bosun on TLS 1.3, default port 8744, pinning the coordinator's DER SHA-256 certificate with the same strict client used for Purser. Windows demo forwarding is 8745 → 8744; Purser remains 8743 → 8742. Pins and private keys are separate for the two services.
+
+The coordinator writes a mode-0600 JSON bundle with `gateway_address`, `gateway_pin`, `invitation_code`, `channel_address`, `channel_pin`, `channel_token`, `peer`. The token contains 32 random bytes encoded as base64; only its hash is stored in the coordinator's channel registry. Pending tokens expire after 600 seconds by default. Reissue of an unconsumed channel token preserves its existing expiry. A registered peer cannot be replaced. Bundle copying is an operator action through a trusted route, never an argument containing the secret itself or a log dump.
+
+On each TLS connection, the server sends `{challenge:base64_32_random_bytes}`. The worker signs these exact ASCII bytes with its **separate channel Ed25519 key**:
+
+```text
+bosun-channel-v1\n<base64 challenge>\n<peer>\n
+```
+
+First registration sends `{peer,challenge,signature,public,token}`. The server verifies token hash, unused state, expiry, challenge equality and key possession, then atomically records the public key and burns the token. Later connections send only `{peer,challenge,signature}` and must match the stored key. A token-bearing replay is refused even if it presents the registered key. The server acknowledges `{authenticated:peer}`; authentication failures are generic.
+
+The worker persists its channel key before registration and probes ordinary key authentication first on reconnect. That recovers a first-registration acknowledgment lost after the server committed. It clears its persisted token after success. Losing worker state cannot enroll a replacement key under a consumed token or invitation; a new peer is required.
+
+After authentication, every frame in either direction is `{seq:positive_integer,message:object}`. Each direction starts at 1 and must advance by exactly one; connection sequences reset only after another fresh signed challenge. The message is the same request/reply used by the pipe. IDs correlate replies. The proxy restores the current assignment using its original stable assignment command before resuming operations on a new connection. Worker-side generation, role and grant checks remain the same on either transport.
+
+On a lost compute reply, the exact assignment and nested write ID can replay. The worker's own durable receipt and Purser's idempotency prevent another output version. Socket errors and 20-second idle reads cause reconnect with the existing channel key. No disconnect refunds authority or starts a new identity. The token expiry assumes a functioning coordinator host clock; the channel does not replace Purser's elapsed-time authority rules.
 
 ## Outbox and recovery
 

@@ -29,7 +29,7 @@ class Commands:
         row, created = self.ledger.command(cid, run, peer, method, request)
         if created:
             self.checkpoint("outbox", row)
-        replayable = method in {"read", "describe", "status", "approval_status", "revoke", "invite_cancel", "mail"}
+        replayable = method in {"read", "describe", "status", "approval_status", "revoke", "invite_cancel", "mail", "assign"}
         if method in {"derive", "invite"}:
             replayable = client.features.command_idem and bool(args.get("idem"))
         if method == "approval_request":
@@ -67,6 +67,8 @@ class Commands:
         self.ledger.outcome(cid, "sending")
         self.checkpoint("sending", row)
         try:
+            if hasattr(client, "set_command"):
+                client.set_command(cid)
             result = getattr(client, method)(handle, **args)
         except ReplyLost as exc:
             self.ledger.outcome(cid, "uncertain", error="reply lost")

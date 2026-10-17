@@ -92,6 +92,11 @@ class Workflow:
         if len(clients) != 5 or set(workers) != set(STEPS):
             raise ValueError("coordinator and four separately bound worker clients are required")
         self.commands = Commands(ledger, clients, checkpoint, observer=coordinator)
+        for client in workers.values():
+            if getattr(client, "process_worker", False):
+                saved = ledger.one("SELECT request FROM outbox WHERE peer=? AND method='assign' ORDER BY rowid DESC LIMIT 1", (client.peer,))
+                if saved:
+                    client.bind(json.loads(saved["request"])["args"])
 
     def create(self, run, report):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", run):
@@ -226,6 +231,7 @@ class Workflow:
         client = self.workers[role]
         base = self._call(run, role, generation, "output-base", self.coordinator, "read", root, {"object": output})
         if getattr(client, "process_worker", False):
+            self._assign_worker(run, role, generation, inputs, output, base["version"], handles)
             args = {"role": role, "inputs": inputs, "output": output, "base": base["version"],
                     "read_handle": handles["read"]}
             if client.features.write_idem:
@@ -260,6 +266,16 @@ class Workflow:
         if not self.submit(run, role, generation, proposed, base["version"]):
             raise RecoveryRequired("worker result was not verified")
 
+    def _assign_worker(self, run, role, generation, inputs, output, base, handles):
+        client = self.workers[role]
+        config = self._config(run)[1]
+        assignment = {"run": run, "role": role, "generation": generation, "handles": handles,
+            "inputs": inputs, "output": output, "base": base,
+            "idem": f"{run}:{role}:{generation}:" + ("mail" if role == "sender" else "write"),
+            "recipients": [config.grant_recipient], "recipient": config.recipient, "subject": config.subject}
+        client.bind(assignment)
+        self._call(run, role, generation, "assign", client, "assign", None, assignment, refresh=True)
+
     def submit(self, run, role, generation, artifact, base=1):
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name=?", (run, role))
         row, config = self._config(run)
@@ -292,6 +308,8 @@ class Workflow:
     def _send(self, run, generation, inputs, handles, config):
         client = self.workers["sender"]
         object, version = inputs[0]
+        if getattr(client, "process_worker", False):
+            self._assign_worker(run, "sender", generation, inputs, object, version, handles)
         report = self._call(run, "sender", generation, "read-report", client, "read",
                             handles["read"], {"object": object, "version": version})
         body = decode(report["data"])

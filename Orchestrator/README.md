@@ -1,8 +1,10 @@
-# Bosun — slice 2
+# Bosun — slice 3
 
 Bosun is an untrusted scheduling client of Purser. Two worker processes analyze separate inputs, a third assembles their exact output versions, and a fourth sends the report within a shared one-send allowance. Purser supplies identity, authority, durable versions, budgets, approvals and effect outcomes. All Bosun work remains under `Orchestrator/`.
 
-Slice 2 replaces in-process live worker clients with local subprocesses. Each worker creates and persists its own Ed25519 session key, enrolls through a Purser invitation, and connects to Purser over pinned TLS 1.3. The coordinator retains a peer name and a pipe proxy for each worker. It never opens worker identity files. Live `WireClient` objects are refused as workflow workers because they contain private keys.
+Workers retain their own Purser session keys and enforce durable assignments themselves. A coordinator cannot use the worker as a general relay for another handle, a stale generation or another role's operations. Each assignment is checked against actual `handle.describe` replies before acceptance. Computation and effect commands have worker-owned replay records and an audit history.
+
+Workers may use a local pipe or connect outward over Bosun's pinned TLS 1.3 channel. Remote workers use a separate channel key, registered by an expiring single-use token. Reconnect uses a fresh signed challenge, connection sequence numbers and correlated replies. The coordinator retains proxies and peer names, never worker private keys.
 
 Features come from authenticated `hello` replies. Unsupported fields remain locally refused. Recoverable issuance, writes and approval requests use stable command IDs; ambiguous baseline mutations still pause. Result verification checks published bytes, version, digest and, when advertised, `written_by.peer`. Approval delivery requires a delegating person in the authority chain and requester-budget protection.
 
@@ -23,7 +25,7 @@ The demo snapshot is test state. Crash recovery is tested with an independently 
 
 ## Live integration
 
-The live transport is a Python interface, exercised end to end against the real Purser process. There is no live provisioning CLI yet. Trusted setup supplies the coordinator's own session and a parent grant derived by a person who can approve exceptions:
+The live transport has a Python interface and the remote demo below. Trusted setup supplies the coordinator's own session and a parent grant derived by a person who can approve exceptions:
 
 ```python
 from bosun.ledger import Ledger
@@ -54,15 +56,77 @@ Workers execute the computation and their own reads/writes. The coordinator dura
 
 The parent must permit `derive`, `read`, `write`, `send`, the five objects and the granted recipient. For an exceptional recipient, a person above the coordinator needs sufficient source scope and budget. An operator-issued coordinator root alone cannot provide an approver.
 
+## Run the Mac worker
+
+This demo uses one remote analyst (`analyst_b`) and three local workers. The gateway is real Purser, but delivery goes to a local test receiver. The fixture's person-derived grant permits that delivery; this demo does not request Touch ID. The full test suite separately checks a real signed person approval and D23 budgets.
+
+| Listener | WSL port | Windows forwarding port | Purpose |
+|---|---|---|---|
+| Purser | 8742 | 8743 → 8742 | Worker enrollment, reads, writes and effects |
+| Bosun | 8744 | 8745 → 8744 | Assignments and results over Bosun's own authenticated channel |
+
+**1. Prepare the Mac first.** Copy `Orchestrator/bosun/` to `~/bosun-worker/bosun/`. Use Python **3.12 or newer with OpenSSL and TLS 1.3** (for example, the Python already installed for the Purser demo). macOS's built-in LibreSSL Python cannot meet Purser's TLS 1.3 requirement. From the directory containing `bosun/`:
+
+```bash
+cd ~/bosun-worker
+python3 -c 'import ssl,sys; print(sys.version); print(ssl.OPENSSL_VERSION); assert sys.version_info >= (3,12) and ssl.HAS_TLSv1_3'
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install 'cryptography>=41'
+```
+
+**2. In WSL, from `Orchestrator/`, start the operator's lab:**
+
+```bash
+python3 -m bosun.remote_demo lab
+```
+
+This is the documented equivalent of `gateway/device/demo_gateway.py` for the report objects. It starts Purser as a subprocess, creates a fixture person's delegation and saves only the coordinator's own configuration at `/tmp/bosun-remote-demo/lab/coordinator.json` (0600). It independently records received mail at `/tmp/bosun-remote-demo/lab/receiver.jsonl`. Stop an earlier Purser demo before using its port. The lab requires a fresh directory and refuses to reset existing identities; `--directory PATH` selects another one.
+
+**3. In two separate Windows PowerShell windows, from `Orchestrator/`:**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\forward.ps1 -ListenPort 8743 -TargetPort 8742
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\forward.ps1 -ListenPort 8745 -TargetPort 8744
+```
+
+This copy of the existing demo forwarder moves bytes; TLS stays end to end. If Windows asks, allow only the intended private network. The scripts print the PC's LAN addresses. Run these yourself; Bosun changes no firewall or WSL settings.
+
+**4. In another WSL terminal, from `Orchestrator/`:**
+
+```bash
+python3 -m bosun.remote_demo coordinator --public-host <PC-LAN-IP>
+```
+
+The coordinator uses the existing lab configuration; it starts nothing inside Purser. It starts Bosun on port 8744, prepares three local workers and prints the path `/tmp/bosun-remote-demo/bosun/analyst-b-bundle.json`, then waits for the Mac. The secret bundle contains the two endpoint addresses/pins, the gateway invitation code, a 32-byte one-time channel token and the expected peer name. Copy it through a trusted file-transfer route within **10 minutes**. Do not paste it in chat or logs. Do not copy `coordinator.json`, TLS private keys or local worker state to the Mac.
+
+**5. On the Mac, after copying the bundle:**
+
+```bash
+cd ~/bosun-worker
+source .venv/bin/activate
+chmod 600 ~/Downloads/analyst-b-bundle.json
+python -m bosun.worker --remote --bundle ~/Downloads/analyst-b-bundle.json
+```
+
+The worker saves its own keys, assignment and audit database under `~/.bosun/mac-report_analyst_b/`. Optional `--state DIRECTORY` chooses another private state directory. It enrolls with Purser and connects outward to Bosun, so no Mac listener or incoming port is needed. The PC prints `Report state: complete` and `Verified artifacts: 3`. The lab's receiver file should have one record. No real email is sent.
+
+**6. Stop the Mac worker, forwarders and lab with Ctrl-C.** The coordinator revokes its run grant when it exits. Retain worker state to reconnect to the same run; never discard it to try to reuse a consumed invitation. A worker that loses its state needs a new run/peer name, invitation and bundle. A fresh lab also needs fresh runtime directories and worker identities because its gateway pin changes.
+
+For another run, use a fresh lab `--directory`, pass its configuration with coordinator `--config`, choose a fresh coordinator `--directory` and `--run`, and use the corresponding fresh Mac state. Local worker state defaults to a sibling of the coordinator runtime, keeping worker keys outside that runtime tree.
+
 ## Limits
 
 - Process separation keeps worker keys out of coordinator-owned state, ledger and runtime files. It does not isolate hostile programs sharing an OS account. OS permissions, code integrity and trustworthy launch configuration remain assumptions; these workers are not sandboxed.
-- Workers launch locally. Their Purser connections already use the remote protocol; cross-machine launch and a secure replacement for the assignment pipe remain future work.
-- Feature omission means unsupported. Baseline grants cannot prevent reading another version of the same input. Ambiguous baseline issuance/write results require intervention.
+- Remote workers require operator transfer of the secret bundle and a reachable coordinator. Deployment discovery, automatic distribution and hostile-host confinement remain outside this demo.
+- Feature omission means unsupported. Baseline grants cannot pin versions at the broker, but an intact worker now refuses reads outside its assigned versions. Ambiguous baseline issuance/write results still require intervention.
 - A lost enrollment reply is recovered with the worker's persisted key. Lost worker state cannot be replaced through a consumed invitation. Worker or gateway failure pauses work; it does not mint a replacement identity.
 - With advertised lookup support, the coordinator corroborates delivery through its own authenticated Purser connection, rather than accepting a worker's claimed receipt. It validates the exact recorded effect. Accepted effects stay accepted after revocation; uncertain effects retain uncertainty and reservations. The baseline compatibility path lacks this independent receipt check and relies on the deterministic worker returning its gateway reply.
 - A person approves independently; Bosun polls `approval.status`. A used approval does not block recovery of the effect it authorized. D23 denies a second approved send when requester pools are exhausted, while still allowing the person to approve that request.
-- A compromised coordinator retains its ordinary source authority. Attribution identifies a writing peer, not its code or the correctness of its analysis. Broker-enforced generations, semantic report selection and attestation remain outside this slice.
+- A compromised coordinator retains its source authority and chooses assignments, including later generations. Worker policy limits role, grant width and current-assignment use; it cannot prove the assignment reflects the person's intent. Attribution identifies a peer, not its code or analytical correctness. Broker-enforced generations, signed task manifests and attestation remain outside this slice.
 
 ## Files and evidence
 
@@ -70,12 +134,16 @@ The parent must permit `derive`, `read`, `write`, `send`, the five objects and t
 |---|---|
 | `bosun/client.py` | Negotiated features, typed operations, pinned TLS, signatures, enrollment |
 | `bosun/transport.py`, `bosun/worker.py` | Key-free proxy, invitation launch, worker-owned durable identity and computation |
+| `bosun/assignments.py` | Worker-enforced roles, grant inspection, durable generations, command records and audit |
+| `bosun/channel.py`, `bosun/tls.py` | Outbound TLS channel, bootstrap, separate keys, replay protection and local certificates |
+| `bosun/remote_demo.py`, `bosun/lab.py`, `forward.ps1` | Operator lab, coordinator demo, Mac path and manual Windows forwarding |
 | `bosun/ledger.py`, `bosun/recovery.py` | Durable commands, exact replay and scoped outcome recovery |
 | `bosun/workflow.py` | Report graph, narrow assignments, result verification, approval wait and stop |
 | `bosun/fake.py`, `bosun/demo.py`, `bosun/cli.py` | Explicit simulated service and CLI |
 | [protocol.md](protocol.md) | Wire operations and local worker protocol |
 | [design.md](design.md) | State, trust and recovery argument |
-| [Slice 2 validation](reports/slice-2.md) | Tests, planted bugs, real-gateway profiles and Requests to Purser |
+| [Slice 3 validation](reports/slice-3.md) | Current evidence, channel threat model and Requests to Purser |
+| [Slice 2 validation](reports/slice-2.md) | Historical process/key-isolation evidence |
 | [Slice 1 validation](reports/first-slice.md) | Historical first-slice evidence |
 
 ```bash
@@ -87,6 +155,6 @@ Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/
 
 ## Requests to Purser
 
-There is no outstanding slice 2 wire-shape blocker against the current gateway. The approval-test wording differs from D23: a second approved **effect** is refused for budget at send commit; the second approval decision itself is permitted. Bosun follows the documented policy without changing it.
+There is no outstanding slice 3 protocol blocker. Bosun uses existing Purser operations and `handle.describe` metadata, including operations, objects, write scope, pins, recipients, endpoints, remaining sends and recipient cap.
 
-The baseline integration profile suppresses only the current server's `hello` feature list inside an isolated test process. It verifies legacy request shapes and conservative client behavior, not compatibility with a separately installed historical Purser binary.
+The baseline integration now uses Purser's official `--advertise none` option. It verifies conservative client behavior against the current broker; it does not claim compatibility with a separately installed historical binary.

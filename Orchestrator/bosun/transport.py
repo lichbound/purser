@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import secrets
 
 from .client import Features, Operations, PurserError, ReplyLost, receive, transmit
 from .recovery import Commands, RecoveryRequired
@@ -26,6 +27,18 @@ class WorkerProxy(Operations):
         self.process, self.pipe, self.peer = process, pipe, peer
         self.features = Features()
         self.serial, self.lock, self.vulnerabilities = 0, threading.Lock(), set(vulnerabilities)
+        self.assignment, self.command = None, None
+        self.connection_id = secrets.token_hex(12)
+
+    def bind(self, assignment):
+        self.assignment = assignment
+
+    def set_command(self, command):
+        self.command = command
+
+    def assign(self, handle=None, **assignment):
+        self.bind(assignment)
+        return self.call("assign", None, assignment)
 
     def call(self, op, handle, args):
         with self.lock:
@@ -35,8 +48,12 @@ class WorkerProxy(Operations):
         try:
             self.serial += 1
             rid = str(self.serial)
-            transmit(self.pipe, {"id": rid, "op": op, "handle": handle, "args": args})
-            reply = receive(self.pipe)
+            command, self.command = self.command or f"{self.connection_id}:{rid}", None
+            context = ({n: self.assignment[n] for n in ("run", "role", "generation")}
+                       if self.assignment else None)
+            self.send({"id": rid, "command": command, "context": context,
+                       "op": op, "handle": handle, "args": args})
+            reply = self.receive()
             if "pipe_correlation" not in self.vulnerabilities and reply.get("re") != rid:
                 raise ValueError("mismatched worker reply")
             if "error" in reply:
@@ -47,8 +64,15 @@ class WorkerProxy(Operations):
                 raise RecoveryRequired(reply["paused"])
             return reply["result"]
         except (OSError, ValueError, KeyError) as exc:
-            self.pipe.close()  # Never consume a delayed reply as another command's result.
+            if self.pipe:
+                self.pipe.close()  # Never consume a delayed reply as another command's result.
             raise ReplyLost("worker pipe reply lost") from exc
+
+    def send(self, request):
+        transmit(self.pipe, request)
+
+    def receive(self):
+        return receive(self.pipe)
 
     def compute(self, handle, **args):
         return self.call("compute", handle, args)
@@ -91,7 +115,7 @@ def start_worker(state_directory, address, pin, peer, code=None):
         raise
 
 
-def launch_workers(ledger, coordinator, run, parent, worker_directory):
+def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STEPS):
     """Resume the same four identities; no worker key is loaded by this process.
 
     Worker state must be outside the coordinator's runtime tree. Codes travel
@@ -105,7 +129,9 @@ def launch_workers(ledger, coordinator, run, parent, worker_directory):
     commands = Commands(ledger, {coordinator.peer: coordinator})
     workers = {}
     try:
-        for role in STEPS:
+        for role in roles:
+            if role not in STEPS:
+                raise ValueError("unknown worker role")
             peer = f"{run}_{role}"
             cid = f"{run}:{role}:0:invite"
             row = ledger.one("SELECT request FROM outbox WHERE id=?", (cid,))

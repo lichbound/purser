@@ -45,17 +45,14 @@ def real_gateway(tmp_path, request):
     control.settimeout(15)
     entry = [sys.executable, "-m", "purser.broker_server"]
     if request.param == "baseline":
-        # A real broker with only its hello advertisement suppressed. Its checks
-        # still run. This tests legacy request shapes, not a historical binary.
-        entry = [sys.executable, "-c", "import runpy; m=runpy.run_module('purser.broker_server', alter_sys=True); "
-                 "m['main'].__globals__['FEATURES']=(); m['main']()"]
+        entry += ["--advertise", "none"]
     process = subprocess.Popen([*entry, "--root", str(root),
         "--control-fd", str(child.fileno()), "--remote", "--clock", "real", "--tls-cert", str(cert_path),
         "--tls-key", str(key_path)], cwd=gateway, pass_fds=(child.fileno(),),
         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     child.close()
     clients, workers, receiver = [], {}, None
-    serial = 0
+    serial, events = 0, []
 
     def command(op, fd=None, **args):
         nonlocal serial
@@ -64,6 +61,9 @@ def real_gateway(tmp_path, request):
         if fd is not None:
             socket.send_fds(control, [b"F"], [fd])
         reply = receive(control)
+        while "event" in reply:
+            events.append(reply)
+            reply = receive(control)
         assert reply.get("ok"), reply
         return reply["result"]
 
@@ -124,7 +124,7 @@ def real_gateway(tmp_path, request):
             "recipients": ["accountant@example.test"], "expires_in": 1100})["handle"]
         yield {"profile": request.param, "command": command, "root": root, "clients": by_peer,
                "parent": parent, "person_root": person_root, "person_key": person_key,
-               "receiver_log": receiver_log, "workers": workers}
+               "receiver_log": receiver_log, "workers": workers, "control": control, "events": events}
     finally:
         for worker in workers.values():
             worker.close()
@@ -227,12 +227,22 @@ def test_bosun_report_against_real_gateway_process(tmp_path, real_gateway):
             assert workflow.advance("real-test")["state"] == "complete"
             handle = json.loads(ledger.one("SELECT handles FROM attempts WHERE step='sender'")["handles"])["send"]
             sender = workers["sender"]
-            second = sender.approval_request(handle, "mail.send", {"to": [recipient], "subject": "second", "body": "second"}, idem="second-approval")
-            assert approve(second["approval"])["status"] == "approved"
-            with pytest.raises(PurserError, match="budget_exhausted"):
-                sender.mail(handle, to=[recipient], subject="second", body="second",
-                            idem="second-delivery", approval=second["approval"])
-            assert sender.approval_status(handle, second["approval"])["status"] == "approved"
+            # Independent hostile gateway probe, outside coordinator state.
+            # The assigned worker now refuses a second logical effect locally.
+            with pytest.raises(RecoveryRequired):
+                sender.approval_request(handle, "mail.send", {"to": [recipient], "subject": "second", "body": "second"}, idem="second-approval")
+            saved = json.loads((tmp_path / "workers" / "sender" / "identity.json").read_text())
+            probe = WireClient(saved["address"], saved["pin"], saved["peer"], decode(saved["key"]))
+            try:
+                probe.negotiate()
+                second = probe.approval_request(handle, "mail.send", {"to": [recipient], "subject": "second", "body": "second"}, idem="second-approval")
+                assert approve(second["approval"])["status"] == "approved"
+                with pytest.raises(PurserError, match="budget_exhausted"):
+                    probe.mail(handle, to=[recipient], subject="second", body="second",
+                               idem="second-delivery", approval=second["approval"])
+                assert probe.approval_status(handle, second["approval"])["status"] == "approved"
+            finally:
+                probe.close()
             assert sender.approval_status(handle, aid)["status"] == "used"
         else:
             assert result["state"] == "complete"

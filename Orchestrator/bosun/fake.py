@@ -177,6 +177,8 @@ class FakePurser:
                 if self.grants[token]["expires"] <= self.now:
                     status = "expired"
             return {"ops": g["ops"], "objects": g["objects"], "recipients": g["recipients"],
+                    "endpoints": [], "writes": list(set(g["writes"] or g["objects"]) - set(g["pins"])) if "write" in g["ops"] else [],
+                    "pins": g["pins"], "max_recipients": g["max_recipients"],
                     "expires_in": max(0, min(self.grants[h]["expires"] for h in self.chain(handle)) - self.now),
                     "sends_left": min(self.pools[p]["limit"] - self.pools[p]["spent"]
                                       - self.pools[p]["reserved"] for p in g["pools"]),
