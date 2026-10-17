@@ -263,7 +263,7 @@ class BrokerServer:
                  remote: bool = False, tls: ssl.SSLContext | None = None,
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
                  certificate_sha256: str | None = None, real_clock: bool = False,
-                 http_timeout: float = 5.0):
+                 http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES):
         self.control = control
         self._control_send = threading.Lock()
         self.receiver = RemoteReceiver(ack_timeout)
@@ -285,6 +285,9 @@ class BrokerServer:
         self.running = True
         self.tls = tls  # remote connections are TLS when set
         self.certificate_sha256 = certificate_sha256
+        # What `hello` lists. Only the list: nothing is switched off. For testing
+        # clients against what an older or more limited gateway would advertise.
+        self.advertise = tuple(advertise)
         self.pairing: dict | None = None  # one open pairing window at a time
         self._pairing_lock = threading.Lock()
         self.listener = None
@@ -730,7 +733,7 @@ class BrokerServer:
     def _dispatch(self, peer: Peer, name: str, op: str, handle, a: dict) -> dict:
         b = self.broker
         if op == "hello":
-            return {"peer": name, "protocol": VERSION, "features": list(FEATURES)}
+            return {"peer": name, "protocol": VERSION, "features": list(self.advertise)}
         if op == "device.list":
             return b.device_list(name, peer.device)
         if op == "person.challenge":
@@ -817,6 +820,17 @@ class BrokerServer:
         raise Malformed("schema")
 
 
+def parse_advertise(text: str) -> tuple[str, ...]:
+    if text == "all":
+        return FEATURES
+    if text == "none":
+        return ()
+    chosen = tuple(f for f in text.split(",") if f)
+    if unknown := set(chosen) - set(FEATURES):
+        raise SystemExit(f"unknown features to advertise: {sorted(unknown)}")
+    return chosen
+
+
 def _person_proof(a: dict) -> tuple[bytes | None, dict | None]:
     """An Ed25519 `signature`, or a `passkey` assertion, from a person's device."""
     signature = base64.b64decode(a["signature"], validate=True) if "signature" in a else None
@@ -839,11 +853,14 @@ def main() -> None:
     ap.add_argument("--remote", action="store_true")
     ap.add_argument("--clock", choices=("virtual", "real"), default="virtual")
     ap.add_argument("--http-timeout", type=float, default=5.0)
+    ap.add_argument("--advertise", default="all",
+                    help="features hello lists: all, none, or a comma list (nothing is disabled)")
     ap.add_argument("--remote-host", default="127.0.0.1")
     ap.add_argument("--remote-port", type=int, default=0)
     ap.add_argument("--tls-cert", type=Path)
     ap.add_argument("--tls-key", type=Path)
     args = ap.parse_args()
+    advertise = parse_advertise(args.advertise)  # before anything opens: a typo fails fast
     tls = None
     if args.tls_cert:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -857,7 +874,8 @@ def main() -> None:
     vulns = [v for v in args.vulns.split(",") if v]
     BrokerServer(control, args.root, vulns, args.ack_timeout, args.remote, tls,
                  args.remote_host, args.remote_port, fingerprint,
-                 args.clock == "real", args.http_timeout).serve_forever()
+                 args.clock == "real", args.http_timeout,
+                 advertise).serve_forever()
 
 
 if __name__ == "__main__":

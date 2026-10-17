@@ -265,7 +265,7 @@ The broker reads the result back in full: recipients, sender, subject, one body 
 
 ## Control channel (harness to broker)
 
-The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, `--ack-timeout SECONDS`, `--clock virtual|real`, and `--http-timeout SECONDS` (default 5). Tests use the virtual clock, which moves only on `clock.advance`. A gateway left running uses `real` (see "Elapsed time" below). The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
+The broker is started with an inherited control socket (`--control-fd`) and the options `--root DIR`, `--vulns a,b`, `--ack-timeout SECONDS`, `--clock virtual|real`, `--http-timeout SECONDS` (default 5), and `--advertise all|none|a,b,c`. `--advertise` changes only what `hello` lists, never what the gateway does. It's for testing a client against what a more limited gateway would advertise; an unknown feature name stops startup. Tests use the virtual clock, which moves only on `clock.advance`. A gateway left running uses `real` (see "Elapsed time" below). The control channel is trusted test infrastructure. It stands in for the owner, the clock, and the test's ability to pause the broker.
 
 Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error"}`. Events are `{"event": "paused", "point", "peer", "target"}` and can arrive between replies.
 
