@@ -1,4 +1,16 @@
-# Bosun slice 3 design
+# Bosun design through slice 4
+
+## Slice 4 scheduling and evidence
+
+`timing.py` owns HTTP (90 s), effect-reply (180 s), and worker-reply (1,200 s) waits, retry pauses, duration estimates and the 3,600 s run cap. Import-time checks enforce the wait order and coverage of an eight-call analyst. The operator lab derives source duration and total send allowance from the workload. The run grant includes sequential analysts, assembly, sending, approval and setup margin. Each assignment receives a fresh lifetime check through the worker's authenticated session before acceptance. Relative issuance bounds are frozen in the durable outbox; replay never recomputes an expiry into a changed request.
+
+Each analyst step derives one coordinator-owned `derive,http` pool from the source, with `model_calls` sends. Its generations derive `http` grants from that pool. This sibling branch preserves the report's separate one-send pool and is revoked explicitly at stop, including an issuance whose reply was lost. Replacement revokes only generation grants, retaining the step pool and its consumption.
+
+Recoverable pauses carry an explicit worker retry hint, not a string-matching policy. The hint is a claim, not settlement evidence. The coordinator fences old grants, queries every model call and publication slot for all generations, and refuses to advance generation if any effect remains unresolved or cannot be inspected. The single automatic replacement marker and generation transition commit together. Manual replacements remain bounded by three generations. Superseded commands retain their original request/ID and cannot re-enter the replay queue. The sender stays unreplaceable; a successor consuming a result closes replacement.
+
+Before automatic replacement, a gateway-confirmed publication whose worker reply was lost is read and independently verified. Its artifact and recovered compute receipt commit together in the original generation, preserving its effect identity and avoiding another output version. Recovery first checks for an already settled publication without changing its assignment. If replacement is still needed, it checks again after revocation so a racing old publication cannot slip between inspection and generation advancement.
+
+`inspect.py` opens Bosun SQLite in read-only mode, needs only the coordinator's own session, and calls hello, describe and status. Delegation recorded by the coordinator, input selections, pauses and verification records are labeled ledger evidence; saved worker descriptions are labeled worker-reported and potentially stale. Gateway status queries supply accepted effects, published writes and unresolved reservations, including after revocation. Writer attribution is retained from the coordinator's successful exact-version read. The inspector cannot independently describe a worker-owned grant, enumerate ancestors above its source, or discover arbitrary unassigned operation IDs. These are explicit protocol limits. Old ledgers without the additive pause/attribution tables remain readable.
 
 Bosun stores scheduling facts and uses ordinary Purser grants. This authorized client implementation differs from note 64's proposed broker workflow contract. It does not claim equivalent protection against a compromised coordinator.
 

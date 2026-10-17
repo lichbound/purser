@@ -9,7 +9,9 @@ from .client import PurserError, ReplyLost
 
 
 class RecoveryRequired(RuntimeError):
-    pass
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class Commands:
@@ -72,7 +74,7 @@ class Commands:
             result = getattr(client, method)(handle, **args)
         except ReplyLost as exc:
             self.ledger.outcome(cid, "uncertain", error="reply lost")
-            raise RecoveryRequired(f"{method}: outcome unknown") from exc
+            raise RecoveryRequired(f"{method}: outcome unknown", retryable=method == "compute") from exc
         except PurserError as exc:
             if unknown and method in {"mail", "write", "compute"}:
                 self.ledger.outcome(cid, "needs_reconciliation", error=str(exc))

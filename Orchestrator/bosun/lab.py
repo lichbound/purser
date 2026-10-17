@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from .channel import secret_file
 from .client import encode, receive, transmit
 from .tls import certificate
+from .timing import HTTP_SECONDS, RUN_CAP, run_seconds
 
 
 OBJECTS = ["input-a", "input-b", "draft-a", "draft-b", "report"]
@@ -52,8 +53,10 @@ def model_settings(path):
     # An agent needs at least a turn to read and one to finish: fewer than 2 means the old
     # one-call default, so use the agent's default instead.
     calls = int(cfg.get("calls", 4))
+    calls = calls if calls >= 2 else 4
+    run_seconds(calls)  # Reject impossible work before starting the gateway.
     return {"origin": base, "key": cfg["api_key"], "endpoint": endpoint,
-            "calls": calls if calls >= 2 else 4}
+            "calls": calls}
 SUBJECT = "Purser + Bosun: your report"
 
 
@@ -70,6 +73,11 @@ class DemoLab:
     def __init__(self, directory, gateway, port=8742, *, smtp_config=None, person=None,
                  announce=print, pair_timeout=300, model_config=None, on_pairing=None):
         self.on_pairing = on_pairing  # called with (code, fingerprint) when the window opens
+        model = model_settings(model_config) if model_config else None
+        duration = run_seconds(model["calls"] if model else 0)
+        self.parent_seconds = min(RUN_CAP - 5, duration + 600)
+        self.source_seconds = min(RUN_CAP, duration + 900)
+        self.effect_limit = 2 * model["calls"] + 1 if model else 1
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         config_path = self.directory / "coordinator.json"
@@ -87,7 +95,7 @@ class DemoLab:
             *(["--smtp-config", str(smtp_config)] if smtp_config else []),
             # A thinking model can take well over the HTTP tool's default 5 s to answer;
             # past the timeout a call is uncertain (it may have run, and been charged).
-            *(["--http-timeout", "90"] if model_config else [])], cwd=gateway,
+            *(["--http-timeout", str(HTTP_SECONDS)] if model_config else [])], cwd=gateway,
             pass_fds=(child.fileno(),), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         child.close()
         try:
@@ -97,7 +105,6 @@ class DemoLab:
             receiving.close()
             self.thread = threading.Thread(target=self._receive_mail, daemon=True)
             self.thread.start()
-            model = model_settings(model_config) if model_config else None
             inputs = NOTES if model else {"input-a": b"first input", "input-b": b"second input"}
             self.objects = OBJECTS + (list(EXTRA_A + EXTRA_B) if model else [])
             for object, data in {**inputs, "draft-a": b"", "draft-b": b"", "report": b""}.items():
@@ -122,7 +129,7 @@ class DemoLab:
             fixture_endpoints = [model["endpoint"]] if model else []
             source = self.command("issue_root", holder="demo-person", ops=fixture_ops,
                 objects=self.objects, recipients=["accountant@example.test"],
-                endpoints=fixture_endpoints, expires_in=3600, pools={"demo-source": 10})["handle"]
+                endpoints=fixture_endpoints, expires_in=self.source_seconds, pools={"demo-source": self.effect_limit})["handle"]
             person, attached = socket.socketpair()
             self.command("peer.attach", fd=attached.fileno(), peer="demo-person")
             attached.close()
@@ -131,7 +138,7 @@ class DemoLab:
                     "args": {"for": "coordinator", "ops": fixture_ops,
                         "objects": self.objects,
                         "recipients": ["accountant@example.test"], "endpoints": fixture_endpoints,
-                        "expires_in": 3000, "idem": "demo-coordinator"}})
+                        "expires_in": self.parent_seconds, "idem": "demo-coordinator"}})
                 reply = receive(person)
                 if not reply["ok"]:
                     raise RuntimeError("demo delegation refused")
@@ -158,8 +165,8 @@ class DemoLab:
         ops = ["derive", "read", "write", "send"] + (["http"] if model else [])
         endpoints = [model["endpoint"]] if model else []
         source = self.command("issue_root", holder=person, ops=ops, objects=self.objects,
-            recipients=sorted({sender, inbox}), endpoints=endpoints, expires_in=3600,
-            pools={person + "-effects": 10})["handle"]
+            recipients=sorted({sender, inbox}), endpoints=endpoints, expires_in=self.source_seconds,
+            pools={person + "-effects": self.effect_limit})["handle"]
         window = self.command("pair.open", peer=person)
         fp = window["certificate_sha256"]
         if self.on_pairing:
@@ -185,7 +192,7 @@ class DemoLab:
         try:
             transmit(local, {"v": 1, "id": "setup", "op": "handle.derive", "handle": source,
                 "args": {"for": "coordinator", "ops": ops, "objects": self.objects,
-                    "recipients": [sender], "endpoints": endpoints, "expires_in": 3000,
+                    "recipients": [sender], "endpoints": endpoints, "expires_in": self.parent_seconds,
                     "idem": "demo-coordinator"}})
             reply = receive(local)
             if not reply["ok"]:

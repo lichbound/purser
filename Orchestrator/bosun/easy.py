@@ -123,7 +123,7 @@ def main() -> int:
             config=lab.config_path, directory=base / "bosun", worker_directory=None,
             public_host=host, gateway_public_port=args.gateway_public_port,
             channel_public_port=args.channel_public_port, port=8744,
-            timeout=900, run=run, bundle_copy=share / "bundle.json")
+            timeout=None, run=run, bundle_copy=share / "bundle.json")
         result = coordinate(options)
         say("Done: check your inbox." if result == 0 else "The run didn't complete; see above.")
         return result

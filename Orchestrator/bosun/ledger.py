@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS artifacts (
  run TEXT NOT NULL, step TEXT NOT NULL, generation INTEGER NOT NULL,
  object TEXT NOT NULL, version INTEGER NOT NULL, digest TEXT NOT NULL,
  PRIMARY KEY(run, step, generation));
+CREATE TABLE IF NOT EXISTS pauses (
+ run TEXT NOT NULL, step TEXT NOT NULL, generation INTEGER NOT NULL,
+ reason TEXT NOT NULL, automatic INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(run, step, generation));
+CREATE TABLE IF NOT EXISTS artifact_evidence (
+ run TEXT NOT NULL, step TEXT NOT NULL, generation INTEGER NOT NULL,
+ written_by TEXT, PRIMARY KEY(run, step, generation));
 """
 
 
@@ -96,6 +103,9 @@ class Ledger:
     def all(self, sql, args=()):
         return [dict(row) for row in self.db.execute(sql, args)]
 
+    def has_table(self, name):
+        return self.one("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)) is not None
+
     def command(self, cid, run, peer, method, request):
         text = canonical(request)
         with self.transaction() as db:
@@ -123,4 +133,5 @@ class Ledger:
         row["steps"] = self.all("SELECT name,state,generation,effect,approval FROM steps WHERE run=? ORDER BY rowid", (run,))
         row["artifacts"] = self.all("SELECT step,generation,object,version,digest FROM artifacts WHERE run=?", (run,))
         row["commands"] = self.all("SELECT id,method,state,error FROM outbox WHERE run=?", (run,))
+        row["pauses"] = self.all("SELECT step,generation,reason,automatic FROM pauses WHERE run=? ORDER BY rowid", (run,)) if self.has_table("pauses") else []
         return row

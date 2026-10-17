@@ -7,19 +7,21 @@ import json
 import re
 from dataclasses import asdict, dataclass
 
-from .client import PurserError, Unsupported, WireClient, canonical, decode, encode
+from .client import PurserError, ReplyLost, Unsupported, WireClient, canonical, decode, encode
 from .recovery import Commands, RecoveryRequired
+from .timing import MAX_MODEL_CALLS, RUN_CAP, run_seconds, step_seconds
 
 STEPS = ("analyst_a", "analyst_b", "assembler", "sender")
 DEPENDENCIES = {"analyst_a": (), "analyst_b": (),
                 "assembler": ("analyst_a", "analyst_b"), "sender": ("assembler",)}
 MAX_BYTES = 65_536
 MAX_ATTEMPTS = 3
-GRANT_SECONDS = 600
+GRANT_SECONDS = RUN_CAP
 GRANT_MARGIN = 5
-MAX_MODEL_CALLS = 8
 ANALYSTS = ("analyst_a", "analyst_b")
-VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt"})
+VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt",
+    "assignment_lifetime", "model_allowance", "recovery_uncertain", "automatic_limit",
+    "attempt_limit", "effect_identity", "consumed_result"})
 
 
 def digest(data):
@@ -73,7 +75,8 @@ class Report:
             raise ValueError("a preauthorized coordinator grant is required")
         if self.model_endpoint and (not self.model_endpoint.startswith("POST ")
                                     or not 1 <= self.model_calls <= MAX_MODEL_CALLS):
-            raise ValueError("a model endpoint is 'POST <url>', with 1-5 calls")
+            raise ValueError("a model endpoint is 'POST <url>', with 1-8 calls")
+        run_seconds(self.model_calls if self.model_endpoint else 0)
 
 
 class Job:
@@ -135,6 +138,16 @@ class Workflow:
 
     def _call(self, run, role, generation, tag, client, method, handle, args, refresh=False):
         cid = f"{run}:{role}:{generation}:{tag}"
+        if method == "derive":
+            saved = self.ledger.one("SELECT request FROM outbox WHERE id=?", (cid,))
+            if saved:
+                request = json.loads(saved["request"])
+                # Freeze issuance bounds before transmission, including its
+                # relative lifetime. Recovery must replay that exact request.
+                stable = lambda value: {k: v for k, v in value.items() if k not in {"expires_in", "idem"}}
+                if request["handle"] != handle or stable(request["args"]) != stable(args):
+                    raise ValueError("issuance command changed")
+                args = request["args"]
         if "durable_outbox" in self.vulnerabilities:
             return getattr(client, method)(handle, **args)
         return self.commands.execute(cid, run, client.peer, method, handle, args, refresh)
@@ -151,7 +164,8 @@ class Workflow:
             return row["handle"]
         described = self._call(run, "run", 0, "describe", self.coordinator,
                                "describe", config.parent, {})
-        remaining = grant_seconds(described["expires_in"])
+        remaining = min(run_seconds(config.model_calls if config.model_endpoint else 0),
+                        grant_seconds(described["expires_in"]))
         bounds = {"for": self.coordinator.peer, "ops": ["derive", "read", "write", "send"],
                   "objects": config.objects(),
                   "recipients": [config.grant_recipient], "expires_in": remaining,
@@ -180,7 +194,7 @@ class Workflow:
         client = self.workers[role]
         row = self.ledger.one("SELECT * FROM attempts WHERE run=? AND step=? AND generation=?", (run, role, generation))
         handles = json.loads(row["handles"])
-        described = self._call(run, role, generation, "parent-limits", self.coordinator, "describe", root, {})
+        described = self._call(run, role, generation, "parent-limits", self.coordinator, "describe", root, {}, refresh=True)
         common = {"for": client.peer, "expires_in": grant_seconds(described["expires_in"])}
         roles = {"read": {**common, "ops": ["read"], "objects": [o for o, v in inputs]}}
         if self.coordinator.features.object_views:
@@ -203,7 +217,17 @@ class Workflow:
                               "endpoints": [config.model_endpoint], "max_sends": config.model_calls}
         for kind, bounds in roles.items():
             if kind not in handles:
-                source = config.parent if kind == "model" else root
+                source = root
+                if kind == "model":
+                    source = config.parent
+                    if "model_allowance" not in self.vulnerabilities:
+                        # One durable pool for the logical step, shared by every generation.
+                        limits = self.coordinator.describe(config.parent)
+                        pool = self._call(run, role, 0, "model-allowance", self.coordinator, "derive", config.parent,
+                            {"for": self.coordinator.peer, "ops": ["derive", "http"], "objects": [],
+                             "endpoints": [config.model_endpoint], "max_sends": config.model_calls,
+                             "expires_in": grant_seconds(limits["expires_in"])})
+                        source = pool["handle"]
                 got = self._call(run, role, generation, "grant-" + kind, self.coordinator, "derive", source, bounds)
                 handles[kind] = got["handle"]
                 with self.ledger.transaction() as db:
@@ -212,7 +236,51 @@ class Workflow:
                     db.execute("UPDATE steps SET state='assigned' WHERE run=? AND name=?", (run, role))
         return handles
 
+    def _fits(self, run, role, generation, handles, config):
+        if "assignment_lifetime" in self.vulnerabilities:
+            return
+        if role == "sender":
+            sent = self.ledger.one("SELECT state FROM outbox WHERE id=?", (f"{run}:sender:{generation}:mail",))
+            if sent and sent["state"] in {"sending", "uncertain", "needs_reconciliation", "done"}:
+                return  # Outcome lookup must still work after authority ends.
+        needed = step_seconds(role, config.model_calls if config.model_endpoint else 0)
+        for kind, handle in handles.items():
+            limits = self._call(run, role, generation, "current-" + kind, self.workers[role],
+                                "describe", handle, {}, refresh=True)
+            if limits["status"] != "active" or limits["expires_in"] < needed:
+                raise RecoveryRequired(f"{role} may need {needed} s; its {kind} grant has "
+                                       f"{limits['expires_in']:.0f} s left ({limits['status']})")
+            if kind == "model" and limits.get("sends_left") == 0:
+                pause = self.ledger.one("SELECT reason FROM pauses WHERE run=? AND step=? ORDER BY generation DESC LIMIT 1", (run, role))
+                raise RecoveryRequired(pause["reason"] if pause else f"{role}: shared model allowance exhausted")
+
     def advance(self, run):
+        # One automatic replacement per step, durable across controller restarts.
+        while True:
+            result = self._advance(run)
+            if result["state"] != "paused" or not getattr(self, "recoverable", None):
+                return result
+            role, generation = self.recoverable
+            try:
+                if self._recover_publication(run, role, generation):
+                    continue
+            except RecoveryRequired as exc:
+                self.last_pause += f"; recovery blocked: {exc}"
+                return result
+            used = self.ledger.one("SELECT count(*) AS n FROM pauses WHERE run=? AND step=? AND automatic=1", (run, role))["n"]
+            if used and "automatic_limit" not in self.vulnerabilities:
+                return result
+            try:
+                replaced = self.replace(run, role, automatic=True)
+            except (ValueError, RecoveryRequired, Unsupported) as exc:
+                self.last_pause += f"; replacement blocked: {exc}"
+                return self.ledger.summary(run)
+            if replaced:
+                print(f"Replaced {role} generation {generation}: {self.last_pause}", flush=True)
+
+    def _advance(self, run):
+        self.recoverable = None
+        role, generation = "run", 0
         row, config = self._config(run)
         if row["state"] in {"stopped", "complete", "failed"}:
             return self.ledger.summary(run)
@@ -232,6 +300,7 @@ class Workflow:
                 inputs, output = self._inputs_output(run, role, config)
                 generation = step["generation"]
                 handles = self._handles(run, role, generation, inputs, output, root)
+                self._fits(run, role, generation, handles, config)
                 with self.ledger.transaction() as db:
                     db.execute("UPDATE steps SET state='running' WHERE run=? AND name=?", (run, role))
                     db.execute("UPDATE attempts SET state='running' WHERE run=? AND step=? AND generation=?",
@@ -246,6 +315,11 @@ class Workflow:
             self.last_pause = str(exc)  # why, for the person watching (the ledger keeps state)
             with self.ledger.transaction() as db:
                 db.execute("UPDATE runs SET state='paused' WHERE id=?", (run,))
+                db.execute("INSERT INTO pauses(run,step,generation,reason) VALUES(?,?,?,?) "
+                           "ON CONFLICT(run,step,generation) DO UPDATE SET reason=excluded.reason",
+                           (run, role, generation, str(exc)))
+            if role in STEPS[:-1] and getattr(exc, "retryable", False):
+                self.recoverable = role, generation
         except PurserError:
             with self.ledger.transaction() as db:
                 db.execute("UPDATE runs SET state='failed' WHERE id=?", (run,))
@@ -303,13 +377,14 @@ class Workflow:
         client.bind(assignment)
         self._call(run, role, generation, "assign", client, "assign", None, assignment, refresh=True)
 
-    def submit(self, run, role, generation, artifact, base=1):
+    def submit(self, run, role, generation, artifact, base=1, *, recovered_command=None):
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name=?", (run, role))
         row, config = self._config(run)
         if row["state"] in {"stopped", "stopping"}:
             return False
         if "generation" not in self.vulnerabilities and step["generation"] != generation:
             return False
+        actual = None
         if "result_check" not in self.vulnerabilities:
             if not isinstance(artifact, dict) or set(artifact) != {"object", "version", "digest"}:
                 return False
@@ -327,9 +402,58 @@ class Workflow:
         with self.ledger.transaction() as db:
             db.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?,?,?)",
                        (run, role, generation, artifact["object"], artifact["version"], artifact["digest"]))
+            if actual is not None:
+                db.execute("INSERT OR REPLACE INTO artifact_evidence VALUES (?,?,?,?)",
+                           (run, role, generation, canonical(actual.get("written_by"))))
             db.execute("UPDATE steps SET state='result_available' WHERE run=? AND name=?", (run, role))
             db.execute("UPDATE attempts SET state='result_available' WHERE run=? AND step=? AND generation=?",
                        (run, role, generation))
+            if recovered_command:
+                db.execute("UPDATE outbox SET state='done',reply=?,error=NULL WHERE id=?",
+                           (canonical(artifact), recovered_command))
+        return True
+
+    def _recover_publication(self, run, role, generation):
+        """Recover a settled compute reply without publishing another version."""
+        if not self.coordinator.features.status_by_idem:
+            return False
+        cid = f"{run}:{role}:{generation}:compute"
+        command = self.ledger.one("SELECT * FROM outbox WHERE id=?", (cid,))
+        if not command or command["state"] not in {"sending", "uncertain", "needs_reconciliation"}:
+            return False
+        args = json.loads(command["request"])["args"]
+        if not args.get("idem"):
+            return False
+        row, config = self._config(run)
+        try:
+            entries = self.coordinator.status(config.parent, idem=args["idem"])["entries"]
+        except PurserError as exc:
+            if exc.reason == "unknown_decision":
+                return False
+            raise RecoveryRequired("published result lookup unavailable") from exc
+        except ReplyLost as exc:
+            raise RecoveryRequired("published result lookup unavailable") from exc
+        head = next((e for e in entries if e.get("kind") == "write"), None)
+        if not head:
+            return False
+        outcomes = [e for e in entries if e.get("kind") == "outcome" and e.get("decision") == head["id"]]
+        if not outcomes or outcomes[-1].get("status") != "published":
+            return False
+        from .inspect import effect_evidence
+        evidence = effect_evidence(self.ledger, self.coordinator, run, role)
+        if evidence["unresolved"] or evidence["unavailable"]:
+            return False
+        if head.get("peer") != self.workers[role].peer or head.get("object") != args["output"]:
+            raise RecoveryRequired("publication does not identify this worker's output")
+        version = outcomes[-1].get("version", head.get("version"))
+        try:
+            actual = self.coordinator.read(row["handle"], args["output"], version)
+        except (PurserError, ReplyLost) as exc:
+            raise RecoveryRequired("settled publication requires verification before proceeding") from exc
+        proposed = {"object": args["output"], "version": version, "digest": digest(decode(actual["data"]))}
+        if not self.submit(run, role, generation, proposed, args["base"], recovered_command=cid):
+            raise RecoveryRequired("settled publication failed verification")
+        print(f"Recovered {role} generation {generation}: Purser confirmed the existing publication", flush=True)
         return True
 
     def _send(self, run, generation, inputs, handles, config):
@@ -402,7 +526,7 @@ class Workflow:
     def stop(self, run):
         row, _ = self._config(run)
         if row["state"] == "stopped":
-            return self.ledger.summary(run)
+            return self._stopped_summary(run)
         with self.ledger.transaction() as db:
             db.execute("UPDATE runs SET state='stopping' WHERE id=?", (run,))
         root = row["handle"]
@@ -425,10 +549,19 @@ class Workflow:
             if model:
                 self._call(run, attempt["step"], attempt["generation"], "stop-model", self.coordinator,
                            "revoke", model, {})
+        # Recover issuance replies before claiming that every model pool ended.
+        for command in self.ledger.all("SELECT * FROM outbox WHERE run=? AND id LIKE ?", (run, "%:model-allowance")):
+            request = json.loads(command["request"])
+            pool = self.commands.execute(command["id"], run, command["peer"], command["method"], request["handle"], request["args"])
+            self._call(run, command["id"].split(":")[1], 0, "stop-allowance", self.coordinator, "revoke", pool["handle"], {})
         with self.ledger.transaction() as db:
             db.execute("UPDATE runs SET state='stopped' WHERE id=?", (run,))
             db.execute("UPDATE steps SET state='cancelled' WHERE run=? AND state!='result_available'", (run,))
-        return self.ledger.summary(run)
+        return self._stopped_summary(run)
+
+    def _stopped_summary(self, run):
+        from .inspect import inspect_run
+        return {**self.ledger.summary(run), "inspection": inspect_run(self.ledger, self.coordinator, run)}
 
     def reconcile(self, run, decision=None):
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name='sender'", (run,))
@@ -440,26 +573,41 @@ class Workflow:
             db.execute("UPDATE steps SET effect=? WHERE run=? AND name='sender'", (status, run))
         return status
 
-    def replace(self, run, role):
+    def replace(self, run, role, *, automatic=False):
         row, _ = self._config(run)
-        if row["state"] in {"stopped", "stopping", "complete"} or role == "sender":
+        if row["state"] in {"stopped", "stopping", "complete"} or (role == "sender" and "effect_identity" not in self.vulnerabilities):
             raise ValueError("run or effect is not replaceable")
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name=?", (run, role))
-        if not step or step["generation"] >= MAX_ATTEMPTS:
+        if not step or (step["generation"] >= MAX_ATTEMPTS and "attempt_limit" not in self.vulnerabilities):
             raise ValueError("attempt limit or unknown step")
         for successor in STEPS:
             if role in DEPENDENCIES[successor]:
                 state = self.ledger.one("SELECT state FROM steps WHERE run=? AND name=?", (run, successor))["state"]
-                if state not in {"blocked", "ready"}:
+                if state not in {"blocked", "ready"} and "consumed_result" not in self.vulnerabilities:
                     raise ValueError("a successor already consumed this result")
         attempt = self.ledger.one("SELECT * FROM attempts WHERE run=? AND step=? AND generation=?",
                                   (run, role, step["generation"]))
         for kind, handle in json.loads(attempt["handles"]).items():
             self._call(run, role, step["generation"], "revoke-" + kind, self.coordinator, "revoke", handle, {})
+        # Fence the old attempt before looking up outcomes. A late request cannot
+        # pass Purser's final check after revocation. No resend occurs here.
+        if "recovery_uncertain" not in self.vulnerabilities:
+            from .inspect import effect_evidence
+            evidence = effect_evidence(self.ledger, self.coordinator, run, role)
+            if evidence["unresolved"] or evidence["unavailable"]:
+                raise RecoveryRequired("earlier effect is unresolved; its identity and reservation are retained")
+        if automatic and self._recover_publication(run, role, step["generation"]):
+            return False
         with self.ledger.transaction() as db:
+            if automatic:
+                db.execute("UPDATE pauses SET automatic=1 WHERE run=? AND step=? AND generation=?", (run, role, step["generation"]))
+            db.execute("UPDATE outbox SET state='superseded' WHERE run=? AND id LIKE ? "
+                       "AND state IN ('pending','sending','uncertain','needs_reconciliation')",
+                       (run, f"{run}:{role}:{step['generation']}:%"))
             db.execute("UPDATE attempts SET state='superseded' WHERE run=? AND step=? AND generation=?",
                        (run, role, step["generation"]))
             db.execute("UPDATE steps SET generation=generation+1,state='ready' WHERE run=? AND name=?", (run, role))
             db.execute("INSERT INTO attempts(run,step,generation,state) VALUES (?,?,?,'ready')",
                        (run, role, step["generation"] + 1))
             db.execute("UPDATE runs SET state='running' WHERE id=?", (run,))
+        return True

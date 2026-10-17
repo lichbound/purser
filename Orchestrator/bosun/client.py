@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from .timing import EFFECT_REPLY_SECONDS
+
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
@@ -22,7 +24,6 @@ SOCKET_TIMEOUT = 15
 # An effect's reply waits on the outside service: Purser gives an HTTP call up to 90 s
 # (model labs) and mail its SMTP exchange. Wait longer than that, or a slow model's
 # answer arrives after we gave up and the call becomes uncertain (Matt's third agent run).
-EFFECT_REPLY_SECONDS = 180
 EFFECT_OPS = {"http.send", "mail.send"}
 PEER = re.compile(r"[A-Za-z0-9_-]{1,64}")
 VULNERABILITIES = frozenset({"assumed_features"})

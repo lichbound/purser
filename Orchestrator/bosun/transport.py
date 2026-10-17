@@ -14,9 +14,9 @@ import secrets
 from .client import Features, Operations, PurserError, ReplyLost, receive, transmit
 from .recovery import Commands, RecoveryRequired
 from .workflow import STEPS, grant_seconds
+from .timing import REPLY_SECONDS
 
 VULNERABILITIES = frozenset({"pipe_correlation"})
-REPLY_SECONDS = 600  # how long the coordinator waits for one worker reply
 
 
 class WorkerProxy(Operations):
@@ -62,7 +62,7 @@ class WorkerProxy(Operations):
             if "lost" in reply:
                 raise ReplyLost("worker lost a gateway reply")
             if "paused" in reply:
-                raise RecoveryRequired(reply["paused"])
+                raise RecoveryRequired(reply["paused"], retryable=reply.get("retryable", False))
             return reply["result"]
         except (OSError, ValueError, KeyError) as exc:
             if self.pipe:

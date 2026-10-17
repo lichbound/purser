@@ -97,6 +97,20 @@ for switch, test in [
         "test_bosun_assignments.py::" + test))
 
 CASES += [
+    ("skip_assignment_lifetime", "bosun/workflow.py", 'if "assignment_lifetime" in self.vulnerabilities:',
+     'if True:', "test_bosun_slice4.py::test_assignment_lifetime[False]"),
+    ("fresh_model_allowance", "bosun/workflow.py", 'if "model_allowance" not in self.vulnerabilities:',
+     'if False:', "test_bosun_slice4.py::test_model_allowance_across_replacements[False]"),
+    ("replace_uncertain_effect", "bosun/workflow.py", 'if "recovery_uncertain" not in self.vulnerabilities:',
+     'if False:', "test_bosun_slice4.py::test_recovery_uncertain[False]"),
+    ("repeat_automatic_recovery", "bosun/workflow.py", 'if used and "automatic_limit" not in self.vulnerabilities:',
+     'if False:', "test_bosun_slice4.py::test_automatic_limit[False]"),
+    ("unbounded_attempts", "bosun/workflow.py", 'step["generation"] >= MAX_ATTEMPTS and "attempt_limit" not in self.vulnerabilities',
+     'False', "test_bosun_slice4.py::test_replacement_rules[False-attempt_limit]"),
+    ("replace_sender", "bosun/workflow.py", 'role == "sender" and "effect_identity" not in self.vulnerabilities',
+     'False', "test_bosun_slice4.py::test_replacement_rules[False-effect_identity]"),
+    ("replace_consumed_artifact", "bosun/workflow.py", 'state not in {"blocked", "ready"} and "consumed_result" not in self.vulnerabilities',
+     'False', "test_bosun_slice4.py::test_replacement_rules[False-consumed_result]"),
     ("reuse_channel_token", "bosun/channel.py", '(used or not hmac.compare_digest',
      '(False or not hmac.compare_digest', "test_bosun_channel.py::test_bosun_channel_token_is_single_use[False]"),
     ("guess_channel_token", "bosun/channel.py", 'not hmac.compare_digest(token_hash, hashlib.sha256(proof["token"].encode()).hexdigest())',

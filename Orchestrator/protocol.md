@@ -1,4 +1,4 @@
-# Bosun slice 3 protocol
+# Bosun protocol through slice 4
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
@@ -48,7 +48,7 @@ The launcher invites each worker with no operations or objects. Address, trusted
 
 Before enrolling, the worker saves its own generated key, expected peer, address, pin and pending code in its `identity.json`: mode 0600, atomic replacement, file and directory synchronization. A POSIX lock prevents two owners. The coordinator never opens that file; worker state stays outside its runtime tree. Successful enrollment clears the code. On restart, hello signed with the persisted key also proves enrollment whose reply was lost. Failed or uncertain authentication does not justify generating a new key.
 
-Both transports use a shared request dispatcher. Local startup returns `{"ready":peer}`. Requests contain `id`, durable `command`, `context:{run,role,generation}`, `op`, `handle` and `args`; replies echo `re:id` and contain `result`, typed `error`, `lost:true` or `paused:string`. A broken or uncorrelated connection closes before another command can consume a stale reply. `hello` is available before assignment and grants no authority.
+Both transports use a shared request dispatcher. Local startup returns `{"ready":peer}`. Requests contain `id`, durable `command`, `context:{run,role,generation}`, `op`, `handle` and `args`; replies echo `re:id` and contain `result`, typed `error`, `lost:true` or `paused:string` with optional `retryable:boolean`. A broken or uncorrelated connection closes before another command can consume a stale reply. `hello` and read-only `handle.describe` are available before assignment; the gateway still checks the worker's ownership. Other work goes through the durable assignment policy. The retry hint never proves an effect settled.
 
 `assign` has `handle:null` and arguments `{run,role,generation,handles,inputs,output,base,idem,recipients,recipient,subject}`. The last three fields specify the permitted grant recipient set, intended delivery recipient (possibly requiring approval) and report subject. Handles are `{read,write}` for a compute role or `{read,send}` for the sender. Inputs are exact `[object,version]` pairs. Assignments are recorded in the worker's own synchronized SQLite database before acknowledgment.
 
@@ -87,7 +87,7 @@ On a lost compute reply, the exact assignment and nested write ID can replay. Th
 
 ## Outbox and recovery
 
-IDs derive from run, role, generation and action. SQLite records actor, method, exact handle and arguments before dispatch. States are `pending`, `sending`, `done`, `error`, `uncertain`, `needs_reconciliation`. The ledger contains handles, invitation codes and request bodies and must be protected as secret coordinator state. It contains no worker private keys.
+IDs derive from run, role, generation and action. SQLite records actor, method, exact handle and arguments before dispatch. States are `pending`, `sending`, `done`, `error`, `uncertain`, `needs_reconciliation`, `superseded`. The ledger contains handles, invitation codes and request bodies and must be protected as secret coordinator state. It contains no worker private keys. Step pool issuance uses `<run>:<role>:0:model-allowance`; generation model calls use `<run>:<role>:<generation>:write:model:<k>`. Attempts can change these call IDs only after revoking old grants and independently confirming settlement of every earlier slot. Existing uncertainty always keeps its original ID and allowance.
 
 | Ambiguity | Recovery |
 |---|---|
@@ -105,4 +105,6 @@ Status verification uses the coordinator's own authenticated connection and ance
 
 ## Bounds
 
-One run per ledger, one mutable controller, four roles, three compute generations, 512 commands, 64 KiB per UTF-8 input/output and at most 600 seconds per grant within ancestors. Derivation leaves five seconds below reported remaining time; near-expired sources pause. Workers receive separate narrow read/write handles; supported views pin input versions. Run and sender share one-send limits. Stop revokes before claiming success; replacement revokes known old handles before incrementing generation. Prior data and outcomes remain intact.
+One run per ledger, one mutable controller, four roles, three compute generations (one automatic replacement per compute step), 512 commands, 64 KiB per UTF-8 input/output and at most 3,600 seconds per grant within ancestors. The run duration comes from the workload. Derivation leaves five seconds below reported remaining time; assignments pause when any handle cannot cover their estimate. Workers receive separate narrow read/write handles; supported views pin input versions. Run and sender share one-send limits. Model generations share a separate per-step allowance. Stop revokes before claiming success and returns the read-only inspection. Prior data and outcomes remain intact.
+
+The inspector and replacement checks use `status.get` on the coordinator's source handle for every assigned write, mail and model slot, including previous generations. HTTP intents use journal kind `send` with an `http` summary. Write intents do not include `idem`; lookup by that ID identifies the write decision. Accepted transport delivery is separate from a model service's successful response. An unresolved send retains a reservation; unresolved writes are labeled separately. A missing decision is not proof that a live worker has stopped. Replacement queries only after confirmed revocation. No reconciliation resend is initiated by Bosun's inspector.

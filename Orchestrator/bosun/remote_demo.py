@@ -11,6 +11,7 @@ from .ledger import Ledger
 from .tls import certificate
 from .transport import launch_workers
 from .workflow import Report, Workflow
+from .timing import run_seconds
 
 DEFAULT = Path("/tmp/bosun-remote-demo")
 
@@ -44,7 +45,8 @@ def coordinate(options):
         workers = launch_workers(ledger, coordinator, options.run, config["parent"], worker_directory,
             roles=("analyst_a", "assembler", "sender"))
         workers["analyst_b"] = remote
-        deadline = time.monotonic() + options.timeout
+        duration = run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") else 0)
+        deadline = time.monotonic() + (options.timeout if options.timeout is not None else duration + 600)
         print("Waiting for the remote analyst...", flush=True)
         while remote.channel is None:
             if time.monotonic() >= deadline:
@@ -90,7 +92,8 @@ def coordinate(options):
     finally:
         try:
             if workflow:
-                workflow.stop(options.run)
+                stopped = workflow.stop(options.run)
+                print(json.dumps({"Stop summary": stopped["inspection"]}), flush=True)
         finally:
             for worker in workers.values():
                 worker.close()
@@ -118,7 +121,7 @@ def main():
     coordinator.add_argument("--gateway-public-port", type=int, default=8743)
     coordinator.add_argument("--channel-public-port", type=int, default=8745)
     coordinator.add_argument("--port", type=int, default=8744)
-    coordinator.add_argument("--timeout", type=float, default=600)
+    coordinator.add_argument("--timeout", type=float, help="overall coordinator wait (default: work estimate + 600 s)")
     coordinator.add_argument("--run", default="mac-report")
     options = parser.parse_args()
     if options.command == "lab":

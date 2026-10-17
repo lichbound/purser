@@ -17,6 +17,7 @@ from .client import PurserError, ReplyLost, WireClient, decode, encode, receive,
 from .recovery import RecoveryRequired
 from .workflow import Job, MAX_BYTES, deterministic_worker, digest
 from .assignments import WorkerState
+from .timing import RETRY_SECONDS
 
 
 def save(path, value):
@@ -115,7 +116,6 @@ AGENT_SYSTEM = (
 
 # Model replies worth retrying: the service is busy or briefly down, not refusing the request.
 TRANSIENT = {429, 500, 502, 503, 504}
-RETRY_SECONDS = (5, 15, 30)
 
 
 def agent_worker(state, a, args, context, read, write):
@@ -154,9 +154,14 @@ def agent_worker(state, a, args, context, read, write):
             pause = RETRY_SECONDS[min(busy, len(RETRY_SECONDS)) - 1]
             say(f"Turn {turn}: the model is busy; retrying in {pause} s.")
             time.sleep(pause)
-        r = state.invoke(idem, "http.send", a["handles"]["model"], {
-            "method": "POST", "url": url, "headers": {"content-type": "application/json"},
-            "body": encode(body), "idem": idem}, context)
+        try:
+            r = state.invoke(idem, "http.send", a["handles"]["model"], {
+                "method": "POST", "url": url, "headers": {"content-type": "application/json"},
+                "body": encode(body), "idem": idem}, context)
+        except PurserError as exc:
+            if exc.reason == "budget_exhausted":
+                raise RecoveryRequired("the step's shared model allowance is exhausted") from exc
+            raise
         response = r.get("response") or {}
         if r.get("status") == "accepted" and response.get("status") in TRANSIENT:
             busy += 1
@@ -193,8 +198,8 @@ def agent_worker(state, a, args, context, read, write):
         contents.append({"role": "user", "parts": results})
     if busy:
         raise RecoveryRequired(f"the model stayed busy (HTTP {response.get('status')}); "
-                               f"the agent used its {m['calls']} model calls")
-    raise RecoveryRequired(f"the agent used its {m['calls']} model turns without finishing")
+                               f"the agent used its {m['calls']} model calls", retryable=True)
+    raise RecoveryRequired(f"the agent used its {m['calls']} model turns without finishing", retryable=True)
 
 
 def channel_failure(exc):
@@ -235,6 +240,8 @@ def respond(state, request):
         command, context = request["command"], request.get("context")
         if op == "hello":
             result = state.client.call("hello", None, {})
+        elif op == "handle.describe":
+            result = state.client.describe(handle)
         elif op == "assign":
             result = state.assign(command, args)
         elif op == "compute":
@@ -248,7 +255,7 @@ def respond(state, request):
     except ReplyLost:
         return {"re": rid, "lost": True}
     except (RecoveryRequired, ValueError, KeyError, TypeError) as exc:
-        return {"re": rid, "paused": str(exc)}
+        return {"re": rid, "paused": str(exc), "retryable": getattr(exc, "retryable", False)}
 
 
 def remote(options):
