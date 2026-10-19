@@ -4,6 +4,17 @@
 
 const state = { tab: "activity", journal: [], last: 0, seen: new Set(), signedOut: false };
 
+// The token arrives in the link's fragment, which is never sent to a server. It's kept
+// in sessionStorage (this exact origin, port included) and the fragment is cleared.
+const TOKEN_KEY = "purser_pane_token";
+if (location.hash.startsWith("#token=")) {
+  try { sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(location.hash.slice(7))); } catch {}
+  history.replaceState(null, "", location.pathname);
+}
+let TOKEN = null;
+try { TOKEN = sessionStorage.getItem(TOKEN_KEY); } catch {}
+const AUTH = () => ({ Authorization: `Bearer ${TOKEN}` });
+
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -19,7 +30,7 @@ function h(tag, attrs, ...children) {
 }
 
 async function get(path) {
-  const r = await fetch(path, { credentials: "same-origin", cache: "no-store" });
+  const r = await fetch(path, { credentials: "omit", cache: "no-store", headers: AUTH() });
   if (r.status === 401) { signedOut(); throw new Error("signed out"); }
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return r.json();
@@ -29,7 +40,7 @@ function signedOut() {
   if (state.signedOut) return;
   state.signedOut = true;
   document.getElementById("foot").textContent =
-    "Signed out. Open the link that `purser-admin pane` printed.";
+    "Not signed in. Open the link that `purser-admin pane` printed, in this tab.";
 }
 
 function ago(seconds) {
@@ -122,8 +133,8 @@ function renderDenials() {
 
 async function act(action, body) {
   const r = await fetch(`/api/act/${action}`, {
-    method: "POST", credentials: "same-origin", cache: "no-store",
-    headers: { "Content-Type": "application/json", "X-Purser-Pane": "act" },
+    method: "POST", credentials: "omit", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Purser-Pane": "act", ...AUTH() },
     body: JSON.stringify(body || {}),
   });
   if (r.status === 401) { signedOut(); throw new Error("signed out"); }
@@ -302,6 +313,7 @@ async function renderStatus() {
 const RENDER = { grants: renderGrants, effects: renderEffects, approvals: renderApprovals, agents: renderAgents };
 
 async function tick() {
+  if (!TOKEN) signedOut();
   if (state.signedOut) return;
   try {
     await Promise.all([pollJournal(), renderStatus(), RENDER[state.tab] ? RENDER[state.tab]() : null]);

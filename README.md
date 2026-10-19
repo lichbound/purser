@@ -10,7 +10,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 31 steps and 729 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests).
+> - **State (2026-10-19):** Purser has 32 steps and 731 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests).
 >   - **Real runs on the service (2026-10-19):**
 >     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
 >     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
@@ -29,6 +29,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - Real runs with Claude Code and Stripe.
 >   - Step 30, D28 phase 2: views, watch, and the pane.
 >   - [Step 31](gateway/reports/gateway-31-settling-health-buttons.md), D28 phase 3: settling, health, and the pane's buttons.
+>   - [Step 32](gateway/reports/gateway-32-pane-token.md): the pane's token moved from a cookie to a header. Using it showed cookies are shared across localhost ports.
 >   - **Bosun slice 8** ([brief](docs/bosun-chatgpt-prompt-8.md)): Bosun on the standing service, given to ChatGPT; not handed back yet.
 > - **Live agents on the service:** `claude-notes` (root `g-1`, about 24 h from 15:00 on 10-19) and `filer` (root `g-3`, 2 h). Both are interim, operator-issued roots.
 > - **Waiting on Matt:**

@@ -345,10 +345,10 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the socket accepts the test-only operations), `open_operator_socket` (mode 0666, and any user may speak), and `operator_reads_tokens` (the grants view includes tokens).
 
 **The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
-- **Signing in:** `GET /login?token=T`, with the token printed at start, answers `303` and sets the cookie `purser_pane` (`HttpOnly; SameSite=Strict; Path=/`). Every other path needs that cookie, or gets `401`.
+- **Signing in:** the link printed at start is `http://localhost:PORT/#token=T`. The fragment is never sent to a server; the page keeps `T` in `sessionStorage` and sends `Authorization: Bearer T` with every `/api/...` request, or the answer is `401`. The page itself (`/`, `/app.js`, `/style.css`) holds no data and needs no token. **No cookie is used**, because cookies are scoped to a host name, not a port (step 32).
 - **Host:** must be `localhost`, `127.0.0.1`, or `[::1]` with the pane's port, or the answer is `403`.
 - **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals` and `/api/agents` return the views, and `/api/journal?after=N` the journal.
-- **Actions (phase 3):** `POST /api/act/<action>` with a JSON object body (up to 4 KiB). It needs the cookie, `Origin: http://<the Host>`, and `X-Purser-Pane: act`; otherwise `401` or `403`. Bad input is `400`, and an operator socket refusal is `409`.
+- **Actions (phase 3):** `POST /api/act/<action>` with a JSON object body (up to 4 KiB). It needs the token header, `Origin: http://<the Host>`, and `X-Purser-Pane: act`; otherwise `401` or `403`. Bad input is `400`, and an operator socket refusal is `409`.
   - `settle {}` gives `{"settled": [records]}`;
   - `pair {"person"}` gives the `pair.open` result;
   - `stop {"grant": id or "all", "confirm": "stop"}` gives `{"revoked": [ids]}`, active root grants only;

@@ -15,7 +15,7 @@
   A grant's token (its handle), a session's or device's key, an invitation's code hash, and a credential's value are never selected.
 - **`purser-admin watch`**: a live feed, one readable line per journal entry, for example `d-0023  mail  claude-notes -> you@example.com: 'Summary: ...'`. `--once` prints what's there and stops. `grants`, `effects`, `approvals` and `agents` print the views as JSON.
 - **`purser-admin pane [--port 8760]`**: the read-only operator pane (`purser/pane.py`, with `pane_assets/`). It has seven areas, refreshing every 2 seconds: a status bar (uptime, clock, mail, counts, pin) and the Activity, Grants, Effects, Approvals, Agents and Denials tabs. Grants are drawn as a tree with budget bars.
-  - **Signed in by a one-time link:** a random token per start. The link sets a cookie (`HttpOnly`, `SameSite=Strict`), and without it every path, page or API, gets `401`.
+  - **Signed in by a one-time link:** a random token per start. The link sets a cookie (`HttpOnly`, `SameSite=Strict`), and without it every path, page or API, gets `401`. *Replaced in step 32:* cookies are scoped to a host, not a port, so other localhost servers received it; the token now travels in a header.
   - **Localhost only:** it binds 127.0.0.1, and answers only `Host: localhost`, `127.0.0.1` or `[::1]` on its port. A page on another site that rebinds its name to 127.0.0.1 gets `403`.
   - **Read-only:** GET only. `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` and `OPTIONS` get `405`.
   - **Agent text stays text:** subjects, URLs and names come from agents, so the page builds every value with `textContent`, never HTML. The Content Security Policy allows only the pane's own script and style, plus `Cache-Control: no-store`, `nosniff`, `no-referrer`, and no framing.

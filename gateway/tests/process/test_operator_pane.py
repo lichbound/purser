@@ -106,17 +106,17 @@ class Pane:
             cmd += ["--vulns", ",".join(vulns)]
         self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         line = self.proc.stdout.readline()
-        assert "login?token=" in line, (line, self.proc.stderr.read() if self.proc.poll() is not None else "")
+        assert "/#token=" in line, (line, self.proc.stderr.read() if self.proc.poll() is not None else "")
         self.url = line.split()[-1]
         self.port = int(self.url.split(":")[2].split("/")[0])
-        self.token = self.url.split("token=")[1]
-        self.cookie = None
+        self.token = self.url.split("#token=")[1]
+        self.signed_in = False
 
-    def get(self, path, host=None, cookie=True, method="GET"):
+    def get(self, path, host=None, token=True, method="GET", extra=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        headers = {"Host": host or f"localhost:{self.port}"}
-        if cookie and self.cookie:
-            headers["Cookie"] = self.cookie
+        headers = {"Host": host or f"localhost:{self.port}", **(extra or {})}
+        if token and self.signed_in:
+            headers["Authorization"] = f"Bearer {self.token}"
         conn.request(method, path, headers=headers)
         r = conn.getresponse()
         body = r.read()
@@ -124,10 +124,8 @@ class Pane:
         return r.status, dict(r.getheaders()), body
 
     def login(self):
-        status, headers, _ = self.get(f"/login?token={self.token}", cookie=False)
-        assert status == 303
-        self.cookie = headers["Set-Cookie"].split(";")[0]
-        return headers["Set-Cookie"]
+        """What the page's script does with the link: keep the token, send it as a header."""
+        self.signed_in = True
 
     def close(self):
         self.proc.terminate()
@@ -148,24 +146,35 @@ def pane(busy):
         p.close()
 
 
-def test_signing_in_takes_the_printed_link(pane):
+def test_data_takes_the_printed_token(pane):
     p = pane()
-    for path in ("/", "/app.js", "/api/status", "/api/grants", "/api/journal?after=0"):
+    for path in ("/api/status", "/api/grants", "/api/effects", "/api/journal?after=0"):
         assert p.get(path)[0] == 401
-    assert p.get("/login?token=wrong", cookie=False)[0] == 401
-    flags = p.login()
-    assert "HttpOnly" in flags and "SameSite=Strict" in flags
-    status, headers, body = p.get("/")
-    assert status == 200 and b"operator pane" in body
+    wrong = p.get("/api/grants", extra={"Authorization": "Bearer wrong"})
+    assert wrong[0] == 401
+    status, headers, body = p.get("/")  # the page itself: no token, and no data
+    assert status == 200 and b"operator pane" in body and b"worker" not in body
     assert "script-src 'self'" in headers["Content-Security-Policy"]
     assert headers["Cache-Control"] == "no-store" and headers["X-Content-Type-Options"] == "nosniff"
-    status, _, body = p.get("/api/effects")
+    p.login()
+    status, headers, body = p.get("/api/effects")
     assert status == 200 and json.loads(body)["effects"][0]["status"] == "accepted"
     assert b'"h_' not in body and b"sk_live_pane" not in body
+    assert "Set-Cookie" not in headers
+
+
+def test_no_cookie_is_ever_a_key(pane):
+    """Cookies are scoped to a host name, not a port: any server on localhost would get one.
+    So the pane sets none, and the right token sent as a cookie unlocks nothing."""
+    p = pane()
+    for path in ("/", "/app.js", "/api/grants"):
+        assert "Set-Cookie" not in p.get(path)[1]
+    for name in ("purser_pane", "token", "Authorization"):
+        assert p.get("/api/grants", extra={"Cookie": f"{name}={p.token}"})[0] == 401
 
 
 @pytest.mark.parametrize("vulns", [(), ("pane_no_token",)], ids=["real", "pane_no_token"])
-def test_without_the_cookie_nothing_is_served(pane, vulns):
+def test_without_the_token_nothing_is_served(pane, vulns):
     p = pane(vulns)
     assert (p.get("/api/grants")[0] == 200) is bool(vulns)
 
@@ -173,7 +182,7 @@ def test_without_the_cookie_nothing_is_served(pane, vulns):
 @pytest.mark.parametrize("vulns", [(), ("pane_any_host",)], ids=["real", "pane_any_host"])
 def test_another_host_name_gets_nothing(pane, vulns):
     """DNS rebinding: a page on evil.example resolves its name to 127.0.0.1 and asks.
-    The browser sends the cookie only to localhost, but the Host check holds regardless."""
+    It can't have the token (that's in another origin's storage), but the Host check holds regardless."""
     p = pane(vulns)
     p.login()
     status = p.get("/api/grants", host=f"evil.example:{p.port}")[0]
@@ -212,15 +221,15 @@ def test_the_pages_script_never_writes_html():
 
 # ---- phase 3: the pane may stop or observe ---------------------------------------------
 
-def act(p, action, body, origin=True, header=True, cookie=True):
+def act(p, action, body, origin=True, header=True, token=True):
     conn = http.client.HTTPConnection("127.0.0.1", p.port, timeout=20)
     headers = {"Host": f"localhost:{p.port}", "Content-Type": "application/json"}
     if origin:
         headers["Origin"] = origin if isinstance(origin, str) else f"http://localhost:{p.port}"
     if header:
         headers["X-Purser-Pane"] = "act"
-    if cookie and p.cookie:
-        headers["Cookie"] = p.cookie
+    if token and p.signed_in:
+        headers["Authorization"] = f"Bearer {p.token}"
     conn.request("POST", f"/api/act/{action}", body=json.dumps(body), headers=headers)
     r = conn.getresponse()
     data = r.read()
@@ -232,17 +241,18 @@ def root_status(s, gid):
     return next(r["status"] for r in s.ok("root.list")["roots"] if r["grant"] == gid)
 
 
-def test_an_action_needs_the_cookie(pane, busy):
+def test_an_action_needs_the_token(pane, busy):
     p = pane()
-    assert act(p, "stop", {"grant": busy.root, "confirm": "stop"}, cookie=False)[0] == 401
+    p.login()
+    assert act(p, "stop", {"grant": busy.root, "confirm": "stop"}, token=False)[0] == 401
     assert root_status(busy, busy.root) == "active"
 
 
 @pytest.mark.parametrize("vulns", [(), ("pane_no_origin_check",)], ids=["real", "pane_no_origin_check"])
 @pytest.mark.parametrize("forged", ["evil_origin", "no_header"])
 def test_another_site_cant_press_the_buttons(pane, busy, vulns, forged):
-    """A page on another site can make the browser POST with its cookie (CSRF).
-    Its Origin isn't the pane, and a cross-site form can't add the pane's header."""
+    """Defense in depth if a token ever leaked to another site's page (CSRF): its Origin
+    isn't the pane's, and a cross-site form can't add the pane's header."""
     p = pane(vulns)
     p.login()
     kw = {"origin": "http://evil.example"} if forged == "evil_origin" else {"header": False}
@@ -298,3 +308,9 @@ def test_settle_now_and_open_pairing(pane, busy):
     assert "reconcile" in actions and "pair.open" in actions
     assert act(p, "pair", {})[0] == 400
     assert act(p, "nonsense", {})[0] == 405
+
+
+def test_the_pages_script_keeps_the_token_out_of_cookies_and_urls():
+    script = (GATEWAY / "purser" / "pane_assets" / "app.js").read_text()
+    assert "document.cookie" not in script and "localStorage" not in script
+    assert "sessionStorage" in script and "history.replaceState" in script  # the fragment is cleared
