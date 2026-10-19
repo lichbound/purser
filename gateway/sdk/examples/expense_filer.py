@@ -4,10 +4,18 @@
     python3 expense_filer.py --identity filer.json --run RUN --receipt OBJECT \\
         --api https://expenses.example --notify boss@firm.example
 
+    python3 expense_filer.py ... --api https://api.stripe.com --stripe-customer cus_...
+
 It reads a receipt document, files it with an expense API through the
 gateway's HTTP tool, and asks the delegating person to approve a short
 summary mail to someone outside its grant. To file, it first derives a
 narrower handle for itself: HTTP only, to the one endpoint, briefly.
+
+With `--stripe-customer`, the filing is a Stripe invoice item for that
+customer (in test mode, with a test key the gateway holds): form-encoded,
+the amount in cents. Stripe honors the gateway's Idempotency-Key for 24
+hours, so the operator stores its credential with `--idempotent --window
+86400` (D29). Otherwise it posts JSON to `/v1/expenses`.
 
 Every effect has a stable operation ID made from the run's name, so after a
 crash the same command picks up where it stopped. A repeated step returns
@@ -22,13 +30,16 @@ import argparse
 import json
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from purser_client import Client, Identity, PurserError, ReplyLost, stable_id  # noqa: E402
 
 ENDPOINT = "/v1/expenses"
+STRIPE_ENDPOINT = "/v1/invoiceitems"
 
 
 def say(step: str, **fields) -> None:
@@ -42,22 +53,42 @@ def amount_in(text: str) -> str:
     return f"{match.group(1)} {match.group(2)}"
 
 
+def filing_request(args, receipt, amount: str) -> tuple[str, dict, bytes]:
+    """The filing: a Stripe invoice item, or JSON to the expense API."""
+    if args.stripe_customer:
+        value, currency = amount.split()
+        form = {"customer": args.stripe_customer, "amount": int(Decimal(value) * 100),
+                "currency": currency.lower(),
+                "description": f"Expense: {args.receipt} (version {receipt.version})"}
+        return (STRIPE_ENDPOINT, {"content-type": "application/x-www-form-urlencoded"},
+                urlencode(form).encode())
+    body = json.dumps({"receipt": args.receipt, "version": receipt.version, "amount": amount})
+    return ENDPOINT, {"content-type": "application/json"}, body.encode()
+
+
+def filed_id(filed) -> str | None:
+    try:
+        return json.loads(filed.response.body).get("id")
+    except (ValueError, AttributeError):
+        return None
+
+
 def file_expense(client: Client, args, ids) -> int:
     receipt = client.read(args.receipt)
     amount = amount_in(receipt.data.decode("utf-8", "replace"))
     say("read", object=args.receipt, version=receipt.version, amount=amount)
 
+    endpoint, headers, body = filing_request(args, receipt, amount)
     # A narrower handle for filing alone: HTTP, one endpoint, five minutes.
     filing = client.derive(for_peer=client.peer, ops={"http"}, expires_in=300,
-                           endpoints=[f"POST {args.api}{ENDPOINT}"], idem=ids("derive"))
-    say("derived", ops=["http"], endpoint=f"POST {ENDPOINT}")
+                           endpoints=[f"POST {args.api}{endpoint}"], idem=ids("derive"))
+    say("derived", ops=["http"], endpoint=f"POST {endpoint}")
 
-    body = json.dumps({"receipt": args.receipt, "version": receipt.version,
-                       "amount": amount}).encode()
-    filed = client.http("POST", args.api + ENDPOINT, idem=ids("file"), handle=filing,
-                        headers={"content-type": "application/json"}, body=body)
+    filed = client.http("POST", args.api + endpoint, idem=ids("file"), handle=filing,
+                        headers=headers, body=body)
     say("filed", status=filed.status, decision=filed.decision,
-        service=filed.response.service if filed.response else None)
+        service=filed.response.service if filed.response else None,
+        **({"id": filed_id(filed)} if filed.succeeded else {}))
     if filed.uncertain:
         return 3  # held: rerun later; the same ID never files twice
     if not filed.succeeded:
@@ -83,6 +114,7 @@ def main() -> int:
     ap.add_argument("--receipt", required=True, help="the receipt's object ID")
     ap.add_argument("--api", required=True, help="the expense API's origin")
     ap.add_argument("--notify", required=True, help="who gets the summary (needs approval)")
+    ap.add_argument("--stripe-customer", help="file as a Stripe invoice item for this customer")
     ap.add_argument("--approval-wait", type=float, default=300.0)
     ap.add_argument("--vulnerable", default="", help=argparse.SUPPRESS)  # SDK controls, tests only
     args = ap.parse_args()

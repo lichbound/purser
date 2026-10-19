@@ -307,7 +307,7 @@ def _audit(op: str, a: dict) -> dict:
     """What the journal keeps of an operator action: never a credential's value or a document."""
     if op == "http.credential":
         return {"origin": a.get("origin"), "header": a.get("header"),
-                "idempotent": bool(a.get("idempotent"))}
+                "idempotent": bool(a.get("idempotent")), "window": a.get("window")}
     if op == "store.create":
         return {"object": a.get("object"), "name": a.get("name")}
     if op in ("pair.open", "session.revoke"):

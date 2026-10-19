@@ -51,17 +51,18 @@ def build(make_setup, api, tmp_path, **lab_options):
     s.lab.control("http.credential", origin=api.origin, header="Authorization", value=TOKEN,
                   idempotent=True)
     endpoint = f"POST {api.origin}/v1/expenses"
+    stripe = f"POST {api.origin}/v1/invoiceitems"  # Stripe's path, served by the lab here
     s.person_key = s.lab.register_person("client")
     s.person = s.lab.issue_root("client", ops={"read", "send", "derive", "http"}, objects={RECEIPT},
-                                recipients={ACCT, BOSS}, endpoints={endpoint}, expires_in=3600,
+                                recipients={ACCT, BOSS}, endpoints={endpoint, stripe}, expires_in=3600,
                                 pools={POOL: 6})
     s.agent = ok(s.p["client"].call("handle.derive", s.person, **{"for": "service"},
                                     ops=["read", "send", "derive", "http"], objects=[RECEIPT],
-                                    recipients=[ACCT, BOSS], endpoints=[endpoint],
+                                    recipients=[ACCT, BOSS], endpoints=[endpoint, stripe],
                                     expires_in=3000))["handle"]
     s.invite = ok(s.p["service"].call("agent.invite", s.agent, name="filer",
                                       ops=["read", "send", "derive", "http"], objects=[RECEIPT],
-                                      recipients=[ACCT], endpoints=[endpoint], expires_in=1800))
+                                      recipients=[ACCT], endpoints=[endpoint, stripe], expires_in=1800))
     return s
 
 
@@ -101,10 +102,10 @@ def approve_pending(s, proc=None):
     return aid
 
 
-def filer(s, run="trip-7", vulnerable=(), wait=20.0):
+def filer(s, run="trip-7", vulnerable=(), wait=20.0, extra=()):
     cmd = [sys.executable, str(FILER), "--identity", str(s.identity_path), "--run", run,
            "--receipt", RECEIPT, "--api", s.api.origin, "--notify", BOSS,
-           "--approval-wait", str(wait)]
+           "--approval-wait", str(wait), *extra]
     if vulnerable:
         cmd += ["--vulnerable", ",".join(vulnerable)]
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -286,3 +287,25 @@ def test_a_refused_filing_is_not_success(desk, vulns):
     else:
         assert code == 4 and not any(st["step"] == "approval" for st in steps)
         assert ok(desk.p["client"].call("approval.pending", desk.person))["pending"] == []
+
+
+def test_stripe_mode_files_an_invoice_item_with_a_gateway_key(desk):
+    """The request Stripe would get: form-encoded, cents, the customer, and the gateway's own key."""
+    answer = desk.api._answer
+    desk.api._answer = lambda method, path, entry: (
+        (200, {"Content-Type": "application/json"}, b'{"id": "ii_test_1", "object": "invoiceitem"}')
+        if path == "/v1/invoiceitems" else answer(method, path, entry))
+    proc = filer(desk, extra=("--stripe-customer", "cus_test_42"))
+    approve_pending(desk, proc)
+    code, steps, err = finish(proc)
+    assert code == 0, (steps, err)
+    filed = next(st for st in steps if st["step"] == "filed")
+    assert (filed["service"], filed["id"]) == ("succeeded", "ii_test_1")
+    [request] = [e for e in desk.api.effects() if e["path"] == "/v1/invoiceitems"]
+    from urllib.parse import parse_qs
+    assert parse_qs(request["body"].decode()) == {
+        "customer": ["cus_test_42"], "amount": ["4250"], "currency": ["eur"],
+        "description": [f"Expense: {RECEIPT} (version 1)"]}
+    assert request["headers"]["content-type"] == "application/x-www-form-urlencoded"
+    assert request["headers"]["authorization"] == TOKEN
+    assert request["idem"].startswith("purser-") and request["idem"].endswith(filed["decision"])

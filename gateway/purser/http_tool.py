@@ -14,7 +14,8 @@ Paths are checked strictly, because the server will interpret them: no
 `.` or `..` segments, no empty segments, no backslashes, and no
 percent-encoded `.`, `/`, or `\\`. Agents may send only a few harmless
 headers; the gateway adds the origin's credential itself, sends an
-`Idempotency-Key` (the decision ID), never follows redirects, and redacts
+`Idempotency-Key` (the decision ID, prefixed with the gateway's own
+instance ID), never follows redirects, and redacts
 the credential from whatever comes back. Plain `http` is allowed only to
 loopback hosts, so a credential never crosses a network unencrypted.
 """
@@ -209,6 +210,7 @@ class Credential:
     header: str
     value: str
     idempotent: bool = False  # the origin honors Idempotency-Key, so a resend is safe
+    window: float | None = None  # ...for this many seconds after the first send (D29); None: no limit
 
 
 def redact(data: bytes, secret: str | None) -> bytes:

@@ -109,6 +109,8 @@ VULNERABILITIES = frozenset({
     "evidence_unchecked",  # any mailbox copy with the right Message-ID settles a send, unread (D26)
     "evidence_guessable",  # the Message-ID is the decision ID alone, which an agent knows (D26)
     "absence_refunds",    # an evidence copy not found settles the send as failed (D26)
+    "resend_after_window",  # reconciliation resends after the origin may have forgotten the key (D29)
+    "sequential_idempotency_keys",  # an Idempotency-Key is the bare decision ID, repeated by any new gateway
 })
 
 # What `hello` reports, so a client asks instead of guessing.
@@ -325,6 +327,9 @@ class Broker:
         self.db = sqlite3.connect(str(db_path), isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(SCHEMA)
+        self._add_columns()
+        if self._meta("instance") is None:  # this state database's own name, made once
+            self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
         self._load_clock()
         self.clock.listener = self._save_clock
@@ -1469,19 +1474,44 @@ class Broker:
     # ---- the HTTP tool ------------------------------------------------------------
 
     def set_http_credential(self, origin: str, header: str, value: str,
-                            idempotent: bool = False) -> None:
-        """The operator stores an origin's credential. Agents never see it."""
+                            idempotent: bool = False, window: float | None = None) -> None:
+        """The operator stores an origin's credential. Agents never see it.
+
+        `window`: how long the origin keeps an Idempotency-Key (Stripe: at
+        least 24 hours). Past it a resend could act again, so none is made (D29).
+        """
         if not http_tool.HOST.fullmatch(header.lower()) or not value.isascii() or any(
                 ord(c) < 32 for c in value):
             raise ValueError("bad credential")
+        if window is not None and (not idempotent or isinstance(window, bool)
+                                   or not isinstance(window, (int, float))
+                                   or not 0 < window < float("inf")):
+            raise ValueError("a window is a positive number of seconds, for an idempotent origin")
         with self.lock, self._tx():
-            self.db.execute("INSERT OR REPLACE INTO http_credentials VALUES (?, ?, ?, ?)",
-                            (origin, header, value, int(idempotent)))
+            self.db.execute("INSERT OR REPLACE INTO http_credentials (origin, header, value, "
+                            "idempotent, idem_window) VALUES (?, ?, ?, ?, ?)",
+                            (origin, header, value, int(idempotent),
+                             None if window is None else float(window)))
 
     def _credential(self, origin: str) -> http_tool.Credential | None:
-        row = self.db.execute("SELECT header, value, idempotent FROM http_credentials "
+        row = self.db.execute("SELECT header, value, idempotent, idem_window FROM http_credentials "
                               "WHERE origin = ?", (origin,)).fetchone()
-        return None if row is None else http_tool.Credential(row[0], row[1], bool(row[2]))
+        return None if row is None else http_tool.Credential(row[0], row[1], bool(row[2]), row[3])
+
+    def _idempotency_key(self, did: str) -> str:
+        """Unique across gateways: decision IDs restart with every new state database,
+        and a service keeps a key for its account, not for one gateway (D29)."""
+        if "sequential_idempotency_keys" in self.vulns:
+            return did
+        return f"purser-{self._meta('instance')}-{did}"
+
+    def _add_columns(self) -> None:
+        """Columns added since a table was first made: an older state database gains them."""
+        for table, column, decl in (("http_credentials", "idem_window", "REAL"),
+                                    ("http_exchanges", "sent_at", "REAL")):
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if column not in have:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     def _http_request(self, method, url, headers, body, peer, op, grant) -> http_tool.HttpRequest:
         try:
@@ -1519,10 +1549,11 @@ class Broker:
         return None
 
     def _http_exchange(self, did: str) -> dict | None:
-        row = self.db.execute("SELECT request, response FROM http_exchanges WHERE decision = ?",
-                              (did,)).fetchone()
+        row = self.db.execute("SELECT request, response, sent_at FROM http_exchanges "
+                              "WHERE decision = ?", (did,)).fetchone()
         return None if row is None else {"request": json.loads(row[0]),
-                                         "response": json.loads(row[1]) if row[1] else None}
+                                         "response": json.loads(row[1]) if row[1] else None,
+                                         "sent_at": row[2]}
 
     def _http_result(self, got: dict, origin: str, sent: http_tool.Credential | None) -> dict:
         """What the agent sees, redacted with the credential this exchange carried.
@@ -1543,6 +1574,13 @@ class Broker:
         cred = self._credential(req.origin)
         if cred is None or not cred.idempotent:
             return None  # a resend could do it twice: stay uncertain
+        # The origin keeps the key only so long (D29). Ending a resend's
+        # permission may rest on estimated time; it's the larger estimate,
+        # and an uncertain clock or an unknown send time allows no resend.
+        if cred.window is not None and "resend_after_window" not in self.vulns:
+            sent = exchange.get("sent_at")
+            if sent is None or not self.clock.certain or self.clock.now() - sent >= cred.window:
+                return None
         # A resend may be the first time the effect reaches the service (the
         # original may never have arrived), so it needs authority now, as the
         # original handoff did (D24). Without it, the effect stays uncertain.
@@ -1550,7 +1588,7 @@ class Broker:
             return None
         try:
             with self._unlocked():
-                got = self.http.send(req, cred, did)()
+                got = self.http.send(req, cred, self._idempotency_key(did))()
         except (Rejected, LostAck):
             return None
         if self._send_status(did) != "uncertain" and "settle_twice" not in self.vulns:
@@ -1591,21 +1629,22 @@ class Broker:
 
         def prepare(did: str):
             seen["did"] = did
-            self.db.execute("INSERT INTO http_exchanges VALUES (?, ?, NULL)", (did, json.dumps(
-                {**req.summary(), "headers": req.headers,
-                 "body": base64.b64encode(req.body).decode()})))
+            self.db.execute("INSERT INTO http_exchanges (decision, request, response, sent_at) "
+                            "VALUES (?, ?, NULL, ?)", (did, json.dumps(
+                                {**req.summary(), "headers": req.headers,
+                                 "body": base64.b64encode(req.body).decode()}), self.clock.now()))
             seen["cred"] = cred = self._credential(req.origin)
             if not hasattr(self.http, "transmit"):  # a client with only send(): one phase
 
                 def handoff():
-                    wait = self.http.send(req, cred, did)
+                    wait = self.http.send(req, cred, self._idempotency_key(did))
 
                     def waiter():
                         seen["got"] = wait()
                     return waiter
                 return handoff
             return _Staged(lambda: self.http.connect(req),
-                           lambda conn: self.http.transmit(conn, req, cred, did),
+                           lambda conn: self.http.transmit(conn, req, cred, self._idempotency_key(did)),
                            lambda got: seen.__setitem__("got", got))
 
         attempt = Attempt("send", peer, grant, req.url)

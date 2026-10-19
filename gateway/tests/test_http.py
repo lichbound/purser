@@ -89,7 +89,7 @@ def test_the_gateway_makes_the_request_with_the_credential(api):
     assert json.loads(body_of(r))["path"] == "/v1/invoices"
     [got] = api.log
     assert got["headers"]["authorization"] == TOKEN  # the service got the credential...
-    assert got["idem"]  # ...and an idempotency key, the decision ID
+    assert got["idem"].endswith("-" + r["decision"])  # ...and an idempotency key, from the decision
 
 
 def test_the_agent_never_sees_the_credential(api):

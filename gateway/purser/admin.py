@@ -8,7 +8,7 @@ never printed; handles never leave the gateway.
 
     status                                 what's running, the pin, the clock
     doc add OBJECT FILE [--name NAME]      add a document (version 1)
-    credential set ORIGIN [--header H] [--idempotent]
+    credential set ORIGIN [--header H] [--idempotent [--window SECONDS]]
                                            store an HTTP origin's credential (asks for it)
     pair open PERSON                       open a 5-minute pairing window for a person
     root issue --holder H --ops a,b --expires-in S [--objects ...] [--recipients ...]
@@ -96,6 +96,8 @@ def main(argv=None) -> int:
     cred.add_argument("--header", default="Authorization")
     cred.add_argument("--idempotent", action="store_true",
                       help="the service honors Idempotency-Key, so an uncertain request may be resent")
+    cred.add_argument("--window", type=float,
+                      help="seconds the service keeps a key (Stripe: 86400); no resend after it")
     pair = sub.add_parser("pair").add_subparsers(dest="sub", required=True).add_parser("open")
     pair.add_argument("person")
     root = sub.add_parser("root").add_subparsers(dest="sub", required=True)
@@ -135,8 +137,10 @@ def main(argv=None) -> int:
             if not value:
                 raise AdminError("no credential given; nothing stored")
             request(state, "http.credential", origin=args.origin, header=args.header, value=value,
-                    idempotent=args.idempotent)
-            result = {"stored": args.origin, "header": args.header, "idempotent": args.idempotent}
+                    idempotent=args.idempotent,
+                    **({"window": args.window} if args.window is not None else {}))
+            result = {"stored": args.origin, "header": args.header, "idempotent": args.idempotent,
+                      "window": args.window}
         elif args.cmd == "pair":
             result = request(state, "pair.open", peer=args.person)
         elif args.cmd == "root" and args.sub == "issue":

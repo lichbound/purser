@@ -143,7 +143,7 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
   - no user or password, no fragment, no backslash (`bad_url`);
   - no `.`, `..`, or empty path segments, and no percent-encoded `.`, `/`, or `\` (`bad_path`);
   - plain `http` only to `127.0.0.1` or `localhost` (`plaintext_not_loopback`).
-- **Headers.** An agent may send only `Content-Type` and `Accept` (`header_not_allowed`), with no control characters (`header_injection`). The gateway adds the origin's credential, which the operator stores with `http.credential`; the agent never sees it. It also adds `Idempotency-Key: <decision ID>`.
+- **Headers.** An agent may send only `Content-Type` and `Accept` (`header_not_allowed`), with no control characters (`header_injection`). The gateway adds the origin's credential, which the operator stores with `http.credential`; the agent never sees it. It also adds `Idempotency-Key: purser-<instance>-<decision ID>`. The instance is 16 random hex digits made once per state database, so two gateways (a test and a service, or a reset state directory) never send the same key to one account (D29).
 - **Commit path.** The same as a send:
   - one unit from every pool;
   - a durable intent;
@@ -154,7 +154,7 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
   - Any HTTP response is `accepted` (delivered), and the response goes back to the agent. Its `service` field says what the service said: `succeeded` (2xx), `redirected` (3xx), `refused` (4xx), or `failed` (5xx). **`accepted` is not success.** The answer is journaled as `http_answer` beside the outcome, so `status.get` shows both.
   - No response is `uncertain`, and the reservation is kept.
 - **The response** carries the status, `Content-Type`, `Location`, and `Retry-After`, and the body up to 64,000 bytes. The credential is replaced with `[redacted]`, as is each part of it 8 characters or longer (the token in `Bearer <token>`). Redaction uses the credential that request carried, even if the operator has replaced it since, and runs before the body is cut to its limit, so a credential crossing the limit is removed whole. **Redirects are never followed:** the agent sees the 3xx and its `Location`.
-- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. An uncertain request is settled at most once, even by concurrent reconcilers.
+- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. **Nor after the origin's idempotency window (D29):** a credential may carry `window` seconds (Stripe: 86400). A resend happens only while the time since the original send, by the clock's larger estimate, is less than the window. The send time is recorded with the request before handoff; with no recorded time, nothing is resent. An uncertain request is settled at most once, even by concurrent reconcilers.
 - **Deadlines.** Setting up (connect, TLS) and sending plus the whole reply each have a deadline of the HTTP timeout; at it the gateway shuts the connection. Missing the first is `failed`, the second `uncertain`. Mail is the same with the mail server's timeout, setup including login, sender, and recipients.
 - **Connecting comes before the final check.** The gateway opens the connection (and TLS) without holding its lock, then runs the final check, then sends the request. Authority that ends while connecting stops the request, and a slow server doesn't hold up other requests. A connection that fails is `failed`: nothing was sent. Mail does the same: connecting, TLS, login, sender, and recipients come first; `DATA` and the message follow the final check.
 - **Approvals.** `http.send` is approvable like the other effects. The request must hold `http`, and the approver's grant must cover the endpoint.
@@ -285,7 +285,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `store.create` | `{"object", "data", "name"?}` | Fixture object, version 1 |
 | `store.bind_name` | `{"name", "object"}` | Rebind a name, as when a path is replaced |
 | `issue_root` | `{"holder", "ops", "objects"?, "recipients"?, "expires_in", "pools"?}` | Root handle, standing in for an owner-signed rule |
-| `http.credential` | `{"origin", "header", "value", "idempotent"?}` | Store the credential the gateway adds to requests for `origin` (`scheme://host[:port]`). `idempotent` says the origin honors `Idempotency-Key`, so an uncertain request may be resent |
+| `http.credential` | `{"origin", "header", "value", "idempotent"?, "window"?}` | Store the credential the gateway adds to requests for `origin` (`scheme://host[:port]`). `idempotent` says the origin honors `Idempotency-Key`, so an uncertain request may be resent; `window` (positive seconds, only with `idempotent`) says for how long after the first send (D29) |
 | `revoke_grant` | `{"handle"}` | Trusted revocation |
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
 | `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |
@@ -318,7 +318,7 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 |---|---|---|
 | `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries"}` |
 | `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
-| `http.credential` | as on the control channel | Journaled with the origin, header, and `idempotent`, never the value |
+| `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
 | `root.issue` | as `issue_root` | `{"grant": id}`. **Interim** until person-signed grants (D28, phase 4). The handle never leaves the gateway |
 | `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools"}]}` |

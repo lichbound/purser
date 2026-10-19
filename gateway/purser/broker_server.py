@@ -419,7 +419,7 @@ class BrokerServer:
                                            writes=a.get("writes"), pins=a.get("pins"))}
         if op == "http.credential":
             b.set_http_credential(a["origin"], a["header"], a["value"],
-                                  bool(a.get("idempotent", False)))
+                                  bool(a.get("idempotent", False)), a.get("window"))
             return {}
         if op == "revoke_grant":
             b.revoke_grant(a["handle"])
