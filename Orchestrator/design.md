@@ -1,4 +1,22 @@
-# Bosun design through slice 6
+# Bosun design through slice 7
+
+## Mail evidence and measurements
+
+Mail effects are enumerated through the coordinator's existing lineage view, then enriched from its own `status.get`: `mail_answer.receipt` is the mail server's reply, whereas an accepted outcome with `evidence: "mailbox_copy"` is settlement by the provider's copy. The inspector and stop summary retain that distinction and the provenance. The sender's existing `Commands.reconcile_mail` still validates peer, operation ID and the exact mail summary before accepting any outcome. Worker-provided receipt/evidence fields never establish delivery. A held send retains its original ID and allowance; neither resuming, inspecting, measuring nor stopping can resend it under another ID.
+
+The operator's `DemoLab.reconcile_mail` owns the control-channel operation, followed by a fresh wire inspection. `easy` invokes it once after coordination has stopped and before the lab closes. The coordinator is never given the lab/control socket. That operation asks Purser about all uncertain effects in this operator-owned lab; the wire client has no reconciliation mutation. A copy arriving after stop changes current evidence, not the recorded state at stop or the coordinator's completed/paused scheduling history. SMTP configuration passes through unchanged and the Mac worker needs no new behavior.
+
+The protocol cannot reveal whether IMAP is configured. Optional `Report.mail_lookup` is operator display metadata only: false means "no lookup available", true means "waiting for the provider's copy", and omission explicitly labels lookup availability unavailable. No hint is used to settle, release or replay an effect. Only Purser's own outcome does that.
+
+An additive `events` table records run, step and outbox state changes using SQLite triggers, in the same transaction as each transition. Explicit events record automatic/manual replacements atomically with generation changes, recovered commands, pre-assignment `handle.tree` samples and the first stop inspection. Outbox history retains only replies needed for mail/status/approvals, omitting document-read bodies and issuance handles. The existing outbox remains secret state. There is no timestamp backfill for older ledgers and no new schema version requirement for these additive tables.
+
+`metrics.run_metrics` and `metrics.metrics` only read the ledger and use read-only operations on the coordinator's own session. They never instantiate workers, call the control channel, approve, revoke or reconcile. Counts distinguish scheduling completion from subsequent stop cleanup. Replacement and recovery events retain their classification; repeated unresolved lookups do not count as recoveries. A stop snapshot preserves already-accepted and held effects even after later settlement.
+
+Grant samples come from `handle.tree` before an assignment is dispatched; current limits come from a new tree view. Each sample retains operations, read/write objects, pins, endpoints, shared sends remaining, lifetime remaining and status. No sum of inherited budgets is meaningful. Usage comes from `effects.list` with ledger step associations; reads visible in the ledger are explicitly a subset because worker-internal reads are not advertised. Missing lineage coverage makes totals unavailable.
+
+Host wall-clock history supplies elapsed observations, including pauses and downtime. The gateway journal has no timestamps, so metrics never claim exact approval latency or effect-uncertainty duration. The first recorded uncertain observation and first terminal observation bound the reported observed interval; an unrecorded settlement leaves that interval unavailable. Missing old history stays unavailable. Clock corrections can distort these measurements, and backwards start/end intervals are refused. These are research measurements, never authority inputs.
+
+Only coordinator-owned status queries establish terminal observation times. A worker's mail reply, embedded journal entries or claimed source labels cannot settle a timing interval. Approval readiness now uses the coordinator's ancestor-scoped `approval.status`, with a new stable `approval-observation` command tag to preserve old outbox identities. Metrics ignore older worker-owned approval polls when deriving decision history. Person signatures and exact-mail corroboration remain unchanged.
 
 ## Scheduling and evidence
 

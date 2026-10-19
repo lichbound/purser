@@ -219,6 +219,35 @@ class DemoLab:
             raise RuntimeError(f"demo lab control refused: {op}: {reply.get('error')}")
         return reply["result"]
 
+    def reconcile_mail(self, ledger_path, run):
+        """Operator-only: ask once for provider evidence, then inspect on the wire.
+
+        The coordinator never receives this lab or its control-channel socket.
+        Configuration and mail credentials remain with the operator/gateway.
+        """
+        from .client import WireClient, decode
+        from .inspect import inspect_run
+        from .ledger import Ledger
+        config = json.loads(self.config_path.read_text())
+        ledger = Ledger(ledger_path, read_only=True)
+        client = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]))
+        try:
+            client.negotiate()
+            before = inspect_run(ledger, client, run)
+            if any(e.get("op") == "mail.send" or e.get("kind") == "mail"
+                   for e in before["effects"]["unresolved"]):
+                previous_timeout = self.control.gettimeout()
+                # IMAP evidence can take the mail provider's full deadline.
+                self.control.settimeout(max(previous_timeout or 0, self.effect_seconds["mail.send"] + 15))
+                try:
+                    self.command("reconcile")
+                finally:
+                    self.control.settimeout(previous_timeout)
+            return inspect_run(ledger, client, run)
+        finally:
+            client.close()
+            ledger.close()
+
     def _receive_mail(self):
         records = []
         try:

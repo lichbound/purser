@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -37,7 +38,32 @@ CREATE TABLE IF NOT EXISTS pauses (
 CREATE TABLE IF NOT EXISTS artifact_evidence (
  run TEXT NOT NULL, step TEXT NOT NULL, generation INTEGER NOT NULL,
  written_by TEXT, PRIMARY KEY(run, step, generation));
+CREATE TABLE IF NOT EXISTS events (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, at REAL NOT NULL,
+ kind TEXT NOT NULL, subject TEXT NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL);
 """
+
+
+def event_triggers():
+    """State history commits atomically with scheduling/outbox changes, including crashes."""
+    result = []
+    details = {
+        "runs": ("NEW.id", "NEW.id", "NEW.state", "'{}'", "OLD.state IS NOT NEW.state"),
+        "steps": ("NEW.run", "NEW.name", "NEW.state",
+                  "json_object('generation',NEW.generation,'effect',NEW.effect,'approval',NEW.approval)",
+                  "OLD.state IS NOT NEW.state OR OLD.generation IS NOT NEW.generation OR OLD.effect IS NOT NEW.effect OR OLD.approval IS NOT NEW.approval"),
+        "outbox": ("NEW.run", "NEW.id", "NEW.state",
+                   "json_object('method',NEW.method,'peer',NEW.peer,'reply',CASE WHEN NEW.method IN ('mail','status','approval_request','approval_status') THEN NEW.reply ELSE NULL END)",
+                   "OLD.state IS NOT NEW.state OR OLD.reply IS NOT NEW.reply"),
+    }
+    for table, (run, subject, state, detail, changed) in details.items():
+        for action in ("INSERT", "UPDATE"):
+            condition = " WHEN " + changed if action == "UPDATE" else ""
+            result.append(f"""CREATE TRIGGER IF NOT EXISTS history_{table}_{action.lower()}
+                AFTER {action} ON {table}{condition} BEGIN
+                INSERT INTO events(run,at,kind,subject,state,detail)
+                VALUES ({run},(julianday('now')-2440587.5)*86400,'{table}',{subject},{state},{detail}); END;""")
+    return "\n".join(result)
 
 
 class Ledger:
@@ -71,6 +97,7 @@ class Ledger:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(SCHEMA)
+        self.db.executescript(event_triggers())
         version = self.one("SELECT value FROM meta WHERE key='schema'")
         if version and version["value"] != "1":
             self.close()
@@ -106,6 +133,10 @@ class Ledger:
     def has_table(self, name):
         return self.one("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,)) is not None
 
+    def record(self, run, kind, subject, state="", detail=None):
+        self.db.execute("INSERT INTO events(run,at,kind,subject,state,detail) VALUES (?,?,?,?,?,?)",
+                        (run, time.time(), kind, subject, state, canonical(detail or {})))
+
     def command(self, cid, run, peer, method, request):
         text = canonical(request)
         with self.transaction() as db:
@@ -121,10 +152,13 @@ class Ledger:
                        (cid, run, peer, method, text))
         return self.one("SELECT * FROM outbox WHERE id=?", (cid,)), True
 
-    def outcome(self, cid, state, reply=None, error=None):
+    def outcome(self, cid, state, reply=None, error=None, *, recovery=None):
         with self.transaction() as db:
             db.execute("UPDATE outbox SET state=?,reply=?,error=? WHERE id=?",
                        (state, canonical(reply) if reply is not None else None, error, cid))
+            if recovery:
+                run = self.one("SELECT run FROM outbox WHERE id=?", (cid,))["run"]
+                self.record(run, "recovery", cid, recovery)
 
     def summary(self, run):
         row = self.one("SELECT id,state FROM runs WHERE id=?", (run,))
@@ -134,4 +168,10 @@ class Ledger:
         row["artifacts"] = self.all("SELECT step,generation,object,version,digest FROM artifacts WHERE run=?", (run,))
         row["commands"] = self.all("SELECT id,method,state,error FROM outbox WHERE run=?", (run,))
         row["pauses"] = self.all("SELECT step,generation,reason,automatic FROM pauses WHERE run=? ORDER BY rowid", (run,)) if self.has_table("pauses") else []
+        sender = next((s for s in row["steps"] if s["name"] == "sender"), None)
+        if sender and sender["effect"] == "uncertain":
+            from .mail_evidence import waiting_for_mail
+            config = self.one("SELECT config FROM runs WHERE id=?", (run,))
+            import json
+            row["mail_waiting"] = waiting_for_mail(json.loads(config["config"]).get("mail_lookup"))
         return row

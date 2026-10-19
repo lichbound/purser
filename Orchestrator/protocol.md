@@ -1,4 +1,4 @@
-# Bosun protocol through slice 6
+# Bosun protocol through slice 7
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
@@ -112,7 +112,25 @@ IDs derive from run, role, generation and action. SQLite records actor, method, 
 | Lost open invitation code | Reissue before launching; never replace an enrolled identity |
 | Lost enrollment response | Authenticate with persisted key; pending enrollment reuses that key |
 
-Status verification uses the coordinator's own authenticated connection and ancestor handle, binding peer, `idem`, recipient lists, subject, body SHA-256 and attachment versions. With advertised receipt lookup, the same check corroborates first-delivery claims from the worker. Baseline compatibility trusts the deterministic worker's gateway reply without this independent check. No outcome remains uncertain. An accepted receipt is terminal, even if step state did not advance. Lookup remains available after revocation. `Workflow.reconcile(run, decision=None)` uses an explicit decision, stored decision or advertised operation-ID lookup.
+Status verification uses the coordinator's own authenticated connection and ancestor handle, binding peer, `idem`, recipient lists, subject, body SHA-256 and attachment versions. With advertised receipt lookup, the same check corroborates first-delivery claims from the worker. Baseline compatibility trusts the deterministic worker's gateway reply without this independent check. A missing outcome remains uncertain. An accepted receipt is terminal, even if step state did not advance. Lookup remains available after revocation. `Workflow.reconcile(run, decision=None)` uses an explicit decision, stored decision or advertised operation-ID lookup.
+
+## Mail evidence (slice 7)
+
+`status.get.entries` can include `{kind:"mail_answer", decision, receipt}` alongside outcomes. Bosun displays the receipt only from that coordinator-authenticated response, with source `Purser journal through coordinator status.get`. An accepted outcome carrying `{reconciled:true, evidence:"mailbox_copy"}` is accepted and labeled `settled by the provider's copy`; it is not presented as an SMTP reply. The existing exact-effect check in `Commands.reconcile_mail` is unchanged. The inspector also queries `status.get` for listed mail decisions, because `effects.list` does not carry receipts or evidence fields.
+
+Uncertain mail displays `reservation:"held"`, `waiting` and the recovery rule: Bosun never resends; only the gateway's own evidence settles it. Optional `Report.mail_lookup` is boolean/null operator display metadata, not a wire feature: true displays `waiting for the provider's copy`, false `no lookup available`, omission explicitly labels availability unavailable from Purser. Purser currently advertises neither evidence configuration nor journal timestamps.
+
+Control-channel `reconcile` is exclusively an operator operation. `DemoLab.reconcile_mail(ledger_path, run)` inspects read-only, invokes it once if unresolved mail is present, then inspects again. This is a global reconciliation of that lab's uncertain effects, not a coordinator method or new mail-only operation. `easy` uses it after the coordinator has stopped and closed its clients. It leaves the coordinator's historical scheduling result intact. Mail configuration is passed unchanged; no Mac behavior or wire assignment changes.
+
+## Metrics (slice 7)
+
+`python3 -m bosun.metrics --ledger PATH --config PATH [--run RUN]` emits `{runs:[...], completion_rate:{value,completed,total,source}}`. The callable interfaces are `run_metrics(ledger, coordinator, run)` and `metrics(ledger, coordinator, run=None)`. Allowed wire reads are `hello`, `handle.tree`, `handle.describe`, `effects.list`, `status.get` and `approval.status`, depending on advertised features. They never call control operations or write scheduling state.
+
+Each run contains `outcome`, `interventions`, `approvals`, `effects`, `scope`, `after_stop` and `limits`. Raw scheduling state accompanies the complete/stopped/paused outcome; a completed run remains a completion after stop cleanup. Counts and scope facts retain source labels. `effects.complete:false` means partial evidence and unavailable totals. Scope compares pre-assignment/current tree entries with effect counts; `sends_left` is a shared remaining budget and is never summed. Total reads and unsupported figures are null with an unavailable reason; any ledger read count is labeled a subset.
+
+The additive ledger `events(seq,run,at,kind,subject,state,detail)` records host wall-clock observations. Run/step/outbox changes use transactional triggers; replacement, recovery, scope and first-stop facts are explicit events. Existing ledgers remain readable and receive no invented history. Per-step/run wall durations include waits and downtime. Approval latency is request-to-first-recorded-decision-observation. An effect's uncertainty interval is first recorded uncertain observation to first recorded terminal observation, or its ongoing held age. Exact gateway durations are unavailable because its journal has no timestamps. A later settlement absent from the coordinator history has no invented observation time. Stop reports historical `already_accepted` and `still_held_at_stop` beside `currently_held`.
+
+Terminal times require an outbox `status` record owned by the coordinator; mail replies and worker-owned status records cannot establish them, even when they include forged source labels or journal entries. Approval readiness uses coordinator-owned `approval.status` on the run's ancestor handle, recorded as `<run>:sender:<generation>:approval-observation`; legacy `approval-status` commands retain their original identity and are not trusted timing evidence.
 
 ## Bounds
 

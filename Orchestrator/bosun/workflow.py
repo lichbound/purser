@@ -21,7 +21,7 @@ GRANT_MARGIN = 5
 ANALYSTS = ("analyst_a", "analyst_b")
 VULNERABILITIES = frozenset({"result_check", "generation", "durable_outbox", "worker_keys", "attribution", "approval_poll", "effect_receipt",
     "assignment_lifetime", "model_allowance", "recovery_uncertain", "automatic_limit",
-    "attempt_limit", "effect_identity", "consumed_result", "known_effects_only"})
+    "attempt_limit", "effect_identity", "consumed_result", "known_effects_only", "uncertain_mail_retry"})
 
 
 def digest(data):
@@ -53,6 +53,8 @@ class Report:
     # More documents an analyst may choose to read (version 1, pinned), beside its main input.
     extra_a: tuple = ()
     extra_b: tuple = ()
+    # Optional operator metadata for display only; Purser does not advertise it.
+    mail_lookup: bool | None = None
 
     def objects(self):
         return [self.input_a, self.input_b, *self.extra_a, *self.extra_b,
@@ -73,6 +75,8 @@ class Report:
                 raise ValueError("use one unambiguous bare recipient address")
         if not self.parent:
             raise ValueError("a preauthorized coordinator grant is required")
+        if self.mail_lookup is not None and type(self.mail_lookup) is not bool:
+            raise ValueError("mail_lookup is optional boolean operator metadata")
         if self.model_endpoint and (not self.model_endpoint.startswith("POST ")
                                     or not 1 <= self.model_calls <= MAX_MODEL_CALLS):
             raise ValueError("a model endpoint is 'POST <url>', with 1-8 calls")
@@ -111,7 +115,8 @@ class Workflow:
         clients = {coordinator.peer: coordinator, **{c.peer: c for c in workers.values()}}
         if len(clients) != 5 or set(workers) != set(STEPS):
             raise ValueError("coordinator and four separately bound worker clients are required")
-        self.commands = Commands(ledger, clients, checkpoint, observer=coordinator)
+        self.commands = Commands(ledger, clients, checkpoint, observer=coordinator,
+                                 vulnerabilities=self.vulnerabilities & {"uncertain_mail_retry"})
         for client in workers.values():
             if getattr(client, "process_worker", False):
                 saved = ledger.one("SELECT request FROM outbox WHERE peer=? AND method='assign' ORDER BY rowid DESC LIMIT 1", (client.peer,))
@@ -126,7 +131,7 @@ class Workflow:
         with self.ledger.transaction() as db:
             old = self.ledger.one("SELECT config FROM runs WHERE id=?", (run,))
             if old:
-                if old["config"] != canonical(asdict(report)):
+                if canonical(asdict(Report(**json.loads(old["config"])))) != canonical(asdict(report)):
                     raise ValueError("run ID already has another configuration")
                 return
             if db.execute("SELECT count(*) FROM runs").fetchone()[0]:
@@ -235,6 +240,17 @@ class Workflow:
                     db.execute("UPDATE attempts SET handles=?,state='assigned' WHERE run=? AND step=? AND generation=?",
                                (canonical(handles), run, role, generation))
                     db.execute("UPDATE steps SET state='assigned' WHERE run=? AND name=?", (run, role))
+        dispatched = self.ledger.one("SELECT id FROM outbox WHERE run=? AND id IN (?,?) AND state!='pending'",
+            (run, f"{run}:{role}:{generation}:compute", f"{run}:{role}:{generation}:mail"))
+        if self.coordinator.features.lineage_view and not dispatched and not self.ledger.one(
+                "SELECT seq FROM events WHERE run=? AND kind='scope' AND subject=?",
+                (run, f"{role}:{generation}")):
+            from .inspect import tree_view
+            tree = tree_view(self.coordinator, config.parent)
+            self.ledger.record(run, "scope", f"{role}:{generation}", detail={
+                "source": "Purser handle.tree before assignment",
+                "generation": generation,
+                "grants": [g for g in tree["grants"] if g["holder"] == client.peer]})
         return handles
 
     def _fits(self, run, role, generation, handles, config):
@@ -416,6 +432,7 @@ class Workflow:
             if recovered_command:
                 db.execute("UPDATE outbox SET state='done',reply=?,error=NULL WHERE id=?",
                            (canonical(artifact), recovered_command))
+                self.ledger.record(run, "recovery", recovered_command, "publication")
         return True
 
     def _recover_publication(self, run, role, generation):
@@ -492,9 +509,12 @@ class Workflow:
             prior_mail = self.ledger.one("SELECT state FROM outbox WHERE id=?",
                                           (f"{run}:sender:{generation}:mail",))
             dispatched = prior_mail and prior_mail["state"] in {"sending", "uncertain", "needs_reconciliation", "done"}
-            if client.features.approval_status and not dispatched and "approval_poll" not in self.vulnerabilities:
-                approval = self._call(run, "sender", generation, "approval-status", client,
-                    "approval_status", handles["send"], {"approval": step["approval"]}, refresh=True)
+            if self.coordinator.features.approval_status and not dispatched and "approval_poll" not in self.vulnerabilities:
+                # An ancestor-scoped observation records a trusted decision time
+                # for metrics, without accepting a worker's polling claim.
+                own = self.ledger.one("SELECT handle FROM runs WHERE id=?", (run,))["handle"]
+                approval = self._call(run, "sender", generation, "approval-observation", self.coordinator,
+                    "approval_status", own, {"approval": step["approval"]}, refresh=True)
                 if approval["status"] != "approved":
                     raise RecoveryRequired("waiting for an approved, live person decision")
             args["approval"] = step["approval"]
@@ -527,6 +547,10 @@ class Workflow:
             if status == "accepted":
                 db.execute("UPDATE attempts SET state='result_available' WHERE run=? AND step='sender' AND generation=?", (run, generation))
         if status != "accepted":
+            if status == "uncertain":
+                from .mail_evidence import waiting_for_mail
+                raise RecoveryRequired(waiting_for_mail(config.mail_lookup) +
+                                       "; reservation held; Bosun never resends")
             raise RecoveryRequired("send has not been confirmed accepted")
 
     def stop(self, run):
@@ -567,7 +591,11 @@ class Workflow:
 
     def _stopped_summary(self, run):
         from .inspect import inspect_run
-        return {**self.ledger.summary(run), "inspection": inspect_run(self.ledger, self.coordinator, run)}
+        inspection = inspect_run(self.ledger, self.coordinator, run)
+        if not self.ledger.one("SELECT seq FROM events WHERE run=? AND kind='stop_snapshot'", (run,)):
+            self.ledger.record(run, "stop_snapshot", run, "stopped", {
+                "authority": inspection["authority"], "effects": inspection["effects"]})
+        return {**self.ledger.summary(run), "inspection": inspection}
 
     def reconcile(self, run, decision=None):
         step = self.ledger.one("SELECT * FROM steps WHERE run=? AND name='sender'", (run,))
@@ -606,6 +634,8 @@ class Workflow:
         if automatic and self._recover_publication(run, role, step["generation"]):
             return False
         with self.ledger.transaction() as db:
+            self.ledger.record(run, "replacement", role, "automatic" if automatic else "manual",
+                               {"generation": step["generation"] + 1})
             if automatic:
                 db.execute("UPDATE pauses SET automatic=1 WHERE run=? AND step=? AND generation=?", (run, role, step["generation"]))
             db.execute("UPDATE outbox SET state='superseded' WHERE run=? AND id LIKE ? "

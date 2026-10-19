@@ -127,6 +127,9 @@ def main() -> int:
             channel_public_port=args.channel_public_port, port=8744,
             timeout=None, run=run, bundle_copy=share / "bundle.json", unconfined=args.unconfined)
         result = coordinate(options)
+        # Operator tooling owns the lab/control socket. coordinate() never gets it.
+        inspection = lab.reconcile_mail(base / "bosun" / "controller" / "run.sqlite", run)
+        say(json.dumps({"Mail evidence after operator lookup": inspection["effects"]}))
         say("Done: check your inbox." if result == 0 else "The run didn't complete; see above.")
         return result
     finally:

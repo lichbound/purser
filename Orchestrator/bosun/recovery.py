@@ -6,6 +6,9 @@ import json
 import hashlib
 
 from .client import PurserError, ReplyLost
+from .mail_evidence import mail_facts
+
+VULNERABILITIES = frozenset({"uncertain_mail_retry"})
 
 
 class RecoveryRequired(RuntimeError):
@@ -15,7 +18,10 @@ class RecoveryRequired(RuntimeError):
 
 
 class Commands:
-    def __init__(self, ledger, clients, checkpoint=None, observer=None):
+    def __init__(self, ledger, clients, checkpoint=None, observer=None, vulnerabilities=()):
+        if set(vulnerabilities) - VULNERABILITIES:
+            raise ValueError("unknown recovery vulnerable control")
+        self.vulnerabilities = set(vulnerabilities)
         self.ledger, self.clients = ledger, clients
         self.observer = observer
         self.checkpoint = checkpoint or (lambda point, command: None)
@@ -55,9 +61,13 @@ class Commands:
         receipt = json.loads(row["reply"]) if row["reply"] else {}
         if unknown and method == "mail" and (client.features.status_by_idem or
                 (client.features.send_decision and receipt.get("decision"))):
+            if "uncertain_mail_retry" in self.vulnerabilities:
+                # Lab-only counterexample: try a new logical effect for a held send.
+                return client.mail(handle, **{**args, "idem": args["idem"] + ":retry"})
             try:
                 self.reconcile_mail(cid)
-                return json.loads(self.ledger.one("SELECT reply FROM outbox WHERE id=?", (cid,))["reply"])
+                recovered = json.loads(self.ledger.one("SELECT reply FROM outbox WHERE id=?", (cid,))["reply"])
+                return recovered
             except PurserError as exc:
                 if exc.reason != "unknown_decision":
                     raise RecoveryRequired("gateway status lookup was refused") from exc
@@ -83,7 +93,8 @@ class Commands:
                 {"code": exc.code, "reason": exc.reason, "decision": exc.decision}))
             raise
         self.checkpoint("reply", row)
-        self.ledger.outcome(cid, "done", result)
+        recovery = "replay" if unknown and method in {"write", "compute", "mail", "derive", "invite", "approval_request"} else None
+        self.ledger.outcome(cid, "done", result, recovery=recovery)
         return result
 
     def replay_pending(self, run):
@@ -125,5 +136,10 @@ class Commands:
         result = outcomes[-1] if outcomes else "uncertain"
         if result not in {"accepted", "failed", "cancelled", "uncertain"}:
             raise RecoveryRequired("unknown effect outcome")
-        self.ledger.outcome(cid, "done", {"status": result, "decision": decision})
+        config = json.loads(self.ledger.one("SELECT config FROM runs WHERE id=?", (row["run"],))["config"])
+        facts = mail_facts(entries, decision, config.get("mail_lookup"))
+        prior = json.loads(row["reply"]) if row["reply"] else {}
+        unknown = row["state"] in {"sending", "uncertain", "needs_reconciliation"} or prior.get("status") == "uncertain"
+        self.ledger.outcome(cid, "done", {**facts, "status": result, "decision": decision},
+                            recovery="lookup" if unknown and result in {"accepted", "failed", "cancelled"} else None)
         return result

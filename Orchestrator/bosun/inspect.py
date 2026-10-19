@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .client import PurserError, ReplyLost, Unsupported, WireClient, decode
 from .ledger import Ledger
+from .mail_evidence import mail_facts
 
 VULNERABILITIES = frozenset({"known_effects_only"})
 MAX_EFFECT_PAGES = 100
@@ -127,7 +128,8 @@ def effect_evidence(ledger, coordinator, run, role=None, *, vulnerabilities=()):
     if not row:
         raise ValueError("unknown run")
     if coordinator.features.lineage_view and "known_effects_only" not in vulnerabilities:
-        return listed_evidence(ledger, coordinator, run, role)
+        result = listed_evidence(ledger, coordinator, run, role)
+        return mail_details(result, coordinator, json.loads(row["config"]))
     config = json.loads(row["config"])
     result = {"source": "Purser", "accepted": [], "unresolved": [], "settled": [], "unavailable": []}
     attempts = ledger.all("SELECT * FROM attempts WHERE run=? ORDER BY step,generation", (run,))
@@ -168,6 +170,31 @@ def effect_evidence(ledger, coordinator, run, role=None, *, vulnerabilities=()):
             bucket = "accepted" if status == "accepted" else "settled" if status in {"failed", "cancelled", "published", "not_published"} else "unresolved"
             fact["reservation"] = "held" if bucket == "unresolved" and head["kind"] != "write" else "none"
             result[bucket].append(fact)
+    return mail_details(result, coordinator, config)
+
+
+def mail_details(result, coordinator, config):
+    """effects.list carries no receipt: look it up using the coordinator's own handle."""
+    facts = result["accepted"] + result["unresolved"] + result["settled"]
+    for fact in facts:
+        if fact.get("op") != "mail.send" and fact.get("kind") != "mail":
+            continue
+        try:
+            if not coordinator.features.send_decision and not coordinator.features.status_by_idem:
+                raise Unsupported("mail status lookup not advertised")
+            entries = coordinator.status(config["parent"], decision=fact["decision"])["entries"]
+            intent = next((e for e in entries if e.get("id") == fact["decision"] and e.get("kind") == "mail"), None)
+            if intent is None or (fact.get("idem") and intent.get("idem") != fact["idem"]):
+                raise ValueError("mail intent mismatch")
+            details = mail_facts(entries, fact["decision"], config.get("mail_lookup"))
+            fact.update({k: v for k, v in details.items() if k != "source"})
+            fact["evidence_source"] = details["source"]
+            fact["reservation"] = "spent" if details["status"] == "accepted" else "held" if details["status"] == "uncertain" else "released"
+        except (PurserError, ReplyLost, Unsupported, ValueError, KeyError, TypeError) as exc:
+            fact["mail_evidence_unavailable"] = str(exc)
+    for bucket in ("accepted", "unresolved", "settled"):
+        result[bucket] = [f for f in facts if (
+            "accepted" if f["status"] == "accepted" else "unresolved" if f["status"] in {"uncertain", "in_flight"} else "settled") == bucket]
     return result
 
 
