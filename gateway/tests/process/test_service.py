@@ -1,0 +1,225 @@
+"""Purser as a standing service (D28, phase 1), run the way a user runs it.
+
+The service starts on its own (no harness, no control channel), keeps its
+state and certificate across restarts, and takes operator operations only
+on an owner-only socket. Test-only operations are refused and journaled.
+Outcomes are checked from outside: file modes, the journal in the state
+database, and a real agent built on the SDK.
+"""
+
+import base64
+import json
+import os
+import signal
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from harness.http_service import Service as WebService
+
+GATEWAY = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(GATEWAY / "sdk"))
+from purser_client import Client, Denied, enroll  # noqa: E402
+
+from purser.wire import recv_frame, send_frame  # noqa: E402  (the operator's own framing)
+
+TEST_ONLY = ["peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
+             "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
+             "human.register", "human.revoke", "session.register", "shutdown"]
+
+
+class Running:
+    """One service process on a state directory."""
+
+    def __init__(self, state: Path, vulns=()):
+        self.state, self.vulns = state, vulns
+        self.proc = None
+
+    def start(self):
+        cmd = [sys.executable, "-m", "purser.service", "--state", str(self.state),
+               "--remote-host", "127.0.0.1", "--remote-port", "0"]
+        if self.vulns:
+            cmd += ["--vulns", ",".join(self.vulns)]
+        self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 20
+        while not (self.state / "operator.sock").exists():
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError(f"service didn't start: {self.proc.communicate()}")
+            time.sleep(0.05)
+        return self
+
+    def op(self, op, **args) -> dict:
+        sock = socket.socket(socket.AF_UNIX)
+        sock.connect(str(self.state / "operator.sock"))
+        with sock:
+            send_frame(sock, {"id": "t", "op": op, "args": args})
+            return recv_frame(sock)
+
+    def ok(self, op, **args):
+        reply = self.op(op, **args)
+        assert reply["ok"], reply
+        return reply["result"]
+
+    @property
+    def gateway(self) -> str:
+        return f"127.0.0.1:{self.ok('remote.port')['port']}"
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            self.proc.wait(20)
+        return self.proc.returncode
+
+    def journal(self) -> list[dict]:
+        db = sqlite3.connect(self.state / "broker.db")
+        try:
+            return [json.loads(body) for (body,) in db.execute("SELECT body FROM journal ORDER BY seq")]
+        finally:
+            db.close()
+
+
+@pytest.fixture
+def service(tmp_path):
+    running = []
+
+    def start(vulns=(), state=None):
+        r = Running(state or tmp_path / "service", vulns).start()
+        running.append(r)
+        return r
+
+    yield start
+    for r in running:
+        r.stop()
+
+
+def test_it_starts_alone_with_owner_only_state(service):
+    s = service()
+    status = s.ok("status")
+    assert status["clock"]["certain"] and status["mail"] == "none"
+    assert len(status["certificate_sha256"]) == 64
+    for path, mode in ((s.state, 0o700), (s.state / "operator.sock", 0o600),
+                       (s.state / "tls" / "key.pem", 0o600)):
+        assert stat.S_IMODE(path.stat().st_mode) == mode, path
+
+
+@pytest.mark.parametrize("vulns", [(), ("open_operator_socket",)], ids=["real", "open_operator_socket"])
+def test_the_operator_socket_is_the_owners_alone(service, vulns):
+    s = service(vulns)
+    mode = stat.S_IMODE((s.state / "operator.sock").stat().st_mode)
+    assert (mode & 0o077 != 0) is bool(vulns)
+
+
+@pytest.mark.parametrize("op", TEST_ONLY)
+def test_test_only_operations_are_refused_and_journaled(service, op):
+    s = service()
+    reply = s.op(op, point="send.handed", seconds=86400, peer="intruder", entries=1000)
+    assert reply["error"] == {"code": "refused", "reason": "test_only"}
+    assert {"kind": "operator_refused", "op": op} in [
+        {k: e.get(k) for k in ("kind", "op")} for e in s.journal()]
+
+
+@pytest.mark.parametrize("vulns", [(), ("operator_test_ops",)], ids=["real", "operator_test_ops"])
+def test_a_service_cant_be_paused_or_read_unfiltered(service, vulns):
+    s = service(vulns)
+    armed = s.op("pause.arm", point="send.handed")
+    unfiltered = s.op("journal")
+    assert armed["ok"] is bool(vulns) and unfiltered["ok"] is bool(vulns)
+    refused = [e["op"] for e in s.journal() if e["kind"] == "operator_refused"]
+    assert refused == ([] if vulns else ["pause.arm", "journal"])
+
+
+def test_one_service_per_state_directory(service, tmp_path):
+    s = service()
+    second = subprocess.run([sys.executable, "-m", "purser.service", "--state", str(s.state),
+                             "--remote-port", "0"], cwd=GATEWAY, capture_output=True, text=True,
+                            timeout=20)
+    assert second.returncode != 0 and "another purser service" in second.stderr
+    assert s.ok("status")  # the first one is undisturbed
+
+
+def test_sigterm_stops_it_cleanly(service):
+    s = service()
+    assert s.stop() == 0
+    assert not (s.state / "operator.sock").exists()
+    assert "stopped" in s.proc.stdout.read()
+
+
+def test_an_agent_works_across_restarts_and_the_operator_can_stop_it(service, tmp_path):
+    s = service()
+    s.ok("store.create", object="obj-notes", data=base64.b64encode(b"week 42 notes").decode())
+    root = s.ok("root.issue", holder="matt", ops=["read", "derive"], objects=["obj-notes"],
+                expires_in=3600)["grant"]
+    inv = s.ok("root.invite", grant=root, name="helper", ops=["read"], objects=["obj-notes"],
+               expires_in=1800)
+    pin = s.ok("status")["certificate_sha256"]
+    assert inv["certificate_sha256"] == pin
+    assert '"h_' not in json.dumps([s.ok("root.list"), inv])  # no handle leaves the gateway
+    identity = enroll(s.gateway, code=inv["code"], fingerprint=inv["certificate_sha256"])
+    with Client.remote(identity) as agent:
+        assert agent.read("obj-notes").data == b"week 42 notes"
+
+    # A restart keeps state, grants, and the certificate: the agent's pin still holds.
+    s.stop()
+    s = service(state=s.state)
+    assert s.ok("status")["certificate_sha256"] == pin
+    identity.address = s.gateway
+    with Client.remote(identity) as agent:
+        assert agent.read("obj-notes").data == b"week 42 notes"
+        s.ok("root.revoke", grant=root)
+        with pytest.raises(Denied, match="revoked"):
+            agent.read("obj-notes")
+    actions = [e.get("action") for e in s.journal() if e["kind"] == "operator"]
+    assert {"store.create", "root.issue", "root.invite"} <= set(actions)
+    assert any(e["kind"] == "revoke" and e.get("by") == "operator" for e in s.journal())
+
+
+def test_a_credential_is_used_but_never_recorded_or_shown(service):
+    api = WebService()
+    try:
+        s = service()
+        secret = "Bearer sk_live_service_0123456789"
+        s.ok("http.credential", origin=api.origin, header="Authorization", value=secret,
+             idempotent=True)
+        root = s.ok("root.issue", holder="matt", ops=["http", "derive"], expires_in=3600,
+                    endpoints=[f"POST {api.origin}/v1/things"], pools={"policy:api": 2})["grant"]
+        inv = s.ok("root.invite", grant=root, name="caller", ops=["http"],
+                   endpoints=[f"POST {api.origin}/v1/things"], expires_in=600)
+        identity = enroll(s.gateway, code=inv["code"], fingerprint=inv["certificate_sha256"])
+        with Client.remote(identity) as agent:
+            out = agent.http("POST", api.origin + "/v1/things", idem="t-1", body=b"{}")
+        assert out.succeeded and api.log[0]["headers"]["authorization"] == secret
+        recorded = (s.state / "broker.db").read_bytes()
+        shown = json.dumps([s.ok("status"), s.ok("root.list")] + s.journal())
+        assert "sk_live_service" not in shown
+        assert any(e.get("action") == "http.credential" and e.get("origin") == api.origin
+                   for e in s.journal())
+        assert recorded.count(b"sk_live_service") == 1  # the stored credential itself, not the journal
+    finally:
+        api.close()
+
+
+def test_purser_admin_drives_it(service, tmp_path):
+    s = service()
+    notes = tmp_path / "notes.txt"
+    notes.write_text("hello")
+    admin = lambda *a: subprocess.run(  # noqa: E731
+        [sys.executable, "-m", "purser.admin", "--state", str(s.state), *a], cwd=GATEWAY,
+        capture_output=True, text=True, timeout=20)
+    assert json.loads(admin("doc", "add", "obj-notes", str(notes)).stdout) == {"added": "obj-notes"}
+    root = json.loads(admin("root", "issue", "--holder", "matt", "--ops", "read,derive",
+                            "--objects", "obj-notes", "--expires-in", "600",
+                            "--pool", "p=3").stdout)["grant"]
+    listed = json.loads(admin("root", "list").stdout)["roots"]
+    assert [r["grant"] for r in listed] == [root] and listed[0]["status"] == "active"
+    refused = admin("root", "revoke", "g-nope")
+    assert refused.returncode == 1 and "unknown_root" in refused.stderr
+    s.stop()
+    gone = admin("status")
+    assert gone.returncode == 1 and "is it running" in gone.stderr

@@ -10,24 +10,28 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 26 steps, 639 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests at slice 6); its local workers run confined.
+> - **State (2026-10-19):** Purser has 27 steps, 666 tests, and a vulnerable build for every protection. It now runs as a standing service (D28, phase 1); Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests at slice 6), with confined local workers.
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
->   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac).
+>   - **The service:** `sh gateway/service/install.sh` in WSL installs it as a systemd user unit (systemd is already on). It runs on `~/.purser/service`, port 8753, and is operated with `purser-admin`.
 > - **This session (2026-10-19):**
->   - **Bosun slice 6, confined local workers** ([report](Orchestrator/reports/slice-6.md)), moved in from ChatGPT's copy and finished.
->   - **Gateway step 25, mail's receipt and evidence (D26)** ([report](gateway/reports/gateway-25-mail-evidence.md)): the receipt is journaled. An uncertain send is settled only by the provider's copy to the sending account, found over IMAP and read back in full.
->   - **Gateway step 26, the agent SDK (D27)** ([report](gateway/reports/gateway-26-sdk.md)):
->     - `gateway/sdk/purser_client` gives typed outcomes, required stable IDs, no hidden resend, and a pinned certificate.
->     - Its second client, an expense filer, files and mails once across kills and reruns.
->     - The agent CLI and the lab's remote client moved onto it.
->   - **Bosun slice 7** ([brief](docs/bosun-chatgpt-prompt-7.md)): D26 evidence in Bosun, plus review 65's run metrics. ChatGPT was writing it directly in `Orchestrator/` at the end of the session; its files aren't committed or reviewed.
+>   - Bosun slice 6 (confined workers).
+>   - Gateway step 25, mail evidence (D26), now on in Matt's `icloud.json`.
+>   - Gateway step 26, the agent SDK and expense filer (D27).
+>   - Note 66 and **D28**, Purser as a service, with seven decisions.
+>   - **Gateway step 27** ([report](gateway/reports/gateway-27-service.md)):
+>     - `purser.service` runs alone, with state and certificate kept;
+>     - an owner-only operator socket refuses the lab's test-only operations;
+>     - `purser-admin`, and the systemd installer;
+>     - interim operator roots until person-signed grants.
+>   - **Bosun slice 7** ([brief](docs/bosun-chatgpt-prompt-7.md)): ChatGPT was writing it directly in `Orchestrator/`. Not reviewed or committed.
 > - **Waiting on Matt:**
->   - Rerunning `python3 device/mail_config.py` in WSL turns mail evidence on (it adds iCloud's IMAP server). Optionally, add a Mail rule for the evidence copies; if it moves them, `imap_folder` must name that folder.
->   - Optional: `python3-pytest-xdist`; the folder rename; slice 6's request for a Unix-socket listener.
+>   - Run `sh gateway/service/install.sh` in WSL, then `purser-admin status`. Optionally `sudo loginctl enable-linger mryan`, so it runs with no WSL terminal open.
+>   - To use real mail, add `{"smtp_config": "/home/mryan/.purser/icloud.json"}` to `~/.purser/service/service.json`, then `systemctl --user restart purser`.
+>   - Optional: `python3-pytest-xdist`; the folder rename.
 > - **Next session:**
->   1. Review Bosun slice 7 once ChatGPT hands it back: its suite once, isolated, against step 26; planted bugs; then commit.
->   2. When Matt is ready: a real two-machine rerun (`bosun.easy`), confined, with mail evidence on and slice 7's metrics.
->   3. Then review 65's next steps: a protocol frontend (a tool server such as MCP) over the SDK, and a frozen version for outside review. macOS confinement is proposed in the slice 6 report, not built.
+>   1. Review Bosun slice 7 once ChatGPT hands it back (its suite once, isolated; planted bugs).
+>   2. D28 phase 2 (gateway step 28): read operations on the operator socket, `purser-admin watch`, and the read-only operator pane on 127.0.0.1 with a login token.
+>   3. Then phase 3 (settling on a timer, health, the pane's stop-or-observe buttons) and phase 4 (person-signed root grants, the person pane, notifications). Bosun slice 8 (a long-lived coordinator on the service) can go to ChatGPT alongside.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D27 so far)
+docs/decisions.md  every decision, dated (D1–D28 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -53,6 +53,8 @@ gateway/
   adapters/        untrusted tool renderers, run sandboxed
   sdk/             purser_client, the agent-side SDK (D27), and examples/expense_filer.py;
                    speaks only the wire protocol
+  service/         install.sh: the gateway as a systemd user service (D28); purser/service.py
+                   and purser/admin.py are the service and its operator CLI
   device/          the person's device helper, a remote agent CLI, the Mac demo
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
@@ -148,7 +150,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 26 are done, 639 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
+- **Steps:** 27 are done, 666 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

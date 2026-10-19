@@ -1,0 +1,351 @@
+"""Purser as a standing service (D28, note 66, phase 1).
+
+    python3 -m purser.service --state ~/.purser/service
+
+Unlike the lab's `broker_server`, nothing hands this process a control
+channel. It starts on its own, keeps everything in its state directory,
+and survives restarts:
+
+- **State:** `STATE/broker.db`, `STATE/store`, the TLS certificate in
+  `STATE/tls` (made once, so remote agents keep the same pin), and the
+  operator socket. The directory is owner-only.
+- **The real clock** always. Remote agents connect over TLS 1.3 with
+  signed sessions, on `remote_host:remote_port` (LAN, 0.0.0.0:8753 by
+  default, clear of the lab's 8742-8745). Local agents connect the same
+  way; no one hands the gateway a socket and a name.
+- **The operator socket** (`STATE/operator.sock`, owner-only, and only
+  this user's processes, checked by the kernel's peer credentials) takes
+  operator operations only. Test-only operations (pause points, clock
+  changes, attaching a peer or receiver, the unfiltered journal, journal
+  room, registering keys directly) are refused, and the refusal is
+  journaled. `purser.admin` is its command-line client.
+- **One instance per state directory**, by an exclusive lock.
+- **Stops cleanly** on SIGTERM or SIGINT (systemd's stop). In-flight
+  effects settle as usual; anything a stop interrupts is resolved by
+  recovery on the next start.
+
+Until person-signed root grants arrive (phase 4), the operator can issue a
+root grant and invite an agent under it (`root.issue`, `root.invite`).
+That's the interim stand-in for the person's signature, journaled as the
+operator's; phase 4 removes it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import signal
+import socket
+import ssl
+import struct
+import sys
+import threading
+import time
+from pathlib import Path
+
+from .broker import FEATURES, INVITE_TTL
+from .broker_server import BrokerServer, STATE_OPS
+from .smtp import load_config
+from .wire import recv_frame, send_frame
+
+DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
+            "ack_timeout": 5.0, "smtp_config": None}
+CONFIG_KEYS = set(DEFAULTS)
+CERT_DAYS = 825
+
+# What the operator may do. Everything else the lab's control channel accepts is refused.
+OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", "pair.open",
+                "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
+                "root.issue", "root.list", "root.invite", "root.revoke"}
+TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
+             "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
+             "human.register", "human.revoke", "session.register", "shutdown"}
+
+# Service-level vulnerable controls, for tests only (`--vulns`, as the lab's broker takes).
+SERVICE_VULNERABILITIES = frozenset({
+    "operator_test_ops",     # the operator socket accepts the lab's test-only operations
+    "open_operator_socket",  # the operator socket is world-writable, and any user may speak on it
+})
+
+
+def make_certificate(directory: Path) -> tuple[Path, Path]:
+    """The gateway's own self-signed certificate, made once. Clients pin its SHA-256."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    cert_path, key_path = directory / "cert.pem", directory / "key.pem"
+    if cert_path.exists() and key_path.exists():
+        return cert_path, key_path
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "purser-service")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=CERT_DAYS))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return cert_path, key_path
+
+
+def load_settings(state: Path, args) -> dict:
+    settings = dict(DEFAULTS)
+    path = state / "service.json"
+    if path.exists():
+        given = json.loads(path.read_text())
+        if not isinstance(given, dict) or set(given) - CONFIG_KEYS:
+            raise ValueError(f"{path}: only {sorted(CONFIG_KEYS)}")
+        settings.update(given)
+    for key in CONFIG_KEYS:
+        value = getattr(args, key, None)
+        if value is not None:
+            settings[key] = value
+    return settings
+
+
+class Service:
+    def __init__(self, state: Path, settings: dict, vulns=()):
+        self.state = state
+        self.vulns = set(vulns)
+        broker_vulns = [v for v in vulns if v not in SERVICE_VULNERABILITIES]
+        cert, key = make_certificate(state / "tls")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_3
+        tls.load_cert_chain(cert, key)
+        self.fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+        smtp = load_config(settings["smtp_config"]) if settings["smtp_config"] else None
+        self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
+                                   settings["remote_host"], int(settings["remote_port"]),
+                                   self.fingerprint, True, float(settings["http_timeout"]),
+                                   FEATURES, smtp)
+        self.started = time.time()
+        self.settings = settings
+        self.stopping = threading.Event()
+        self.operator = self._open_operator_socket()
+
+    # ---- the operator socket ----
+
+    def _open_operator_socket(self) -> socket.socket:
+        path = self.state / "operator.sock"
+        if path.exists():
+            path.unlink()  # a stale socket from a crash; the lock says no one else is running
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            sock.bind(str(path))
+        finally:
+            os.umask(old)
+        os.chmod(path, 0o666 if "open_operator_socket" in self.vulns else 0o600)
+        sock.listen(8)
+        threading.Thread(target=self._accept_operators, args=(sock,), daemon=True).start()
+        return sock
+
+    def _accept_operators(self, listener: socket.socket) -> None:
+        while not self.stopping.is_set():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve_operator, args=(conn,), daemon=True).start()
+
+    def _same_user(self, conn: socket.socket) -> bool:
+        creds = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _, uid, _ = struct.unpack("3i", creds)
+        return uid == os.getuid() or "open_operator_socket" in self.vulns
+
+    def _serve_operator(self, conn: socket.socket) -> None:
+        with conn:
+            if not self._same_user(conn):
+                return  # another user on this machine gets nothing, not even a refusal
+            while not self.stopping.is_set():
+                try:
+                    msg = recv_frame(conn)
+                except (EOFError, OSError, ValueError):
+                    return
+                op, args = msg.get("op"), msg.get("args") or {}
+                try:
+                    result = self.operate(op, args)
+                    reply = {"re": msg.get("id"), "ok": True, "result": result}
+                except Refused as exc:
+                    reply = {"re": msg.get("id"), "ok": False,
+                             "error": {"code": "refused", "reason": exc.reason}}
+                except Exception as exc:  # an operator's mistake, reported, not fatal
+                    reply = {"re": msg.get("id"), "ok": False,
+                             "error": {"code": "failed", "reason": f"{type(exc).__name__}: {exc}"}}
+                try:
+                    send_frame(conn, reply)
+                except OSError:
+                    return
+
+    def operate(self, op, args: dict):
+        b = self.server.broker
+        if op not in OPERATOR_OPS:
+            if op in TEST_ONLY and "operator_test_ops" in self.vulns:
+                return self._lab_control(op, args)
+            with b.lock:
+                b.journal.record("operator_refused", op=str(op)[:64])
+            raise Refused("test_only" if op in TEST_ONLY else "unknown_op")
+        if op == "status":
+            return self.status()
+        if op.startswith("root."):
+            return self._root(op, args)
+        result = self._lab_control(op, args)
+        if op in ("store.create", "store.bind_name", "http.credential", "pair.open",
+                  "session.revoke", "reconcile"):
+            with b.lock:
+                b.journal.record("operator", action=op, **_audit(op, args))
+        return result
+
+    def _lab_control(self, op, args):
+        if op in STATE_OPS:
+            with self.server.broker.lock:
+                return self.server._control(op, args)
+        return self.server._control(op, args)
+
+    def status(self) -> dict:
+        clock = self.server.clock
+        return {"version": 1, "state": str(self.state), "uptime": round(time.time() - self.started, 1),
+                "certificate_sha256": self.fingerprint,
+                "remote": f"{self.settings['remote_host']}:{self.server.listener.getsockname()[1]}",
+                "clock": {"certain": clock.certain}, "features": list(self.server.advertise),
+                "effect_seconds": self.server.effect_seconds,
+                "mail": "smtp" if self.settings["smtp_config"] else "none",
+                "journal_entries": len(self.server.journal.entries)}
+
+    # ---- interim operator roots (until person-signed grants, phase 4) ----
+
+    def _root(self, op: str, a: dict):
+        """Public broker methods take the broker's lock themselves; direct reads take it here."""
+        b = self.server.broker
+        if op == "root.issue":
+            handle = b.issue_root(a["holder"], ops=a["ops"], objects=a.get("objects", ()),
+                                  recipients=a.get("recipients", ()), expires_in=a["expires_in"],
+                                  pools=a.get("pools"), max_recipients=a.get("max_recipients"),
+                                  endpoints=a.get("endpoints", ()), writes=a.get("writes"),
+                                  pins=a.get("pins"))
+            with b.lock:
+                gid = b._grant_by_token(handle).gid
+                b.journal.record("operator", action="root.issue", grant=gid, holder=a["holder"],
+                                 interim=True)
+            return {"grant": gid}  # the handle stays inside the gateway
+        if op == "root.list":
+            with b.lock:
+                now = b.clock.now()
+                rows = b.db.execute("SELECT gid, holder, ops, expires_at, revoked, pools FROM grants "
+                                    "WHERE parent IS NULL ORDER BY rowid").fetchall()
+            return {"roots": [{"grant": gid, "holder": holder, "ops": json.loads(ops),
+                               "expires_in": round(max(0.0, expires_at - now), 1),
+                               "status": "revoked" if revoked else
+                               ("expired" if expires_at <= now else "active"),
+                               "pools": json.loads(pools)}
+                              for gid, holder, ops, expires_at, revoked, pools in rows]}
+        with b.lock:
+            row = b.db.execute("SELECT 1 FROM grants WHERE gid = ? AND parent IS NULL",
+                               (a.get("grant"),)).fetchone()
+            grant = b._grant(a["grant"]) if row else None
+            if grant is None:
+                raise Refused("unknown_root")
+            if op == "root.revoke":
+                with b._tx():
+                    b.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (grant.gid,))
+                    b.journal.record("revoke", protected=True, grant=grant.gid, by="operator")
+                return {}
+        # root.invite: an agent enrolls under this root with its own key, as with agent.invite.
+        invitation = b.invite(grant.holder, grant.token, name=a["name"], ops=a["ops"],
+                              objects=a.get("objects", ()), recipients=a.get("recipients", ()),
+                              expires_in=a["expires_in"], max_sends=a.get("max_sends"),
+                              max_recipients=a.get("max_recipients"),
+                              invite_seconds=a.get("invite_seconds", INVITE_TTL),
+                              endpoints=a.get("endpoints", ()), writes=a.get("writes"),
+                              pins=a.get("pins"))
+        with b.lock:
+            b.journal.record("operator", action="root.invite", grant=grant.gid, name=a["name"],
+                             invite=invitation["invite"], interim=True)
+        return {**invitation, "certificate_sha256": self.fingerprint,
+                "gateway_port": self.server.listener.getsockname()[1]}
+
+    # ---- running ----
+
+    def run(self) -> None:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: self.stopping.set())
+        print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
+              f"certificate {self.fingerprint}", flush=True)
+        self.stopping.wait()
+        self.stop()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        try:
+            self.operator.close()
+            (self.state / "operator.sock").unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.server._shutdown()
+        print("purser service: stopped", flush=True)
+
+
+class Refused(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _audit(op: str, a: dict) -> dict:
+    """What the journal keeps of an operator action: never a credential's value or a document."""
+    if op == "http.credential":
+        return {"origin": a.get("origin"), "header": a.get("header"),
+                "idempotent": bool(a.get("idempotent"))}
+    if op == "store.create":
+        return {"object": a.get("object"), "name": a.get("name")}
+    if op in ("pair.open", "session.revoke"):
+        return {"peer": a.get("peer")}
+    return {}
+
+
+def lock_state(state: Path):
+    """Hold the state directory's lock for the life of the process, or refuse to start."""
+    fd = os.open(state / "service.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise SystemExit(f"another purser service is running on {state}") from None
+    return fd
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Run Purser as a standing service.")
+    ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
+    ap.add_argument("--remote-host", dest="remote_host")
+    ap.add_argument("--remote-port", dest="remote_port", type=int)
+    ap.add_argument("--http-timeout", dest="http_timeout", type=float)
+    ap.add_argument("--smtp-config", dest="smtp_config", type=str,
+                    help="deliver mail through a real mail server (a JSON file, mode 600)")
+    ap.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
+    args = ap.parse_args()
+    state = args.state.expanduser().absolute()
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(state, 0o700)
+    lock = lock_state(state)
+    vulns = [v for v in args.vulns.split(",") if v]
+    try:
+        Service(state, load_settings(state, args), vulns).run()
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

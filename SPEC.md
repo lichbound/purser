@@ -180,6 +180,13 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 
 **Agents can see their own limits.** `handle.describe` shows a holder what its handle allows, how many sends are left, and how long it has.
 
+**Purser runs as a service** (D28, note 66; [report](gateway/reports/gateway-27-service.md)). `purser.service` starts on its own under systemd in WSL:
+- its state and TLS certificate are kept across restarts, so agents keep their pin;
+- it uses the real clock;
+- the operator controls it through an owner-only socket and `purser-admin`, which take operator operations only. The lab's test-only operations (pause points, clock changes, attaching a peer under a name, the unfiltered journal) are refused and journaled.
+
+Until person-signed root grants arrive, the operator issues an interim root grant and invites agents under it.
+
 **An SDK for agents** (D27, [report](gateway/reports/gateway-26-sdk.md)). `purser_client` is a small Python library that speaks only the wire protocol:
 - effects return typed outcomes, with `uncertain` a value rather than an error;
 - a lost reply carries its operation ID, and nothing is resent behind the caller's back;
@@ -215,6 +222,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
 | Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
+| The standing service (D28, phase 1): starts alone; state and certificate survive restarts; one process per state directory; the operator socket is owner-only (mode and peer credentials) and refuses every test-only operation, journaling the refusal; credentials are used but never journaled or shown; no handle leaves the gateway; a root revocation stops its agents | Enforced against the service process, observed through file modes, the state database, and a real SDK agent ([report](gateway/reports/gateway-27-service.md)). Not yet run as Matt's systemd unit |
 | The agent SDK (D27): typed outcomes; no hidden resend; required, stable operation IDs; a pinned certificate checked before anything is sent; features gated by `hello`. Its second client, killed while its HTTP filing and while its approved mail were handed over, finishes on rerun with one filing and one mail | Enforced against the gateway process over TLS, observed in the expense API's and receiver's logs ([report](gateway/reports/gateway-26-sdk.md)) |
 | The lineage view (D25): a holder sees the grants below it and every effect decided under it, with outcome and reservation, even after revocation; never siblings, ancestors' bounds, or handles | Enforced ([report](gateway/reports/gateway-24-lineage-view.md)) |
 | Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
@@ -251,6 +259,7 @@ How the evidence was checked:
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers. For mail, only a copy found in the sending account answers; a provider that drops the evidence copy, or files it out of the configured folder, leaves the send uncertain.
 - **Mail evidence shows acceptance, not delivery.** The copy proves the provider took the message and relayed it to the sender's own mailbox. It says nothing about the other recipients' servers. Each send also leaves a copy in the sender's inbox.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
+- **Interim root grants.** In service mode, root grants still come from the operator (`root.issue`), journaled as interim, until the person signs them (D28, phase 4). Approvals need a person in the chain, so a root the operator issues to a person stands in for that person's grant.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
 - **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.

@@ -308,6 +308,29 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 
 **While a request is paused, the broker keeps serving the control channel and every other peer, but not the paused peer.** This is how tests force an ordering such as admit, revoke, commit, or a second peer committing in the middle of the first one's request.
 
+## Operator socket (service mode, D28)
+
+`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server. It always uses the real clock and TLS 1.3, with a certificate made once in `DIR/tls` and kept, so its SHA-256 pin doesn't change across restarts. One process per state directory, by an exclusive lock on `DIR/service.lock`. SIGTERM or SIGINT stops it: the operator socket is removed and connections close, and recovery on the next start resolves anything the stop interrupted.
+
+The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 in a 0700 directory. The kernel's peer credentials (`SO_PEERCRED`) must name the service's own user; anyone else's connection is closed without a reply. Frames are as on the wire: request `{"id", "op", "args"}`, reply `{"re", "ok": true, "result"}` or `{"re", "ok": false, "error": {"code", "reason"}}`. `code` is `refused` (`test_only`, `unknown_op`, `unknown_root`) or `failed` (the operator's request was wrong).
+
+| `op` | `args` | Result |
+|---|---|---|
+| `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries"}` |
+| `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
+| `http.credential` | as on the control channel | Journaled with the origin, header, and `idempotent`, never the value |
+| `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
+| `root.issue` | as `issue_root` | `{"grant": id}`. **Interim** until person-signed grants (D28, phase 4). The handle never leaves the gateway |
+| `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools"}]}` |
+| `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Interim |
+| `root.revoke` | `{"grant"}` | Revokes a root grant and everything under it; journaled as a `revoke` `by: "operator"` |
+
+**Refused in service mode** (`test_only`, journaled as `operator_refused` with the op): `peer.attach`, `receiver.attach`, `adapter.attach`, `clock.advance`, `clock.certain`, `pause.arm`, `resume`, `journal`, `journal.room`, `issue_root`, `revoke_grant`, `human.register`, `human.revoke`, `session.register`, `shutdown`. Any other unknown op is `unknown_op`, also journaled.
+
+Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the socket accepts the test-only operations) and `open_operator_socket` (mode 0666, and any user may speak).
+
+`purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
+
 ## Durability and recovery
 
 ## Elapsed time
