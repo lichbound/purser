@@ -10,7 +10,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 32 steps and 731 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests).
+> - **State (2026-10-19):** Purser has 32 steps and 731 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (278 tests); since slice 8 it can run against the service, on a schedule.
 >   - **Real runs on the service (2026-10-19):**
 >     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
 >     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
@@ -30,13 +30,17 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - Step 30, D28 phase 2: views, watch, and the pane.
 >   - [Step 31](gateway/reports/gateway-31-settling-health-buttons.md), D28 phase 3: settling, health, and the pane's buttons.
 >   - [Step 32](gateway/reports/gateway-32-pane-token.md): the pane's token moved from a cookie to a header. Using it showed cookies are shared across localhost ports.
->   - **Bosun slice 8** ([brief](docs/bosun-chatgpt-prompt-8.md)): Bosun on the standing service, given to ChatGPT; not handed back yet.
+>   - **Bosun slice 8** ([report](Orchestrator/reports/slice-8.md)), Bosun on the standing service, built by ChatGPT, reviewed and approved:
+>     - operator setup through `purser-admin`, and a client-only coordinator;
+>     - scheduled runs with a durable output reservation, and a systemd user timer;
+>     - `easy --service`;
+>     - 274 tests, isolated against step 32, plus 4 review tests for when outputs may be released.
 > - **Live agents on the service:** `claude-notes` (root `g-1`, about 24 h from 15:00 on 10-19) and `filer` (root `g-3`, 2 h). Both are interim, operator-issued roots.
 > - **Waiting on Matt:**
 >   - A Windows forwarder for 8753, and pairing the Mac with the service (`purser-admin pair open matt`, or the pane's button), so approvals work on the service.
 >   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename; committing `.mcp.json`.
 > - **Next session:**
->   1. Review Bosun slice 8 when ChatGPT hands it back (its suite once, isolated; planted bugs).
+>   1. The real two-machine report on the service: `bosun.service_setup`, then `bosun.easy --service ~/.purser/service`, with the 8753 forwarder and the Mac paired.
 >   2. D28 phase 4: person-signed root grants (D28's caps: 7 days, fresh approval to renew), "the bridge" person pane on the Mac, and notifications; `issue_root` refused in service mode.
 >   3. Then a frozen version for outside review.
 >

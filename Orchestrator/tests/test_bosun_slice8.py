@@ -385,3 +385,56 @@ def test_service_input_files_are_published_with_explicit_ids(service, tmp_path):
     assert configuration(config)["input_a"] == "selected-input-a"
     assert (service.state / "store/objects/selected-input-a/1.data").read_bytes() == a.read_bytes()
     assert (service.state / "store/objects/selected-input-b/1.data").read_bytes() == b.read_bytes()
+
+
+# ---- review (Claude, 2026-10-19): when the schedule may release its outputs ----
+
+def _schedule(tmp_path, sample):
+    """A coordinator config and a runner that reports a finished run with this metrics sample."""
+    config = tmp_path / "coord" / "coordinator.json"
+    secret_file(config, {"address": "127.0.0.1:1", "pin": "0" * 64, "peer": "c", "key": "k", "parent": "p"})
+    calls = []
+
+    def runner(config_path, target, run):
+        calls.append(run)
+        secret_file(Path(target) / "controller" / "metrics.json", sample)
+        return {"state": "complete"}
+
+    return config, runner, calls
+
+
+def _sample(items, complete=True, available=True):
+    return {"schema": 1, "available": available, "metrics": {"runs": [{
+        "outcome": {"status": "complete"}, "effects": {"complete": complete, "items": items}}]}}
+
+
+def test_outputs_stay_reserved_while_any_effect_is_held(tmp_path):
+    config, runner, calls = _schedule(tmp_path, _sample([{"reservation": "spent"}, {"reservation": "held"}]))
+    first = tick(config, tmp_path / "runs", "weekly", runner=runner)
+    assert first["reserved"] and first["state"] == "complete"
+    again = tick(config, tmp_path / "runs", "weekly", runner=runner)
+    assert again["run"] == first["run"] and calls == [first["run"], first["run"]]  # resumed, not replaced
+
+
+def test_outputs_stay_reserved_on_partial_evidence(tmp_path):
+    config, runner, _ = _schedule(tmp_path, _sample([], complete=False))
+    assert tick(config, tmp_path / "runs", "weekly", runner=runner)["reserved"]
+    config2, runner2, _ = _schedule(tmp_path / "b", _sample([], available=False))
+    assert tick(config2, tmp_path / "b" / "runs", "weekly", runner=runner2)["reserved"]
+
+
+def test_a_settled_complete_run_releases_and_the_next_tick_starts_fresh(tmp_path):
+    config, runner, calls = _schedule(tmp_path, _sample([{"reservation": "spent"}]))
+    first = tick(config, tmp_path / "runs", "weekly", runner=runner)
+    assert not first["reserved"]
+    assert tick(config, tmp_path / "runs", "weekly", runner=runner)["run"] != first["run"]
+
+
+def test_the_schedule_lock_refuses_a_symlink(tmp_path):
+    target = tmp_path / "elsewhere"
+    target.write_text("not a lock")
+    (tmp_path / "schedule.lock").symlink_to(target)
+    with pytest.raises(ValueError, match="symlink"):
+        with exclusive(tmp_path / "schedule.lock"):
+            pass
+    assert target.read_text() == "not a lock"

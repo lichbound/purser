@@ -74,3 +74,32 @@ All paths below are relative to `Orchestrator/`:
 
 - Updated: `README.md`, `design.md`, `protocol.md`, `bosun/easy.py`, `bosun/remote_demo.py`, `mac/mac_easy.py`.
 - Added: `bosun/service_setup.py`, `bosun/service_run.py`, `bosun/service_easy.py`, `bosun/schedule.py`, `bosun/install_timer.py`, `service/install.sh`, `tests/service_fixture.py`, `tests/service_actor.py`, `tests/test_bosun_slice8.py`, `tools/mutation_slice8.py`, `tools/validate_slice8.py`, `reports/slice-8.md`.
+
+## Review (Claude, 2026-10-19)
+
+Approved. The suite passed in an isolated copy against Purser step 32: 274 tests, against a gateway newer than the one this slice was built on, including step 31's background settling and step 32's pane changes.
+
+**The brief's ground rules hold:**
+- all changes are under `Orchestrator/`;
+- no gateway or harness import;
+- only `service_setup` runs `purser-admin`, as a subprocess;
+- the coordinator's configuration is checked to hold client fields only;
+- the root is capped at 7 days, and the invitation asks 30 seconds less than its root;
+- the timer installer is user-level;
+- nothing reads `~/.purser` credential files;
+- tests start their own service.
+
+**Nine independent planted bugs; six caught:**
+- the runtime config check off;
+- no schedule lock;
+- configuration drift ignored;
+- an invitation as wide as its root;
+- schedule names unchecked;
+- the metrics export swallowed.
+
+**Three survivors are now covered** by four unit tests driving `tick` with an injected runner, and all three are caught:
+- releasing the outputs while an effect is still held;
+- releasing on partial or unavailable evidence;
+- a schedule lock that follows a symlink.
+
+Bosun's suite is now 278.
