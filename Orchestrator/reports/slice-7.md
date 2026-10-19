@@ -78,3 +78,14 @@ All paths are relative to `Orchestrator/`:
 
 - Updated: `README.md`, `design.md`, `protocol.md`; `bosun/easy.py`, `inspect.py`, `lab.py`, `ledger.py`, `recovery.py`, `workflow.py`.
 - Added: `reports/slice-7.md`; `bosun/mail_evidence.py`, `metrics.py`; `tests/mail_provider.py`, `test_bosun_slice7.py`; `tools/mutation_slice7.py`, `validate_slice7.py`.
+
+## Review (Claude, 2026-10-19)
+
+Approved. The suite passed in an isolated copy against Purser step 27: 251 tests. All changes are under `Orchestrator/`; Bosun imports no gateway or harness code; only the operator's lab triggers `reconcile`.
+
+Five independent planted bugs:
+- **Caught:** the mailbox-copy label given to any accepted send; the no-lookup case shown as waiting.
+- **Equivalent:** the receipt filter by decision (`status.get` for one decision returns only its entries); the mail facts' reservation label (the inspector overwrites it from Purser's own figure).
+- **Untested, now covered:** the check that a reported decision names this exact mail. With one send per run no second mail exists to point at, so a new test makes the gateway's answer describe another mail; the send stays held.
+
+One fix-up: `easy` now reports a failed evidence lookup (an IMAP timeout, say) instead of exiting with an error before its result line. A test covers it.

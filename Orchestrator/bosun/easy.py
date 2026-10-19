@@ -128,8 +128,13 @@ def main() -> int:
             timeout=None, run=run, bundle_copy=share / "bundle.json", unconfined=args.unconfined)
         result = coordinate(options)
         # Operator tooling owns the lab/control socket. coordinate() never gets it.
-        inspection = lab.reconcile_mail(base / "bosun" / "controller" / "run.sqlite", run)
-        say(json.dumps({"Mail evidence after operator lookup": inspection["effects"]}))
+        # A failed lookup is reported, never fatal: the run's own result stands.
+        try:
+            inspection = lab.reconcile_mail(base / "bosun" / "controller" / "run.sqlite", run)
+            say(json.dumps({"Mail evidence after operator lookup": inspection["effects"]}))
+        except Exception as exc:  # noqa: BLE001  (an IMAP timeout, a closed gateway, ...)
+            say(f"The mail evidence lookup failed ({type(exc).__name__}: {exc}); "
+                "the send's status is unchanged.")
         say("Done: check your inbox." if result == 0 else "The run didn't complete; see above.")
         return result
     finally:

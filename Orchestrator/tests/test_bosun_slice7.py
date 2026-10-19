@@ -430,3 +430,44 @@ def test_worker_cannot_invent_settlement_time():
         "entries": [{"kind": "outcome", "decision": "d-mail", "status": "uncertain"},
                     {"kind": "outcome", "decision": "d-mail", "status": "accepted"}]}))
     assert effect_history(events, "d-mail", uncertain["subject"], "coordinator") == [(1, "uncertain"), (4, "accepted")]
+
+
+def test_easy_reports_a_failed_lookup_and_keeps_the_runs_result(tmp_path, monkeypatch, capsys):
+    import bosun.easy as easy
+    class Lab:
+        config_path = tmp_path / "coordinator.json"
+        def __init__(self, *args, **kwargs):
+            pass
+        def reconcile_mail(self, ledger, run):
+            raise TimeoutError("IMAP took too long")
+        def close(self):
+            pass
+    monkeypatch.setattr(easy, "DemoLab", Lab)
+    monkeypatch.setattr(easy, "coordinate", lambda options: 0)
+    monkeypatch.setattr(sys, "argv", ["easy", "--share", str(tmp_path / "share"), "--public-host", "127.0.0.1",
+        "--no-forwarders", "--smtp-config", str(tmp_path / "absent-mail.json"),
+        "--model-config", str(tmp_path / "absent.json")])
+    assert easy.main() == 0
+    out = capsys.readouterr().out
+    assert "lookup failed" in out and "Done: check your inbox." in out
+
+
+def test_a_decision_naming_another_mail_settles_nothing(mail_flow):
+    """reconcile_mail checks the decision it's given is this exact mail (peer, ID, content).
+    The gateway's answer is made to describe a different, accepted mail, as if the reported
+    decision were another one in the lineage: this send must stay held."""
+    engine, lab, provider = mail_flow("drop_reply")
+    real_status = engine.coordinator.status
+    def another_mail(handle, decision=None, idem=None):
+        reply = real_status(handle, decision=decision, idem=idem)
+        entries = [dict(e) for e in reply["entries"]]
+        for e in entries:
+            if e.get("kind") == "mail":
+                e["mail"] = {**e["mail"], "subject": "Some other mail"}
+                entries.append({"id": "d-other", "kind": "outcome", "decision": e["id"], "status": "accepted"})
+                break
+        return {**reply, "entries": entries}
+    engine.coordinator.status = another_mail
+    result = engine.advance("mail7")
+    assert result["state"] != "complete"
+    assert len(provider.messages) == 1  # held, never resent
