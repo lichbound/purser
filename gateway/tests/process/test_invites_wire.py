@@ -21,6 +21,7 @@ DEVICE = Path(__file__).resolve().parents[2] / "device"
 sys.path.insert(0, str(DEVICE))
 import purser_agent  # noqa: E402
 import purser_person  # noqa: E402
+from purser_client import CertificateRefused, Client, Denied  # noqa: E402  (beside the CLI)
 
 
 @pytest.fixture
@@ -51,21 +52,22 @@ def test_a_remote_agent_enrolls_and_works(desk):
     s = desk
     inv = ok(invite(s))
     assert inv["certificate_sha256"]
-    state = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
-    assert state["peer"] == "helper"
-    gw = purser_person.Gateway(state)
-    r = ok(gw.call("obj.read", gw.handle, object=INVOICE))
-    assert base64.b64decode(r["data"]) == b"invoice v1"
-    assert reason(gw.call("obj.read", gw.handle, object=TAXES)) == "out_of_scope"
-    # The service can cut its helper off.
-    ok(s.p["service"].call("handle.revoke", gw.handle))
-    assert reason(gw.call("obj.read", gw.handle, object=INVOICE)) == "revoked"
+    identity = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
+    assert identity.peer == "helper"
+    with Client.remote(identity) as gw:
+        assert gw.read(INVOICE).data == b"invoice v1"
+        with pytest.raises(Denied, match="out_of_scope"):
+            gw.read(TAXES)
+        # The service can cut its helper off.
+        ok(s.p["service"].call("handle.revoke", identity.handle))
+        with pytest.raises(Denied, match="revoked"):
+            gw.read(INVOICE)
 
 
 def test_the_agent_refuses_a_gateway_with_another_certificate(desk):
     s = desk
     inv = ok(invite(s))
-    with pytest.raises(RuntimeError, match="certificate"):
+    with pytest.raises(CertificateRefused):
         purser_agent.enroll(s.gateway, inv["code"], "00" * 32)
     assert "enrolled" in enroll_raw(s, inv["code"])  # the code wasn't used up
 
@@ -73,10 +75,10 @@ def test_the_agent_refuses_a_gateway_with_another_certificate(desk):
 def test_a_seen_code_is_useless_once_redeemed(desk):
     s = desk
     inv = ok(invite(s))
-    state = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
+    identity = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
     assert enroll_raw(s, inv["code"], b"x" * 32)["error"]["reason"] == "invite_closed"
-    gw = purser_person.Gateway(state)
-    assert ok(gw.call("hello"))["peer"] == "helper"  # the real helper is unaffected
+    with Client.remote(identity) as gw:
+        assert gw.peer == "helper"  # the real helper is unaffected
 
 
 def test_an_invitation_cant_borrow_a_name(desk):
@@ -102,11 +104,11 @@ def test_an_invitation_survives_a_gateway_restart(desk):
     s.lab.crash_and_restart()
     s.port = s.lab.remote_port
     s.gateway = f"127.0.0.1:{s.port}"
-    state = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
+    identity = purser_agent.enroll(s.gateway, inv["code"], inv["certificate_sha256"])
     s.lab.crash_and_restart()
-    state["gateway"] = f"127.0.0.1:{s.lab.remote_port}"
-    gw = purser_person.Gateway(state)
-    assert ok(gw.call("obj.read", gw.handle, object=INVOICE))["version"] == 1
+    identity.address = f"127.0.0.1:{s.lab.remote_port}"
+    with Client.remote(identity) as gw:
+        assert gw.read(INVOICE).version == 1
 
 
 def test_withdrawn_and_unknown_codes(desk):

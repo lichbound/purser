@@ -1,0 +1,55 @@
+# purser_client: the agent-side SDK
+
+A small Python library for agents that act through Purser (D27). It speaks only the [wire protocol](../protocol.md), depends only on `cryptography`, and never imports the gateway's code.
+
+```python
+from purser_client import Client, Identity, enroll, stable_id
+
+identity = enroll("192.168.1.20:8743", code=CODE, fingerprint=FINGERPRINT)
+identity.save("agent.json")  # owner-only; the private key never leaves this machine
+
+with Client.remote(Identity.load("agent.json")) as purser:
+    receipt = purser.read("obj-receipt")
+    filed = purser.http("POST", "https://expenses.example/v1/expenses",
+                        body=b'{"amount": "42.50 EUR"}', idem=stable_id("expense", "trip-7", "file"))
+    if filed.uncertain:
+        ...  # held: rerun later with the same ID; it never files twice
+    elif not filed.succeeded:
+        ...  # delivered, but the service said no (filed.response.service)
+```
+
+## The rules it keeps
+
+- **Effects return an `Outcome`:** `accepted`, `failed`, `uncertain`, or `cancelled`. `uncertain` is a value, not an error: the effect may have happened, and its allowance stays held. For HTTP, `accepted` means delivered, and `succeeded` also needs the service's 2xx.
+- **Refusals are exceptions:** `Denied`, `Conflict`, `Unavailable`, `Malformed`, each with the gateway's `reason`. Nothing happened.
+- **A lost reply is `ReplyLost`**, carrying the operation and its ID. Repeat it with the same ID (`client.resume(...)`), or look it up (`client.outcome_of(idem)`). A request that never left (connecting failed) is `NotSent`.
+- **Nothing is resent behind your back.** The connection reopens for the next request, never for the one in flight.
+- **Operation IDs are required** on every effect, write, derive, and approval request, and the SDK never invents one. `stable_id("expense", run, "file")` builds the same ID from the same names on every run, so a rerun after a crash repeats instead of redoing.
+- **The gateway's certificate is pinned** by its SHA-256, and checked before any request, key, or invitation code is sent.
+- **Features come from `hello`.** An operation the gateway doesn't advertise is refused locally (`Unsupported`).
+
+## What it covers
+
+| Area | Methods |
+|---|---|
+| Connecting | `enroll`, `Identity.save`/`load`, `Client.remote`, `Client.local` (an inherited socket), `hello`, `peer`, `features` |
+| Authority | `describe`, `derive`, `revoke`, `tree`, `effects` |
+| Documents | `read` (a `Document`), `write` |
+| Effects | `mail`, `http`, `send` |
+| Approvals | `request_approval`, `approval_status`, `wait_for_approval` |
+| Recovery | `status`, `outcome_of`, `resume` |
+| Anything else | `call(op, handle, **args)`, the raw request |
+
+A person's own operations (deciding approvals, devices) aren't here: they need the person's key and the exact text shown, and stay with [the device helper](../device/README.md).
+
+## Examples and users
+
+- [`examples/expense_filer.py`](examples/expense_filer.py): one agent with no orchestrator. It reads a receipt, derives a narrower handle for itself, files through the HTTP tool, and asks the person's approval to mail a summary. Killed mid-effect and rerun, it files once and mails once.
+- [`../device/purser_agent.py`](../device/purser_agent.py): the remote agent CLI.
+- [`../harness/remote_client.py`](../harness/remote_client.py): the lab's remote client and attack tool, which uses the SDK's framing and signing.
+
+Bosun keeps its own client for now (D27).
+
+## Tests
+
+`tests/test_sdk_units.py` (no gateway) and `tests/process/test_sdk.py` (the real gateway process, over TLS). The SDK's vulnerable controls are in `purser_client.client.VULNERABILITIES`, for tests only: `unpinned`, `random_ids`, `accepted_is_success`, and `unchecked_features`.

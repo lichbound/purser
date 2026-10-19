@@ -180,6 +180,14 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 
 **Agents can see their own limits.** `handle.describe` shows a holder what its handle allows, how many sends are left, and how long it has.
 
+**An SDK for agents** (D27, [report](gateway/reports/gateway-26-sdk.md)). `purser_client` is a small Python library that speaks only the wire protocol:
+- effects return typed outcomes, with `uncertain` a value rather than an error;
+- a lost reply carries its operation ID, and nothing is resent behind the caller's back;
+- operation IDs are required, and built stably from the caller's own names;
+- the gateway's certificate is pinned.
+
+Its second client, an expense filer with no orchestrator, files once and mails once however often it's killed and rerun. The remote agent CLI and the lab's client are built on it; Bosun keeps its own.
+
 **The first client is Bosun** ([`Orchestrator/`](Orchestrator/README.md)), an orchestrator that uses Purser as an ordinary, untrusted client.
 - **Its report workflow:** two analyst agents, an assembler, and a sender, each a worker process holding its own Purser key, one of them on another machine.
 - **The analysts:** each is a model loop (Gemini, function calling). Its only tools are reads through Purser and handing in its draft, and its model calls are `http.send` to one endpoint with its own call budget. Purser holds the model key.
@@ -207,6 +215,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
 | Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
+| The agent SDK (D27): typed outcomes; no hidden resend; required, stable operation IDs; a pinned certificate checked before anything is sent; features gated by `hello`. Its second client, killed while its HTTP filing and while its approved mail were handed over, finishes on rerun with one filing and one mail | Enforced against the gateway process over TLS, observed in the expense API's and receiver's logs ([report](gateway/reports/gateway-26-sdk.md)) |
 | The lineage view (D25): a holder sees the grants below it and every effect decided under it, with outcome and reservation, even after revocation; never siblings, ancestors' bounds, or handles | Enforced ([report](gateway/reports/gateway-24-lineage-view.md)) |
 | Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
 | Review 65's findings fixed: a reconciliation resend needs live authority (D24); authority that ends while connecting stops the effect, and connecting holds no lock; responses are redacted with the credential sent, before truncation; an uncertain effect is settled once under concurrent reconciliation | Enforced ([report](gateway/reports/gateway-22-review-65-fixes.md)) |
@@ -254,7 +263,7 @@ How the evidence was checked:
 | Question | Where |
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). TLS 1.3 with a pinned certificate, session keys kept across restarts, and invitations: a delegator gets a single-use code, and the agent enrolls with its own key ([report](gateway/reports/gateway-12-invitations.md)). Still open: attesting what code the remote agent runs |
-| A front end where agents call tools in the usual tool-call style | Note 59 |
+| A front end where agents call tools in the usual tool-call style | Note 59; the SDK (D27) maps one method to one wire operation, ready for a tool server such as MCP |
 | Hardware that shows what it signs (trusted display, note 30): a passkey proves the person was there, not what they saw; how a person learns that a recovery has started when their devices are offline; certificate issuance and renewal | Reports for [step 8](gateway/reports/gateway-8-display-keys-tls.md), [step 9](gateway/reports/gateway-9-passkey.md), and [step 10](gateway/reports/gateway-10-devices-recovery.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
@@ -294,6 +303,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |
 | D25 | A holder may see its own lineage, read-only: grants below it and effects decided under it |
 | D26 | Mail gets a receipt and an evidence contract: the provider's copy to the sending account, read back in full, settles an uncertain send; absence settles nothing; never resent |
+| D27 | An agent-side Python SDK with required caller-supplied operation IDs; an expense filer as its second client; Bosun keeps its own client for now |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

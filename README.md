@@ -10,24 +10,24 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 25 steps, 613 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests); its local workers run confined.
+> - **State (2026-10-19):** Purser has 26 steps, 639 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests at slice 6); its local workers run confined.
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
 >   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac).
-> - **Last session:**
->   - **Bosun slice 6, confined local workers** ([report](Orchestrator/reports/slice-6.md)). ChatGPT built it in its own copy; Claude moved it in, fixed a false failure, closed three test gaps, and validated it.
->   - **Gateway step 25, mail's receipt and evidence (D26)** ([report](gateway/reports/gateway-25-mail-evidence.md)), review 65's typed-connector step:
->     - The server's reply is journaled as the receipt.
->     - With IMAP configured, the gateway Bccs the sending account (iCloud keeps no Sent copy), with a `Message-ID` agents can't predict.
->     - An uncertain send is settled only by finding that copy and reading it back in full. Absence settles nothing; mail is never resent.
->     - 26 new tests; 13 planted bugs caught; the process tests passed three times; Bosun passes against it.
+> - **This session (2026-10-19):**
+>   - **Bosun slice 6, confined local workers** ([report](Orchestrator/reports/slice-6.md)), moved in from ChatGPT's copy and finished.
+>   - **Gateway step 25, mail's receipt and evidence (D26)** ([report](gateway/reports/gateway-25-mail-evidence.md)): the receipt is journaled. An uncertain send is settled only by the provider's copy to the sending account, found over IMAP and read back in full.
+>   - **Gateway step 26, the agent SDK (D27)** ([report](gateway/reports/gateway-26-sdk.md)):
+>     - `gateway/sdk/purser_client` gives typed outcomes, required stable IDs, no hidden resend, and a pinned certificate.
+>     - Its second client, an expense filer, files and mails once across kills and reruns.
+>     - The agent CLI and the lab's remote client moved onto it.
+>   - **Bosun slice 7** ([brief](docs/bosun-chatgpt-prompt-7.md)): D26 evidence in Bosun, plus review 65's run metrics. ChatGPT was writing it directly in `Orchestrator/` at the end of the session; its files aren't committed or reviewed.
 > - **Waiting on Matt:**
->   - Rerunning `python3 device/mail_config.py` in WSL. It adds iCloud's IMAP server to `~/.purser/icloud.json`; until then, evidence is off.
->   - Optionally, a Mail rule for the evidence copies. If it moves them, `imap_folder` must name that folder.
+>   - Rerunning `python3 device/mail_config.py` in WSL turns mail evidence on (it adds iCloud's IMAP server). Optionally, add a Mail rule for the evidence copies; if it moves them, `imap_folder` must name that folder.
 >   - Optional: `python3-pytest-xdist`; the folder rename; slice 6's request for a Unix-socket listener.
 > - **Next session:**
->   1. The SDK on top of the safe operations, with a second small client besides Bosun (review 65, step 4's second half). Matt chooses its shape.
->   2. When Matt is ready: a real two-machine rerun (`bosun.easy`), now confined, with mail evidence on. It should show the evidence copy arriving in iCloud with its `Message-ID` intact.
->   3. Then a frozen version for outside review. macOS confinement is proposed in the slice 6 report, not built.
+>   1. Review Bosun slice 7 once ChatGPT hands it back: its suite once, isolated, against step 26; planted bugs; then commit.
+>   2. When Matt is ready: a real two-machine rerun (`bosun.easy`), confined, with mail evidence on and slice 7's metrics.
+>   3. Then review 65's next steps: a protocol frontend (a tool server such as MCP) over the SDK, and a frozen version for outside review. macOS confinement is proposed in the slice 6 report, not built.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D26 so far)
+docs/decisions.md  every decision, dated (D1–D27 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -51,6 +51,8 @@ gateway/
   harness/         the lab: starts the broker process, sandboxed puppets, receiver, observer,
                    test web service. Never imports broker code
   adapters/        untrusted tool renderers, run sandboxed
+  sdk/             purser_client, the agent-side SDK (D27), and examples/expense_filer.py;
+                   speaks only the wire protocol
   device/          the person's device helper, a remote agent CLI, the Mac demo
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
@@ -123,6 +125,7 @@ If a change would weaken any of these, stop and ask.
 - **Python**, idiomatic, matching the surrounding code. Matt is fluent; don't explain basics.
 - **Test file basenames must be unique** across `tests/` and `tests/process/`. pytest can't collect two files with the same name.
 - **Harness code never imports `purser.broker`** or anything behind it. It talks to the broker only through the control channel and the wire protocol.
+- **The SDK (`gateway/sdk/purser_client`) never imports `purser`** at all. It depends only on `cryptography`, and never resends a request or invents an operation ID.
 - **New tests** prefer the existing fixtures: `Office` in `tests/test_approval.py`, `make_setup` in `tests/process/conftest.py`, `Lab` in `harness/lab.py`.
 - **Line endings are LF.** When editing files from Windows, write with `newline="\n"`.
 - **For multi-line edits from a shell**, write a small Python edit script to your scratch space and run it, rather than inline heredocs with nested quotes. Have it assert each old string occurs exactly once.
@@ -145,7 +148,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 25 are done, 613 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
+- **Steps:** 26 are done, 639 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

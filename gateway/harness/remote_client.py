@@ -13,9 +13,13 @@ import itertools
 import json
 import socket
 import ssl
+import sys
+from pathlib import Path
 
-from purser.remote import signed_message
-from purser.wire import recv_frame, send_frame
+# The SDK's own framing and signing (D27): the harness speaks the protocol
+# the way a client does, sharing no code with the gateway.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
+from purser_client.wire import recv_frame, send_frame, signed_message  # noqa: E402
 
 
 class RemoteClient:

@@ -78,7 +78,7 @@ def main() -> None:
                             objects=[INVOICE], recipients=[ACCT], expires_in=1800,
                             invite_seconds=1800))
         print("\nOptional, in the next 30 minutes: a remote agent on the Mac. Copy "
-              "purser_agent.py beside purser_person.py, then:")
+              "purser_agent.py and the purser_client folder (gateway/sdk) side by side, then:")
         print(f"  python3 purser_agent.py enroll --gateway <this PC's IP>:8743 "
               f"--code {inv['code']} --fingerprint {inv['certificate_sha256']}")
         print("  python3 purser_agent.py repl     (try: obj.read {\"object\": \"obj-invoice\"})")

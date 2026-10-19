@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A remote agent's side of Purser: enroll with an invitation, then make signed calls.
 
-Standalone apart from purser_person.py beside it (the shared wire code),
-and the `cryptography` package.
+Built on the SDK (`purser_client`, D27). Copy this file and the SDK's
+`purser_client` folder side by side (or keep the repository's layout), and
+install the `cryptography` package.
 
     python3 purser_agent.py enroll --gateway 192.168.1.20:8743 --code CODE --fingerprint HEX
     python3 purser_agent.py call obj.read '{"object": "obj-invoice"}'
@@ -14,61 +15,45 @@ checks the fingerprint, makes the agent's own session key (it never
 leaves this machine), redeems the code, and saves the agent's handle.
 `call` sends one signed request; `repl` reads `op {json args}` lines.
 Requests use the agent's handle unless `--handle` says otherwise.
+
+A request whose reply is lost is never resent: the CLI says so, and you
+repeat it yourself, with the same `idem` for an effect.
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import json
-import os
 import ssl
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "sdk")]
 
-from purser_person import (Gateway, connect, fetch_certificate, recv_frame,  # noqa: E402
-                           send_frame)
+from purser_client import (Client, Identity, NotSent, PurserError, ReplyLost,  # noqa: E402
+                           enroll as sdk_enroll)
 
 DEFAULT_STATE = Path("purser-agent.json")
 
 
-def enroll(gateway: str, code: str, fingerprint: str) -> dict:
-    """Redeem an invitation. Returns the agent's state (keep it private)."""
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import (Encoding, NoEncryption,
-                                                              PrivateFormat, PublicFormat)
-    pem, seen = fetch_certificate(gateway)
-    if seen != fingerprint.replace(" ", "").replace(":", "").lower():
-        raise RuntimeError(f"the gateway's certificate is {seen}, not the one in the invitation")
-    key = Ed25519PrivateKey.generate()
-    host, port = gateway.rsplit(":", 1)
-    sock = connect(host, int(port), pem)
+def enroll(gateway: str, code: str, fingerprint: str) -> Identity:
+    """Redeem an invitation. Returns the agent's identity (keep it private)."""
+    return sdk_enroll(gateway, code=code, fingerprint=fingerprint)
+
+
+def call(client: Client, op: str, args: dict, handle: str | None) -> dict:
+    """One request, reported as the wire reply would be: `ok` with a result, or the error."""
     try:
-        recv_frame(sock)  # the connection's challenge; enrolling doesn't need it
-        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
-        send_frame(sock, {"enroll": {"code": code,
-                                     "session_key": base64.b64encode(public).decode()}})
-        reply = recv_frame(sock)
-    finally:
-        sock.close()
-    if "enrolled" not in reply:
-        raise RuntimeError(f"enrollment refused: {reply.get('error')}")
-    handle = {k: v for k, v in reply.items() if k != "enrolled"}
-    return {"gateway": gateway, "certificate": pem, "peer": reply["enrolled"],
-            "handles": [handle],
-            "session_key": base64.b64encode(key.private_bytes(
-                Encoding.Raw, PrivateFormat.Raw, NoEncryption())).decode()}
-
-
-def save(state: dict, path: Path) -> None:
-    path.write_text(json.dumps(state, indent=1))
-    os.chmod(path, 0o600)
-
-
-def call(gw: Gateway, op: str, args: dict, handle: str | None) -> dict:
-    return gw.call(op, handle, **args)
+        return {"ok": True, "result": client.call(op, handle, **args)}
+    except PurserError as exc:
+        return {"ok": False, "error": {"code": exc.code, "reason": exc.reason,
+                                       **({"decision": exc.decision} if exc.decision else {})}}
+    except ReplyLost as exc:
+        return {"ok": False, "lost": True,
+                "error": {"code": "reply_lost", "reason": str(exc), "idem": exc.idem}}
+    except NotSent as exc:
+        return {"ok": False, "error": {"code": "not_sent", "reason": str(exc)}}
 
 
 def main() -> None:
@@ -91,27 +76,33 @@ def main() -> None:
                  "gateway requires. Use a Python from python.org or Homebrew.")
 
     if args.cmd == "enroll":
-        state = enroll(args.gateway, args.code, args.fingerprint)
-        save(state, args.state)
-        print(json.dumps({"peer": state["peer"], **state["handles"][0]}, indent=1))
+        try:
+            identity = enroll(args.gateway, args.code, args.fingerprint)
+        except ssl.SSLError as exc:
+            sys.exit(f"Not enrolled: {exc}. The invitation's code wasn't sent.")
+        except PurserError as exc:
+            sys.exit(f"Enrollment refused: {exc}")
+        identity.save(args.state)
+        print(json.dumps({"peer": identity.peer, **identity.grant}, indent=1))
         return
     if not args.state.exists():
         sys.exit("Not enrolled yet. Run the enroll command first.")
-    gw = Gateway(json.loads(args.state.read_text()))
-    if args.cmd == "call":
-        handle = {None: gw.handle, "none": None}.get(args.handle, args.handle)
-        print(json.dumps(call(gw, args.op, json.loads(args.args), handle), indent=1))
-        return
-    print(f"Signed in as {gw.state['peer']}. Type: op {{json args}}  (Ctrl-D to quit)")
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        op, _, rest = line.partition(" ")
-        try:
-            print(json.dumps(call(gw, op, json.loads(rest or "{}"), gw.handle), indent=1))
-        except (ValueError, OSError, ConnectionError) as exc:
-            print(f"error: {exc}")
+    identity = Identity.load(args.state)
+    with Client.remote(identity) as client:
+        if args.cmd == "call":
+            handle = {None: identity.handle, "none": None}.get(args.handle, args.handle)
+            print(json.dumps(call(client, args.op, json.loads(args.args), handle), indent=1))
+            return
+        print(f"Signed in as {identity.peer}. Type: op {{json args}}  (Ctrl-D to quit)")
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            op, _, rest = line.partition(" ")
+            try:
+                print(json.dumps(call(client, op, json.loads(rest or "{}"), identity.handle), indent=1))
+            except ValueError as exc:
+                print(f"error: {exc}")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 **Status:** draft, updated for display binding, person keys, and TLS, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
 
-Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite.
+Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite. The agent-side SDK (`sdk/purser_client`, D27) is a client of this document too: it shares no code with the gateway.
 
 ## Transport and framing
 
@@ -100,7 +100,7 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 | `approval.status` | `{"approval"}` | `{"approval", "op", "status", "fingerprint", "expires_in"}` | For the requester (its handle or above): `pending`, `approved`, `declined`, `used`, `voided`, or `expired` |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
-| `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "invite_seconds"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
+| `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "endpoints"?, "writes"?, "pins"?, "invite_seconds"?, "idem"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
 | `agent.invite_cancel` | `{"invite"}` | `{"status": "cancelled"}` | Withdraw an unused invitation; the inviting handle or one above it |
 | `agent.invite_reissue` | `{"invite"}` | as `agent.invite` | A fresh code for a still-pending invitation (inviter or above); the old code stops working; the deadline doesn't move |
 | `device.list` | `{}` | `{"devices": [{"device", "kind", "added_by", "status", "current"}], "recoveries": [{"recovery", "ready_in"}]}` | For a person: their devices (`active`, `revoked`, or `retired`), which one is asking, and any recovery waiting on them |

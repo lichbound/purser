@@ -47,7 +47,7 @@ The demo ends with a recovery: someone at the operator's console asks to add a d
 
 ## A remote agent on the Mac
 
-After pairing, the demo prints an invitation for an agent called `mac-agent`. It can read the invoice and mail the accountant, under Matt's grant, for 30 minutes. Copy `purser_agent.py` next to `purser_person.py` on the Mac, run the `enroll` command it shows, and then:
+After pairing, the demo prints an invitation for an agent called `mac-agent`. It can read the invoice and mail the accountant, under Matt's grant, for 30 minutes. Copy `purser_agent.py` and the SDK's `purser_client` folder (from `gateway/sdk/`) side by side on the Mac, run the `enroll` command it shows, and then:
 
 ```bash
 python3 purser_agent.py repl
@@ -59,7 +59,7 @@ Each line is an operation and its arguments as JSON. For example:
 - `handle.describe {}`
 - `obj.read {"object": "obj-taxes"}`, which is refused because it's out of scope.
 
-`python3 purser_agent.py call OP '{json}'` sends a single request. Enrolling makes the agent's own key, kept in `purser-agent.json` (owner-only). The code works once.
+`python3 purser_agent.py call OP '{json}'` sends a single request. Enrolling makes the agent's own key, kept in `purser-agent.json` (owner-only). The code works once. The agent is built on the SDK (D27): a request whose reply is lost is reported, never resent, so repeat an effect yourself with the same `idem`. A `purser-agent.json` from the earlier CLI still loads.
 
 ## Managing devices
 
