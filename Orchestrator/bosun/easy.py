@@ -87,6 +87,12 @@ def main() -> int:
     ap.add_argument("--share", type=Path, default=SHARE, help="a folder the Mac also sees")
     ap.add_argument("--public-host", help="this PC's address on the network (found if omitted)")
     ap.add_argument("--person", default="matt")
+    ap.add_argument("--service", type=Path, help="join a standing service; never start/stop it")
+    ap.add_argument("--service-directory", type=Path, default=Path.home() / ".bosun" / "service")
+    ap.add_argument("--recipient", help="inbox for a new service setup (otherwise prompted)")
+    ap.add_argument("--input-a", type=Path)
+    ap.add_argument("--input-b", type=Path)
+    ap.add_argument("--model-endpoint", default="", help="service already holds this POST endpoint's credential")
     ap.add_argument("--unconfined", action="store_true",
                     help="UNSAFE: local workers may access host files and network (no confinement)")
     ap.add_argument("--smtp-config", type=Path, default=home / "icloud.json")
@@ -96,6 +102,11 @@ def main() -> int:
     ap.add_argument("--channel-public-port", type=int, default=8745, help=argparse.SUPPRESS)
     ap.add_argument("--no-forwarders", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.service:
+        if args.gateway_public_port == 8743:
+            args.gateway_public_port = 8753
+        from .service_easy import run
+        return run(args)
     model = args.model_config if args.model_config.exists() else None
 
     stamp = time.strftime("%m%d-%H%M%S")

@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 import time
 
-from .channel import ChannelServer, prepare_bundle, read_bundle
+from .channel import ChannelServer, prepare_bundle, read_bundle, secret_file
 from .client import WireClient, decode
 from .ledger import Ledger
 from .tls import certificate
 from .transport import launch_workers
 from .workflow import Report, Workflow
+from .service_run import configuration, report_from, export_metrics
 
 DEFAULT = Path("/tmp/bosun-remote-demo")
 
@@ -20,7 +21,8 @@ PAUSE_RETRIES = (2, 5, 10)
 
 
 def coordinate(options):
-    config = read_bundle(options.config)
+    service_mode = getattr(options, "service_mode", False)
+    config = configuration(options.config) if service_mode else read_bundle(options.config)
     coordinator = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]),
                               effect_seconds=config.get("effect_seconds"))
     coordinator.negotiate()
@@ -31,12 +33,20 @@ def coordinate(options):
     ledger = Ledger(directory / "controller" / "run.sqlite")
     workers, workflow = {}, None
     try:
+        previous = ledger.one("SELECT state FROM runs WHERE id=?", (options.run,))
+        if service_mode and previous and previous["state"] == "stopped":
+            sample = export_metrics(ledger, coordinator, options.run, directory / "controller" / "metrics.json")
+            complete = sample.get("metrics", {}).get("runs", [{}])[0].get("outcome", {}).get("status") == "complete"
+            return 0 if complete else 2
         bundle = directory / "analyst-b-bundle.json"
         remote = prepare_bundle(ledger, coordinator, server, options.run, config["parent"], "analyst_b", bundle,
             gateway_address=f"{options.public_host}:{options.gateway_public_port}",
             channel_address=f"{options.public_host}:{options.channel_public_port or server.port}")
         if getattr(options, "bundle_copy", None):  # e.g. a synced folder the worker's machine reads
-            options.bundle_copy.write_bytes(bundle.read_bytes())
+            if service_mode:
+                secret_file(options.bundle_copy, read_bundle(bundle))
+            else:
+                options.bundle_copy.write_bytes(bundle.read_bytes())
             print("The worker's bundle is in the shared folder; the Mac picks it up.", flush=True)
         else:
             print(f"Remote worker bundle: {bundle.resolve()}", flush=True)
@@ -62,7 +72,7 @@ def coordinate(options):
         for k in ("extra_a", "extra_b"):
             if k in addressing:
                 addressing[k] = tuple(addressing[k])
-        workflow.create(options.run, Report(config["parent"], **addressing))
+        workflow.create(options.run, report_from(config) if service_mode else Report(config["parent"], **addressing))
         result = workflow.advance(options.run)
         announced, retries = False, 0
         while result["state"] == "paused" and time.monotonic() < deadline:
@@ -93,15 +103,19 @@ def coordinate(options):
         return 0 if result["state"] == "complete" else 2
     finally:
         try:
-            if workflow:
+            if workflow and (not service_mode or ledger.summary(options.run)["state"] == "complete"):
                 stopped = workflow.stop(options.run)
                 print(json.dumps({"Stop summary": stopped["inspection"]}), flush=True)
         finally:
-            for worker in workers.values():
-                worker.close()
-            ledger.close()
-            server.close()
-            coordinator.close()
+            try:
+                if service_mode and ledger.one("SELECT id FROM runs WHERE id=?", (options.run,)):
+                    export_metrics(ledger, coordinator, options.run, directory / "controller" / "metrics.json")
+            finally:
+                for worker in workers.values():
+                    worker.close()
+                ledger.close()
+                server.close()
+                coordinator.close()
 
 
 def main():
@@ -121,6 +135,8 @@ def main():
     coordinator.add_argument("--worker-directory", type=Path)
     coordinator.add_argument("--unconfined", action="store_true",
         help="UNSAFE: local workers may access host files and network (no confinement)")
+    coordinator.add_argument("--service-mode", action="store_true",
+        help="standing service configuration; retain paused runs and export metrics")
     coordinator.add_argument("--public-host", default="127.0.0.1")
     coordinator.add_argument("--gateway-public-port", type=int, default=8743)
     coordinator.add_argument("--channel-public-port", type=int, default=8745)

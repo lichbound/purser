@@ -21,6 +21,27 @@ from pathlib import Path
 FRESH = 600  # seconds: older pairing details are from an earlier run
 
 
+def open_device(helper, pairing, pem):
+    """Reuse this device's pairing on a standing service, or pair once."""
+    if pairing.get("mode") == "existing":
+        if not helper.STATE.exists():
+            raise RuntimeError("This Mac has no paired device. Open pairing explicitly from the operator CLI.")
+        saved = json.loads(helper.STATE.read_text())
+        if saved.get("gateway") != pairing["gateway"] or saved.get("peer") != pairing["person"]:
+            raise RuntimeError("This Mac's person identity belongs to another gateway/person; not replacing it.")
+        if saved.get("certificate") != pem:
+            raise RuntimeError("This Mac's saved service certificate differs; no worker started.")
+        device = helper.Device(saved)
+        device.serve()
+        return device
+    device = helper.Device({"person": pairing["person"]})
+    device.serve()
+    webbrowser.open(helper.ORIGIN)
+    state = device.pair(pairing["gateway"], pairing["code"], pem, pairing["person"])
+    helper.save(state)
+    return device
+
+
 def say(line: str) -> None:
     print(line, flush=True)
 
@@ -53,16 +74,15 @@ def main() -> None:
 
     pairing = wait_for(share / "pairing.json", "the PC to start",
                        lambda d: time.time() - d.get("created", 0) < FRESH)
-    pem, seen = purser_person.fetch_certificate(pairing["gateway"])
+    try:
+        pem, seen = purser_person.fetch_certificate(pairing["gateway"])
+    except OSError:
+        sys.exit("Cannot reach Purser from this Mac. Start the Windows 8753 forwarder and check the LAN address; no worker started.")
     if seen != pairing["fingerprint"]:
         sys.exit("The gateway's certificate doesn't match the one the PC published. Not pairing.")
     say(f"Gateway {pairing['gateway']} verified. Create your passkey with Touch ID in the browser.")
-    device = purser_person.Device({"person": pairing["person"]})
-    device.serve()
-    webbrowser.open(purser_person.ORIGIN)
-    state = device.pair(pairing["gateway"], pairing["code"], pem, pairing["person"])
-    purser_person.save(state)
-    say(f"Paired as {state['peer']}. The approvals page is open: leave it there.")
+    device = open_device(purser_person, pairing, pem)
+    say(f"Paired as {device.state['peer']}. The approvals page is open: leave it there.")
     webbrowser.open(purser_person.ORIGIN)
 
     run = pairing["run"]

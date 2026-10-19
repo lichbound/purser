@@ -1,4 +1,24 @@
-# Bosun design through slice 7
+# Bosun design through slice 8
+
+## Standing service and scheduled reports
+
+`service_setup` is operator tooling. It invokes `python3 -m purser.admin --state DIR` in a separate process for status, document creation, an interim person-owned root and a coordinator invitation. It never imports Purser or reads credentials. The coordinator generates and keeps its own key, enrolls over pinned TLS, and gets only a client configuration. The source grant allows the person's inbox; the coordinator normally gets a different recipient, preserving exact person approval. Explicit `--confirm-send` is needed to put the actual inbox inside its standing grant. Authority lasts at most seven days and has a finite shared effects pool. Setup has no renewal/reissue loop.
+
+Inputs are uploaded with `doc add` under explicit namespaced IDs; outputs start empty. An exclusive setup progress file precedes operator work. Interrupted operator issuance fails closed, since its API does not promise replay by ID. Progress records the attempted phase and known root; it is not a transactional guarantee about a reply lost before its root ID was saved. A new attempt needs operator inspection and different names. This limitation does not affect execution's existing durable outbox.
+
+`service_run` and `schedule` import no operator module. They accept only client/report configuration fields and use signed wire sessions. Local workers use the existing bubblewrap launcher and address-bound dialer. The Mac variant uses the existing channel and three confined local workers. Its stable gateway pin is independent of Bosun's channel certificate, also retained in the run directory. Keys remain with their respective processes/state.
+
+One enrollment owns one scheduling reservation, beside `coordinator.json`, across schedule names and runtime-directory choices. A nonblocking flock serializes invocations. The reservation, exact run directory, configuration hash and next sequence commit before any invitation or output operation. A later invocation resumes the active run, even if it uses a different schedule name/directory. Configuration drift is refused while reserved. Execution creates one ledger per finite run, retains workers and IDs across interruptions, and never calls stop on a pause/crash. Successful completion revokes run/model authority before releasing outputs. Empty bootstrap worker grants may stay active but cannot act.
+
+The reservation is released only after completion, revocation cleanup and a fresh complete lineage sample with no held effects. Missing telemetry cannot start a replacement report. A completed-but-reserved run refreshes evidence on the next invocation without another effect. Revocation does not undo accepted actions or release unresolved reservations. An intentionally stopped incomplete report requires operator inspection rather than being silently replaced.
+
+Metrics export is atomic, beside the ledger, using only the coordinator session. Its availability envelope distinguishes a failed observation from missing/partial evidence within slice 7 metrics. Observed wall times remain telemetry, never authority clocks. The service can restart with the same state/certificate/address, and both local and remote worker identities remain bound to it.
+
+`service_easy` is an operator shell: reachability, optional setup, pairing, kit publication, then the client-only coordinator. It does not start/stop the service or launch Windows forwarders. Scheduled Mac runs require prior pairing and publish only existing-device metadata and the worker bundle. The Mac checks its own gateway/person/certificate before reusing its device. Its current helper still handles one run per launch; it is not a new resident daemon.
+
+The coordinator itself remains unconfined and runs under the operator's Unix user, as before. Not handing it an operator path, socket or helper is a component boundary, not an OS guarantee against malicious coordinator code guessing that user's socket path. Local worker confinement is enforced separately. Scheduling reservations likewise coordinate supported invocations sharing one configuration; copied configurations or unrelated clients are not a global gateway output lock.
+
+New named controls are `service_setup.coordinator_operator_socket` (leak the operator socket path into the handed-off configuration) and `schedule.overlapping_runs` (allocate new work despite a prior reservation). Tests observe unauthorized root creation in the former counterexample and a second output version while the first report is unfinished in the latter. The ordinary coordinator rejects non-client configuration fields even if an operator writes such a configuration.
 
 ## Mail evidence and measurements
 

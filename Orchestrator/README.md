@@ -1,6 +1,52 @@
 # Bosun
 
-Slice 7 displays mail receipts and provider-copy settlement, and adds read-only run metrics. See [the slice 7 report](reports/slice-7.md). [Slice 6](reports/slice-6.md) confined local workers; [slice 5](reports/slice-5.md) sized waits from Purser's advertised deadlines and added its D25 lineage view; [slice 4](reports/slice-4.md) introduced bounded recovery and the inspector.
+Slice 8 joins a standing Purser service, resumes scheduled reports, and exports their metrics. See [the slice 8 report](reports/slice-8.md). Slice 7 added mail evidence and metrics; slice 6 confined local workers.
+
+> **Handoff (2026-10-19):** setup is operator tooling; execution and timers use only the coordinator's enrolled session. Lab mode remains the default. Service tests use temporary loopback services and synthetic mail, and never query Matt's service. Validation: **274 passed in 498.21s (0:08:18)**; **195** subprocess tests passed three consecutive times; **11 planted bugs caught**. Details are in the slice 8 report. No unit, forwarder, pairing or real mail was run on Matt's behalf.
+
+## Against the standing service
+
+Run these commands yourself in WSL from `Orchestrator/`. The service already holds mail/model credentials; Bosun never reads those files. Choose input files explicitly, or omit them for harmless sample notes:
+
+```bash
+python3 -m bosun.service_setup --state ~/.purser/service --person matt --recipient YOUR-INBOX --input-a /path/to/a.txt --input-b /path/to/b.txt
+python3 -m bosun.schedule --config ~/.bosun/service/coordinator.json --directory ~/.bosun/service/runs --name weekly-report
+```
+
+Setup invokes `purser-admin doc add` to create five namespaced objects: two inputs, two drafts and a report. `--prefix`, `--peer` and `--directory` select a separate enrollment. It issues one interim person-owned root, invites `bosun-coordinator`, and enrolls with its own key. The directory is 0700 and configuration 0600. Inputs stay at their explicit initial versions. `--model-endpoint 'POST URL' --model-calls N` uses a credential already held by Purser; no model-key file is loaded. Lifetime is at most seven days; the default budget covers seven reports, including model calls. Advertised timing must still fit each finite run.
+
+By default the coordinator may mail only `approval-required@bosun.invalid`, while the root also names your inbox. Mail to your inbox needs your signed approval on a paired device. To deliberately preauthorize unattended mail, give the same inbox as `--grant-recipient` and add `--confirm-send`. This explicitly authorizes that finite grant; setup itself sends nothing. The scheduler advances once and exits with 2 when paused. After approval, invoke it again to resume. It never approves or renews authority.
+
+Install a systemd **user** timer explicitly:
+
+```bash
+sh service/install.sh --config ~/.bosun/service/coordinator.json --directory ~/.bosun/service/runs --name weekly-report --calendar weekly
+```
+
+Add `--print` to preview the units. There is no sudo, gateway-unit change or system setting change. `systemctl --user start bosun-weekly-report.service` resumes pending work immediately; use `journalctl --user -u bosun-weekly-report` to inspect it. A weekly timer does not extend a seven-day grant. Renewal needs fresh authority; phase 4's person-signed renewal is a Purser request. For a new interim enrollment use a fresh directory, prefix and peer after inspecting/revoking the old root. Never delete unfinished run state to restart it.
+
+All schedule names/directories using the same coordinator configuration share one process lock and durable reservation beside it. An unfinished or uncertain run resumes its original ledger, workers and effect IDs. A completed run's effect-capable branches are revoked before another may reuse its outputs; unavailable evidence or held effects keep the reservation. Each ledger has atomic `controller/metrics.json` beside `controller/run.sqlite`, containing slice 7 metrics and an availability envelope. No pane code changes here.
+
+Operator issuance has no idempotency contract. Interrupted setup records its last attempted phase and any known root in `setup.json`. A rerun refuses rather than issuing another root or key. Inspect the operator views, revoke unwanted roots, and use a fresh prefix/peer/directory. A lost enrollment reply may need operator assistance; Bosun never guesses a handle.
+
+## Two machines on the service
+
+```bash
+python3 -m bosun.easy --service ~/.purser/service --public-host PC-LAN-IP --recipient YOUR-INBOX
+```
+
+This uses the same enrollment and scheduling reservation. It publishes the existing Mac kit and opens pairing through the operator CLI, or tells the Mac to reuse its device. An existing identity for another gateway/person/certificate is refused. Three local workers remain confined; analyst B uses Bosun's outbound TLS channel. Pauses retain the run for the next invocation, and Bosun leaves the gateway running. Default `python3 -m bosun.easy` still starts the original lab.
+
+Service mode prints these commands for **you** to run in Windows PowerShell from the repository root; it does not launch forwarders or change networking:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Orchestrator\forward.ps1 -ListenPort 8753 -TargetPort 8753
+powershell -ExecutionPolicy Bypass -File .\Orchestrator\forward.ps1 -ListenPort 8745 -TargetPort 8744
+```
+
+Keep both open. The PC checks the published gateway address and pin before publishing Mac startup files. The Mac checks reachability and the pin from its own network before starting its worker. A PC check alone cannot prove Mac reachability. On the Mac use `sh ~/Documents/Purser/kit/start.sh`. No physical Mac/service demonstration was attempted by the tests.
+
+After the kit and person are already paired, schedule the Mac variant by adding `--remote-host PC-LAN-IP --share /path/to/Documents/Purser --person matt` to either the schedule command or timer installer. This mode publishes existing-device metadata and a worker bundle; it never calls the operator. The Mac helper must be running for the scheduled invocation and be started again for later runs. The default schedule uses four confined local workers. Both variants reserve the same outputs. Keep one active shared-folder/Mac flow at a time.
 
 **Local workers are confined by default.** Each one sees only its own state directory (read-write), Bosun's code and the Python runtime (read-only), and a private `/tmp`. It has no network: a trusted dialer in the launcher hands it connected sockets to the one gateway address, and it runs its own pinned TLS over them. It can't see other workers, the coordinator's ledger or runtime, or your home directory, including `~/.purser`. This needs bubblewrap (`sudo apt-get install bubblewrap`). Without it, launching fails rather than falling back; `--unconfined` is an explicit, warned opt-out. The Mac worker is unchanged and unconfined.
 

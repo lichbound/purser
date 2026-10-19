@@ -1,4 +1,36 @@
-# Bosun protocol through slice 7
+# Bosun protocol through slice 8
+
+## Standing service and schedule records (slice 8)
+
+No gateway wire operation changes. Operator setup runs `purser.admin` as a subprocess with `status`, `doc add`, `root issue`, `root invite`; the operator easy shell additionally uses `agents` and `pair open`. Coordinators and scheduled runs use only existing signed wire calls. They receive no service directory or operator socket. No systemd unit is touched except by the explicit user-timer installer.
+
+`service_setup --state DIR --person PERSON [--directory DIR --recipient ADDRESS --input-a FILE --input-b FILE --prefix NAME --peer NAME --lifetime SECONDS --reports N --model-endpoint 'POST URL' --model-calls N --grant-recipient ADDRESS --confirm-send]` creates initial version-1 documents, a bounded interim root, an invitation and coordinator enrollment. Default lifetime is 604800 seconds (maximum), reports 7, model calls 1; no model is used unless its endpoint is set. Inputs default to sample bytes. Root budget is reports times (two analysts' model calls plus one mail), or reports without a model. The coordinator invitation leaves 30 seconds below the source lifetime.
+
+Private `coordinator.json` is the existing `{address,pin,peer,key,parent,effect_seconds}` configuration plus fields from `Report`: input/output object IDs and versions, recipients, subject, optional model configuration, extra input arrays and mail-lookup metadata. `key` is base64 of this coordinator's Ed25519 private key; `parent` is its own enrolled handle. Mode 0600, parent directory 0700. Runtime loading rejects fields outside this allowlist. No operator state path, credential, worker key or person's key belongs here.
+
+Operator-only `setup.json` contains `{phase,state,person,root?,object?}`. Exclusive creation fences concurrent/repeated setup. `root` appears only once its reply is received; interruption at `issuing_root` may mean the root exists without a locally known ID. `enrollment.json`, if interrupted during enrollment, holds this coordinator's generated key, invitation and address, and is removed after successful setup. It must never be printed. Neither file is read by the coordinator.
+
+`schedule --config PATH --directory PATH --name NAME` advances one invocation using four confined local workers. Optional `--remote-host HOST --share PATH --person PERSON` selects analyst B over the Mac channel (three local workers). Gateway public port defaults to 8753, channel public port 8745, channel listener 8744; explicit port/timeout options support temporary test listeners. Remote scheduling requires prior person pairing and a published kit. It performs no operator action. `easy --service DIR` supplies the operator preparation and uses the same reservation.
+
+The mode-0600 record `schedule.json`, beside the coordinator configuration, is:
+
+```json
+{"next":2,"active":{"run":"weekly-report-000001","directory":"/absolute/run/directory","configuration":"sha256-of-canonical-client-config"}}
+```
+
+`next` is a monotonically increasing sequence; `active:null` permits another run. `schedule.lock` is an exclusive nonblocking flock, held through execution and export. Allocation and reservation are fsynced before dispatch. An active reservation overrides a new invocation's name/directory, but a changed configuration hash is refused. It survives coordinator termination. Only a completed report with revoked effect branches, a complete metrics effects view and no held reservations clears it. Terminal uncertainty or incomplete evidence never allocates a second run. The guarantee covers invocations sharing this enrolled configuration directory, not adversarial copies or unrelated clients.
+
+Each finite run has `controller/run.sqlite`, `controller/metrics.json`, local `workers/` (outside controller state), and, in remote mode, retained channel TLS/registry/bundle state with analyst B on its own machine. Gateway restarts must keep the same reachable address as well as its certificate; the tests choose a random port initially and reuse that bound port on restart. Restoring a gateway under a different address requires explicit operator/client configuration work, not silent identity rebinding.
+
+`controller/metrics.json` is an atomic mode-0600 export beside the ledger:
+
+```json
+{"schema":1,"run":"weekly-report-000001","observed_at":1792400000.0,"available":true,"metrics":{"runs":[],"completion_rate":{}}}
+```
+
+The real `metrics` value is slice 7's complete result for this one run; the example abbreviates it. On an exception it instead has `available:false,error:EXCEPTION_CLASS,reason:TEXT`, with no invented totals. A successful call may still report partial lineage evidence inside its metrics; consumers must check `effects.complete` and unavailable fields. `observed_at` is coordinator wall time. Export failure cannot erase the ledger or clear its reservation. No secrets or raw client config are added to this export. Future panes may consume it without acquiring coordinator keys or the operator socket.
+
+Service-mode Mac metadata uses `{mode:"existing",gateway,fingerprint,person,run,created}` after pairing, or the operator's ready pairing window plus those fields on first use. Reachability and pin checks precede worker launch; an existing Mac device must match gateway, person and certificate. Shared worker bundles are written privately and atomically. One Mac/shared-folder flow is supported at a time. No forwarder or network setting is changed automatically in service mode.
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
