@@ -10,25 +10,26 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 29 steps and 697 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests); slice 7 has been reviewed and approved.
->   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
->   - **Operating the service:** `purser-admin status`, `purser-admin root list`, `journalctl --user -u purser -f`.
+> - **State (2026-10-19):** Purser has 30 steps and 713 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests).
+>   - **Real runs on the service (2026-10-19):**
+>     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
+>     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
+>     - Matt confirmed both mails and the item.
+>   - **Operating it:** `purser-admin status`, `purser-admin watch` (live feed), `purser-admin pane` (read-only page on localhost), `journalctl --user -u purser -f`.
 > - **This session (2026-10-19), in order:**
->   - Bosun slice 6, confined workers.
->   - Steps 25–26: mail evidence (D26) and the agent SDK (D27).
->   - Note 66 and D28, Purser as a service; step 27 built and installed it.
->   - The slice 7 review, with two fix-ups.
->   - D29 and steps 28–29:
->     - [real-API idempotency](gateway/reports/gateway-28-stripe-window.md): credential windows, unique keys, and the filer's Stripe mode;
->     - [the MCP frontend](gateway/reports/gateway-29-mcp.md): `gateway/sdk/purser_mcp`, one Purser agent as an MCP server.
-> - **Waiting on Matt:**
->   - **Stripe:** create a test-mode account and a test customer, then `purser-admin credential set https://api.stripe.com --idempotent --window 86400` (type `Bearer sk_test_...`). The steps are in the step 28 report.
->   - **Claude Code on MCP:** an agent enrolled on the service, and `claude mcp add purser -- wsl.exe ...`, from the MCP README. Claude can help with everything except typing keys.
->   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename.
+>   - Bosun slice 6 (confined workers).
+>   - Steps 25–26: mail evidence (D26) and the SDK (D27).
+>   - D28 and step 27: the service.
+>   - The slice 7 review.
+>   - D29 and steps 28–29: real-API idempotency and the MCP frontend.
+>   - Real runs with Claude Code and Stripe.
+>   - [Step 30](gateway/reports/gateway-30-operator-pane.md), D28 phase 2: the operator's read views, `watch`, and the operator pane.
+> - **Live agents on the service:** `claude-notes` (root `g-1`, Matt's notes and Gmail, about 24 h from 15:00 on 10-19) and `filer` (root `g-3`, Stripe invoice items, 2 h). Both are interim, operator-issued roots.
+> - **Waiting on Matt:** optional `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename; whether to commit `.mcp.json`.
 > - **Next session:**
->   1. Run the expense filer against Stripe's test mode, and Claude Code through `purser_mcp`, on the running service.
->   2. D28 phase 2 (step 30): read operations on the operator socket, `purser-admin watch`, and the read-only operator pane.
->   3. Then phase 3 (settling on a timer, health, the pane's buttons) and phase 4 (person-signed root grants, the person pane, notifications). Bosun slice 8 (a long-lived coordinator on the service) can go to ChatGPT alongside.
+>   1. D28 phase 3 (step 31): `reconcile` on a timer and after each start, an expiry sweep, tool health checks, and the pane's stop-or-observe buttons (settle now, open pairing, emergency stop, revoke a session).
+>   2. Phase 4: person-signed root grants, the person pane on the Mac, and notifications. Pair Matt's Mac with the service first, so approvals (an MCP `request_approval` too) work there.
+>   3. Bosun slice 8 (a long-lived coordinator on the service) can go to ChatGPT alongside.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

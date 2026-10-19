@@ -324,10 +324,25 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools"}]}` |
 | `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Interim |
 | `root.revoke` | `{"grant"}` | Revokes a root grant and everything under it; journaled as a `revoke` `by: "operator"` |
+| `view.journal` | `{"after"?: seq, "limit"?: n}` | `{"entries": [{"seq", ...entry}], "last", "more"}`: entries after `after` (default 0), at most `limit` (default 200, up to 500) |
+| `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
+| `view.effects` | `{}` | `{"effects": [{"decision", "idem", "status", "reservation", ...}]}`: sends (with `target` and `pools`) and writes (with `version`). The journal adds `kind`, `peer`, `op`, `grant`, `chain`, the mail's `to`/`cc`/`bcc`/`subject` or the request's `method`/`url`, and any `receipt`, `service`, `evidence`, `approval` |
+| `view.approvals` | `{}` | `{"approvals": [{"approval", "requester", "op", "status", "approver", "decided_by", "expires_in", "request"}]}` |
+| `view.agents` | `{}` | `{"sessions": [peer], "persons": [peer], "devices": [{"device", "person", "kind", "status", "added_by"}], "invites": [{"invite", "peer", "inviter", "status", "expires_in"}], "recoveries": [{"recovery", "person", "status", "ready_in"}]}`. Never a key or code hash |
 
 **Refused in service mode** (`test_only`, journaled as `operator_refused` with the op): `peer.attach`, `receiver.attach`, `adapter.attach`, `clock.advance`, `clock.certain`, `pause.arm`, `resume`, `journal`, `journal.room`, `issue_root`, `revoke_grant`, `human.register`, `human.revoke`, `session.register`, `shutdown`. Any other unknown op is `unknown_op`, also journaled.
 
-Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the socket accepts the test-only operations) and `open_operator_socket` (mode 0666, and any user may speak).
+`status` also gives `grants`, `roots`, `effects_held`, `approvals_pending`, and `denials`.
+
+Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the socket accepts the test-only operations), `open_operator_socket` (mode 0666, and any user may speak), and `operator_reads_tokens` (the grants view includes tokens).
+
+**The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
+- **Signing in:** `GET /login?token=T`, with the token printed at start, answers `303` and sets the cookie `purser_pane` (`HttpOnly; SameSite=Strict; Path=/`). Every other path needs that cookie, or gets `401`.
+- **Host:** must be `localhost`, `127.0.0.1`, or `[::1]` with the pane's port, or the answer is `403`.
+- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals` and `/api/agents` return the views, and `/api/journal?after=N` the journal. Any other method gets `405`.
+- **Headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a Content Security Policy allowing only the pane's own script and style.
+
+Pane vulnerable controls (tests only): `pane_no_token` and `pane_any_host`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

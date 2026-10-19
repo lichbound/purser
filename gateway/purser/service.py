@@ -47,6 +47,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL
 from .broker_server import BrokerServer, STATE_OPS
 from .smtp import load_config
@@ -60,7 +61,9 @@ CERT_DAYS = 825
 # What the operator may do. Everything else the lab's control channel accepts is refused.
 OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", "pair.open",
                 "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
-                "root.issue", "root.list", "root.invite", "root.revoke"}
+                "root.issue", "root.list", "root.invite", "root.revoke",
+                "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
+VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
              "human.register", "human.revoke", "session.register", "shutdown"}
@@ -69,6 +72,7 @@ TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance"
 SERVICE_VULNERABILITIES = frozenset({
     "operator_test_ops",     # the operator socket accepts the lab's test-only operations
     "open_operator_socket",  # the operator socket is world-writable, and any user may speak on it
+    "operator_reads_tokens",  # the grants view includes each grant's token: its handle
 })
 
 
@@ -199,6 +203,14 @@ class Service:
             raise Refused("test_only" if op in TEST_ONLY else "unknown_op")
         if op == "status":
             return self.status()
+        if op == "view.journal":
+            with b.lock:
+                return views.journal_since(b, args.get("after", 0), args.get("limit", 200))
+        if op in VIEWS:
+            with b.lock:
+                if op == "view.grants":
+                    return views.grants(b, self.vulns)
+                return getattr(views, op.split(".", 1)[1])(b)
         if op.startswith("root."):
             return self._root(op, args)
         result = self._lab_control(op, args)
@@ -222,7 +234,12 @@ class Service:
                 "clock": {"certain": clock.certain}, "features": list(self.server.advertise),
                 "effect_seconds": self.server.effect_seconds,
                 "mail": "smtp" if self.settings["smtp_config"] else "none",
-                "journal_entries": len(self.server.journal.entries)}
+                "journal_entries": len(self.server.journal.entries), **self._counts()}
+
+    def _counts(self) -> dict:
+        b = self.server.broker
+        with b.lock:
+            return views.summary(b)
 
     # ---- interim operator roots (until person-signed grants, phase 4) ----
 

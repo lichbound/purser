@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Purser operator pane</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">&#9875;</span>
+    <span class="name">Purser</span>
+    <span class="sub">operator pane</span>
+    <span class="badge readonly" title="Nothing here can change the service">read-only</span>
+  </div>
+  <div class="chips" id="status" aria-live="polite"></div>
+</header>
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
+  <button role="tab" data-tab="grants">Grants</button>
+  <button role="tab" data-tab="effects">Effects</button>
+  <button role="tab" data-tab="approvals">Approvals</button>
+  <button role="tab" data-tab="agents">Agents</button>
+  <button role="tab" data-tab="denials">Denials</button>
+</nav>
+<main id="main">
+  <section id="activity" class="panel"></section>
+  <section id="grants" class="panel" hidden></section>
+  <section id="effects" class="panel" hidden></section>
+  <section id="approvals" class="panel" hidden></section>
+  <section id="agents" class="panel" hidden></section>
+  <section id="denials" class="panel" hidden></section>
+</main>
+<footer class="foot" id="foot">Connecting&hellip;</footer>
+</body>
+</html>

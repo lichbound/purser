@@ -21,6 +21,11 @@ never printed; handles never leave the gateway.
     session revoke PEER                    cut off an agent's remote session
     reconcile                              settle what can be settled now
     pool NAME                              a budget's limit, reserved, and spent
+
+  Watching (read-only):
+    watch [--from N]                       a live feed: one line per journal entry
+    grants | effects | approvals | agents  the operator's views, as JSON
+    pane [--port 8760]                     the read-only operator pane on localhost
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ import itertools
 import json
 import socket
 import sys
+import time
 from pathlib import Path
 
 from .wire import recv_frame, send_frame
@@ -57,6 +63,59 @@ def request(state: Path, op: str, **args) -> dict:
         error = reply.get("error") or {}
         raise AdminError(f"{op}: {error.get('code')}: {error.get('reason')}")
     return reply["result"]
+
+
+def describe(e: dict) -> str:
+    """One journal entry as a line a person can read."""
+    kind, did = e["kind"], e.get("id", "")
+    who = e.get("peer") or e.get("holder") or ""
+    if kind == "deny":
+        return f"{did}  DENIED   {who} {e.get('op', '')}: {e.get('reason')}"
+    if kind == "mail":
+        m = e.get("mail", {})
+        return f"{did}  mail     {who} -> {', '.join(m.get('to', []))}: {m.get('subject', '')!r}"
+    if kind == "http" or "http" in e:  # an HTTP effect is journaled as a send with its request
+        h = e.get("http", {})
+        return f"{did}  http     {who} {h.get('method')} {h.get('url')}"
+    if kind == "send":
+        return f"{did}  send     {who} -> {e.get('recipient')}"
+    if kind == "write":
+        return f"{did}  write    {who} {e.get('object')} v{e.get('version')}"
+    if kind == "outcome":
+        extra = f" (by {e['evidence']})" if e.get("evidence") else ""
+        return f"{did}  outcome  {e.get('decision')}: {e.get('status')}{extra}"
+    if kind == "mail_answer":
+        return f"{did}  receipt  {e.get('decision')}: {e.get('receipt')}"
+    if kind == "http_answer":
+        return f"{did}  answer   {e.get('decision')}: HTTP {e.get('http_status')} ({e.get('service')})"
+    if kind == "derive":
+        return f"{did}  derive   {e.get('parent')} -> {e.get('child')} for {e.get('holder')}"
+    if kind in ("invite", "invite_redeemed", "invite_cancelled", "invite_reissued"):
+        return f"{did}  {kind:<8} {e.get('peer') or e.get('by', '')} ({e.get('invite')})"
+    if kind == "revoke":
+        return f"{did}  revoke   {e.get('grant')} by {e.get('by')}"
+    if kind == "approval_request":
+        return f"{did}  ask      {who} asks approval {e.get('approval')} for {e.get('approval_op')}"
+    if kind == "approval":
+        return f"{did}  approval {e.get('approval')}: {e.get('status')}"
+    if kind == "operator":
+        return f"{did}  operator {e.get('action')} {e.get('grant') or e.get('origin') or e.get('object') or e.get('peer') or ''}".rstrip()
+    if kind == "operator_refused":
+        return f"{did}  REFUSED  operator asked for {e.get('op')}"
+    return f"{did}  {kind:<8} " + json.dumps({k: v for k, v in e.items() if k not in ("id", "kind", "seq")})
+
+
+def watch(state: Path, start: int = 0, poll: float = 1.0, once: bool = False) -> None:
+    after = start
+    while True:
+        page = request(state, "view.journal", after=after, limit=500)
+        for e in page["entries"]:
+            print(describe(e), flush=True)
+        after = page["last"]
+        if once and not page["more"]:
+            return
+        if not page["more"]:
+            time.sleep(poll)
 
 
 def _list(text: str | None) -> list[str]:
@@ -121,6 +180,14 @@ def main(argv=None) -> int:
     sub.add_parser("reconcile")
     pool = sub.add_parser("pool")
     pool.add_argument("name")
+    w = sub.add_parser("watch")
+    w.add_argument("--from", dest="start", type=int, default=0, help="journal position to start after")
+    w.add_argument("--once", action="store_true", help="print what's there and stop")
+    for name in ("grants", "effects", "approvals", "agents"):
+        sub.add_parser(name)
+    pane = sub.add_parser("pane")
+    pane.add_argument("--port", type=int, default=8760)
+    pane.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args(argv)
     state = args.state.expanduser()
 
@@ -158,6 +225,18 @@ def main(argv=None) -> int:
             result = {"revoked": args.peer}
         elif args.cmd == "reconcile":
             result = request(state, "reconcile")
+        elif args.cmd == "watch":
+            try:
+                watch(state, args.start, once=args.once)
+            except KeyboardInterrupt:
+                pass
+            return 0
+        elif args.cmd in ("grants", "effects", "approvals", "agents"):
+            result = request(state, "view." + args.cmd)
+        elif args.cmd == "pane":
+            from .pane import serve
+            serve(state, args.port, [v for v in args.vulns.split(",") if v])
+            return 0
         else:
             result = request(state, "pool", pool=args.name)
     except AdminError as exc:
