@@ -64,6 +64,12 @@ The summary mail's approval needs the person in the chain: until person-signed g
 
 ## Limits
 
-- **Not yet run against Stripe itself.** Everything here ran against the lab's web service with Stripe's request shape.
+- **Run against Stripe's test mode (2026-10-19)**, on Matt's service with his test key, stored by him through `purser-admin`:
+  - the filer created invoice item `ii_1USNuwJTvl9UA7BEINEPqiki` for his test customer (`200`, `succeeded`); Matt saw it in Stripe's dashboard;
+  - it mailed the summary to his Gmail, which is inside the grant, and he received it;
+  - the agent sent only `content-type`; the gateway added the credential;
+  - rerunning the identical command returned the same decisions and the same item ID, with no new journal entries and the pool unchanged at 2 spent.
+
+  A lost reply, and so a resend inside the window, didn't occur and wasn't forced.
 - **The window is the operator's statement** about the origin. A wrong window, longer than the origin really keeps keys, would allow a resend that acts twice.
 - **Stripe's request format is Stripe's.** The gateway still bounds only the method and path; what an allowed POST body asks for (an amount, a customer) isn't limited by the grant. Typed operations for that remain open (review 65).

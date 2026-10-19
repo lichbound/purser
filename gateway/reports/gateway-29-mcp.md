@@ -55,7 +55,10 @@
 
 ## Limits
 
-- **Not yet run with Claude Code itself.** The tests speak the protocol as a client does. Connecting Claude Code needs an enrolled agent on the running service; the README gives the `claude mcp add` command, through `wsl.exe`.
+- **Run with Claude Code (2026-10-19).** No `claude` CLI was installed, so the project's `.mcp.json` registers the server through `wsl.exe`.
+  - Claude Code read `obj-notes` on Matt's service and sent one summary mail to his Gmail, inside the grant. iCloud's receipt was journaled, and Matt received it.
+  - The journal shows one mail decision and the pool at 1 of 5.
+  - An approval through MCP hasn't been tried with Claude Code: it needs Matt's device paired with the service.
 - **Content IDs make identical effects deliberate.** A model that really means to send the same mail twice must say `repeat`. A model that changes one character gets a new effect, which the grant and budget still bound.
 - **Tools only.** No MCP resources, prompts, or sampling. Documents are read through a tool, not listed as resources.
 - **The grant is still interim** (operator-issued) until person-signed grants (D28, phase 4).
