@@ -51,8 +51,8 @@ gateway/
   harness/         the lab: starts the broker process, sandboxed puppets, receiver, observer,
                    test web service. Never imports broker code
   adapters/        untrusted tool renderers, run sandboxed
-  sdk/             purser_client, the agent-side SDK (D27), and examples/expense_filer.py;
-                   speaks only the wire protocol
+  sdk/             purser_client, the agent-side SDK (D27); purser_mcp, an MCP server on it (D29);
+                   examples/expense_filer.py; speaks only the wire protocol
   service/         install.sh: the gateway as a systemd user service (D28); purser/service.py
                    and purser/admin.py are the service and its operator CLI
   device/          the person's device helper, a remote agent CLI, the Mac demo
@@ -150,7 +150,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 28 are done, 683 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
+- **Steps:** 29 are done, 697 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

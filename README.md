@@ -10,28 +10,25 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 27 steps, 666 tests, and a vulnerable build for every protection. It now runs as a standing service (D28, phase 1); Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests at slice 6), with confined local workers.
+> - **State (2026-10-19):** Purser has 29 steps and 697 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (253 tests); slice 7 has been reviewed and approved.
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
->   - **The service:** `sh gateway/service/install.sh` in WSL installs it as a systemd user unit (systemd is already on). It runs on `~/.purser/service`, port 8753, and is operated with `purser-admin`.
-> - **This session (2026-10-19):**
->   - Bosun slice 6 (confined workers).
->   - Gateway step 25, mail evidence (D26), now on in Matt's `icloud.json`.
->   - Gateway step 26, the agent SDK and expense filer (D27).
->   - Note 66 and **D28**, Purser as a service, with seven decisions.
->   - **Gateway step 27** ([report](gateway/reports/gateway-27-service.md)):
->     - `purser.service` runs alone, with state and certificate kept;
->     - an owner-only operator socket refuses the lab's test-only operations;
->     - `purser-admin`, and the systemd installer;
->     - interim operator roots until person-signed grants.
->   - **Bosun slice 7** ([brief](docs/bosun-chatgpt-prompt-7.md)): ChatGPT was writing it directly in `Orchestrator/`. Not reviewed or committed.
+>   - **Operating the service:** `purser-admin status`, `purser-admin root list`, `journalctl --user -u purser -f`.
+> - **This session (2026-10-19), in order:**
+>   - Bosun slice 6, confined workers.
+>   - Steps 25–26: mail evidence (D26) and the agent SDK (D27).
+>   - Note 66 and D28, Purser as a service; step 27 built and installed it.
+>   - The slice 7 review, with two fix-ups.
+>   - D29 and steps 28–29:
+>     - [real-API idempotency](gateway/reports/gateway-28-stripe-window.md): credential windows, unique keys, and the filer's Stripe mode;
+>     - [the MCP frontend](gateway/reports/gateway-29-mcp.md): `gateway/sdk/purser_mcp`, one Purser agent as an MCP server.
 > - **Waiting on Matt:**
->   - Run `sh gateway/service/install.sh` in WSL, then `purser-admin status`. Optionally `sudo loginctl enable-linger mryan`, so it runs with no WSL terminal open.
->   - To use real mail, add `{"smtp_config": "/home/mryan/.purser/icloud.json"}` to `~/.purser/service/service.json`, then `systemctl --user restart purser`.
->   - Optional: `python3-pytest-xdist`; the folder rename.
+>   - **Stripe:** create a test-mode account and a test customer, then `purser-admin credential set https://api.stripe.com --idempotent --window 86400` (type `Bearer sk_test_...`). The steps are in the step 28 report.
+>   - **Claude Code on MCP:** an agent enrolled on the service, and `claude mcp add purser -- wsl.exe ...`, from the MCP README. Claude can help with everything except typing keys.
+>   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename.
 > - **Next session:**
->   1. Review Bosun slice 7 once ChatGPT hands it back (its suite once, isolated; planted bugs).
->   2. D28 phase 2 (gateway step 28): read operations on the operator socket, `purser-admin watch`, and the read-only operator pane on 127.0.0.1 with a login token.
->   3. Then phase 3 (settling on a timer, health, the pane's stop-or-observe buttons) and phase 4 (person-signed root grants, the person pane, notifications). Bosun slice 8 (a long-lived coordinator on the service) can go to ChatGPT alongside.
+>   1. Run the expense filer against Stripe's test mode, and Claude Code through `purser_mcp`, on the running service.
+>   2. D28 phase 2 (step 30): read operations on the operator socket, `purser-admin watch`, and the read-only operator pane.
+>   3. Then phase 3 (settling on a timer, health, the pane's buttons) and phase 4 (person-signed root grants, the person pane, notifications). Bosun slice 8 (a long-lived coordinator on the service) can go to ChatGPT alongside.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

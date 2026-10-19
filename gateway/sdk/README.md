@@ -50,6 +50,10 @@ A person's own operations (deciding approvals, devices) aren't here: they need t
 
 Bosun keeps its own client for now (D27).
 
+## The MCP server
+
+[`purser_mcp`](purser_mcp/README.md) is one Purser agent as an MCP server (D29), built on this SDK: any MCP client (Claude Code, Claude Desktop) acts through Purser with ordinary tool calls.
+
 ## Tests
 
 `tests/test_sdk_units.py` (no gateway) and `tests/process/test_sdk.py` (the real gateway process, over TLS). The SDK's vulnerable controls are in `purser_client.client.VULNERABILITIES`, for tests only: `unpinned`, `random_ids`, `accepted_is_success`, and `unchecked_features`.
