@@ -64,3 +64,10 @@ def test_notifications_get_no_reply_and_garbage_gets_an_error():
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r.get("id") for r in replies] == [None, 7]
     assert replies[0]["error"]["code"] == -32600 and replies[1]["result"] == {}
+
+
+def test_a_byte_order_mark_before_the_first_message_is_ignored():
+    out = io.StringIO()
+    message = "\ufeff" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n"
+    server().serve(io.StringIO(message), out)
+    assert json.loads(out.getvalue()) == {"jsonrpc": "2.0", "id": 1, "result": {}}

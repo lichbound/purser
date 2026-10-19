@@ -268,7 +268,7 @@ class PurserMCP:
     def serve(self, stdin=None, stdout=None) -> None:
         stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
         for line in stdin:
-            line = line.strip()
+            line = line.strip().lstrip("\ufeff")  # a byte-order mark some shells add when piping
             if not line:
                 continue
             try:
