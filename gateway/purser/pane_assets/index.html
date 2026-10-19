@@ -13,9 +13,12 @@
     <span class="mark" aria-hidden="true">&#9875;</span>
     <span class="name">Purser</span>
     <span class="sub">operator pane</span>
-    <span class="badge readonly" title="Nothing here can change the service">read-only</span>
+    <span class="badge readonly" title="This pane can stop things and settle; it can't start an effect">observe &amp; stop</span>
   </div>
-  <div class="chips" id="status" aria-live="polite"></div>
+  <div class="actions">
+    <div class="chips" id="status" aria-live="polite"></div>
+    <button class="btn" id="settle" title="Ask about every uncertain effect now">Settle now</button>
+  </div>
 </header>
 <nav class="tabs" role="tablist">
   <button role="tab" data-tab="activity" aria-selected="true">Activity</button>
@@ -25,6 +28,7 @@
   <button role="tab" data-tab="agents">Agents</button>
   <button role="tab" data-tab="denials">Denials</button>
 </nav>
+<div class="notice" id="notice" role="status" hidden></div>
 <main id="main">
   <section id="activity" class="panel"></section>
   <section id="grants" class="panel" hidden></section>

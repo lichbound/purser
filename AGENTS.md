@@ -55,7 +55,7 @@ gateway/
                    examples/expense_filer.py; speaks only the wire protocol
   service/         install.sh: the gateway as a systemd user service (D28); purser/service.py
                    and purser/admin.py are the service and its operator CLI; purser/pane.py,
-                   operator_views.py, and pane_assets/ are the read-only operator pane
+                   operator_views.py, health.py, and pane_assets/ are the operator pane
   device/          the person's device helper, a remote agent CLI, the Mac demo
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
@@ -151,7 +151,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 30 are done, 713 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
+- **Steps:** 31 are done, 729 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

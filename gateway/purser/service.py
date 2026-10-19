@@ -47,6 +47,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import health
 from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL
 from .broker_server import BrokerServer, STATE_OPS
@@ -54,7 +55,8 @@ from .smtp import load_config
 from .wire import recv_frame, send_frame
 
 DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
-            "ack_timeout": 5.0, "smtp_config": None}
+            "ack_timeout": 5.0, "smtp_config": None,
+            "settle_seconds": 60, "health_seconds": 300}  # 0 turns a background loop off
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -137,6 +139,10 @@ class Service:
         self.started = time.time()
         self.settings = settings
         self.stopping = threading.Event()
+        self.smtp_cfg = smtp
+        self.settling = {"every": float(settings["settle_seconds"]), "last": None, "settled": 0,
+                         "error": None}
+        self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
         self.operator = self._open_operator_socket()
 
     # ---- the operator socket ----
@@ -234,7 +240,8 @@ class Service:
                 "clock": {"certain": clock.certain}, "features": list(self.server.advertise),
                 "effect_seconds": self.server.effect_seconds,
                 "mail": "smtp" if self.settings["smtp_config"] else "none",
-                "journal_entries": len(self.server.journal.entries), **self._counts()}
+                "journal_entries": len(self.server.journal.entries), **self._counts(),
+                "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
 
     def _counts(self) -> dict:
         b = self.server.broker
@@ -293,6 +300,39 @@ class Service:
         return {**invitation, "certificate_sha256": self.fingerprint,
                 "gateway_port": self.server.listener.getsockname()[1]}
 
+    # ---- in the background (phase 3) ----
+
+    def settle(self) -> list:
+        """Ask the receiver about every uncertain effect, as the operator's `reconcile` does."""
+        try:
+            records = self.server.broker.reconcile()
+            self.settling.update(last=time.time(), settled=self.settling["settled"] + len(records),
+                                 error=None)
+            return records
+        except Exception as exc:  # noqa: BLE001  (reported, retried next time)
+            self.settling.update(last=time.time(), error=f"{type(exc).__name__}: {exc}"[:300])
+            return []
+
+    def check_health(self) -> dict:
+        b = self.server.broker
+        with b.lock:
+            origins = [o for (o,) in b.db.execute("SELECT origin FROM http_credentials ORDER BY origin")]
+        tools = health.check_all(self.smtp_cfg, origins)
+        self.health.update(checked=time.time(), tools=tools)
+        return tools
+
+    def _every(self, seconds: float, work) -> None:
+        """Run `work` now, then every `seconds`, until the service stops."""
+        while not self.stopping.is_set():
+            work()
+            if self.stopping.wait(seconds):
+                return
+
+    def start_background(self) -> None:
+        for seconds, work in ((self.settling["every"], self.settle), (self.health["every"], self.check_health)):
+            if seconds > 0:
+                threading.Thread(target=self._every, args=(seconds, work), daemon=True).start()
+
     # ---- running ----
 
     def run(self) -> None:
@@ -300,6 +340,7 @@ class Service:
             signal.signal(sig, lambda *_: self.stopping.set())
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
               f"certificate {self.fingerprint}", flush=True)
+        self.start_background()  # settling and health checks, from the first moment
         self.stopping.wait()
         self.stop()
 
@@ -349,6 +390,10 @@ def main() -> None:
     ap.add_argument("--remote-host", dest="remote_host")
     ap.add_argument("--remote-port", dest="remote_port", type=int)
     ap.add_argument("--http-timeout", dest="http_timeout", type=float)
+    ap.add_argument("--settle-seconds", dest="settle_seconds", type=float,
+                    help="how often to settle uncertain effects (default 60; 0: never)")
+    ap.add_argument("--health-seconds", dest="health_seconds", type=float,
+                    help="how often to check the tools can be reached (default 300; 0: never)")
     ap.add_argument("--smtp-config", dest="smtp_config", type=str,
                     help="deliver mail through a real mail server (a JSON file, mode 600)")
     ap.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only

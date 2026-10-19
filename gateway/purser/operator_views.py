@@ -96,6 +96,8 @@ def approvals(b) -> dict:
     for aid, requester, op, status, approver, expires_at, decided_by, summary in b.db.execute(
             "SELECT aid, requester, op, status, approver, expires_at, decided_by, summary "
             "FROM approvals ORDER BY rowid"):
+        if status == "pending" and now >= expires_at:  # as approval.status answers it
+            status = "expired"
         out.append({"approval": aid, "requester": requester, "op": op, "status": status,
                     "approver": approver, "decided_by": decided_by,
                     "expires_in": round(max(0.0, expires_at - now), 1),
@@ -110,7 +112,8 @@ def agents(b) -> dict:
     devices = [{"device": d, "person": p, "kind": k, "status": s, "added_by": by}
                for d, p, k, s, by in b.db.execute(
                    "SELECT device, peer, kind, status, added_by FROM devices ORDER BY rowid")]
-    invites = [{"invite": iid, "peer": peer, "inviter": inviter, "status": status,
+    invites = [{"invite": iid, "peer": peer, "inviter": inviter,
+                "status": "expired" if status == "pending" and now >= expires_at else status,
                 "expires_in": round(max(0.0, expires_at - now), 1)}
                for iid, peer, inviter, status, expires_at in b.db.execute(
                    "SELECT iid, peer, inviter, status, expires_at FROM invites ORDER BY rowid")]

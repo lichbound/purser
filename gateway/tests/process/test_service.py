@@ -37,8 +37,8 @@ TEST_ONLY = ["peer.attach", "receiver.attach", "adapter.attach", "clock.advance"
 class Running:
     """One service process on a state directory."""
 
-    def __init__(self, state: Path, vulns=()):
-        self.state, self.vulns = state, vulns
+    def __init__(self, state: Path, vulns=(), args=()):
+        self.state, self.vulns, self.args = state, vulns, list(args)
         self.proc = None
 
     def start(self):
@@ -46,6 +46,7 @@ class Running:
                "--remote-host", "127.0.0.1", "--remote-port", "0"]
         if self.vulns:
             cmd += ["--vulns", ",".join(self.vulns)]
+        cmd += self.args
         self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + 20
@@ -223,3 +224,56 @@ def test_purser_admin_drives_it(service, tmp_path):
     s.stop()
     gone = admin("status")
     assert gone.returncode == 1 and "is it running" in gone.stderr
+
+
+# ---- phase 3: settling and health on their own ---------------------------------------
+
+def test_an_uncertain_request_settles_without_anyone_asking(tmp_path):
+    api = WebService(slow_seconds=1.5)
+    s = Running(tmp_path / "service", args=["--settle-seconds", "1", "--http-timeout", "0.5"]).start()
+    try:
+        s.ok("http.credential", origin=api.origin, header="Authorization", value="Bearer x", idempotent=True)
+        root = s.ok("root.issue", holder="matt", ops=["http", "derive"], expires_in=3600,
+                    endpoints=[f"POST {api.origin}/slow"], pools={"api": 2})["grant"]
+        inv = s.ok("root.invite", grant=root, name="caller", ops=["http"],
+                   endpoints=[f"POST {api.origin}/slow"], expires_in=600)
+        identity = enroll(s.gateway, code=inv["code"], fingerprint=inv["certificate_sha256"])
+        with Client.remote(identity) as agent:
+            assert agent.http("POST", api.origin + "/slow", idem="s-1", body=b"{}").uncertain
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            [effect] = s.ok("view.effects")["effects"]
+            if effect["status"] == "accepted":
+                break
+            time.sleep(0.25)
+        assert (effect["status"], effect["reservation"]) == ("accepted", "spent")
+        assert len(api.effects()) == 1  # the resend was a replay of the same key
+        settling = s.ok("status")["settling"]
+        assert settling["settled"] >= 1 and settling["error"] is None
+        assert not any(e.get("action") == "reconcile" for e in s.journal())  # no operator asked
+    finally:
+        s.stop()
+        api.close()
+
+
+def test_health_checks_reach_each_tool_without_an_effect(tmp_path):
+    api = WebService()
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    dead = f"http://127.0.0.1:{closed.getsockname()[1]}"
+    closed.close()
+    s = Running(tmp_path / "service", args=["--health-seconds", "1"]).start()
+    try:
+        for origin in (api.origin, dead):
+            s.ok("http.credential", origin=origin, header="Authorization", value="Bearer x")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            tools = s.ok("status")["health"]["tools"]
+            if api.origin in tools and dead in tools:
+                break
+            time.sleep(0.25)
+        assert tools[api.origin]["ok"] and not tools[dead]["ok"]
+        assert api.log == []  # reached, and no request sent
+    finally:
+        s.stop()
+        api.close()

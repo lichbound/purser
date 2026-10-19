@@ -118,6 +118,72 @@ function renderDenials() {
       denials.slice().reverse().map((e) => [e.id, e.peer || "operator", e.op || "", e.reason || "test_only"])) : "");
 }
 
+// ---- actions: stop or observe only (D28, decision 4) --------------------------------
+
+async function act(action, body) {
+  const r = await fetch(`/api/act/${action}`, {
+    method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Purser-Pane": "act" },
+    body: JSON.stringify(body || {}),
+  });
+  if (r.status === 401) { signedOut(); throw new Error("signed out"); }
+  const text = await r.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { data = { error: text }; }
+  if (!r.ok) throw new Error(data.error || `${r.status}`);
+  return data;
+}
+
+function notice(content, bad) {
+  const box = document.getElementById("notice");
+  box.className = `notice${bad ? " bad" : ""}`;
+  box.replaceChildren(...[].concat(content));
+  box.hidden = false;
+}
+
+async function run(label, action, body) {
+  try {
+    const result = await act(action, body);
+    tick();
+    return result;
+  } catch (err) {
+    notice(`${label}: ${err.message}`, true);
+    return null;
+  }
+}
+
+async function settleNow() {
+  const r = await run("Settle", "settle", {});
+  if (r) notice(r.settled.length ? `Settled ${r.settled.length}: ${r.settled.map((x) => `${x.decision} ${x.status}`).join(", ")}`
+    : "Nothing uncertain to settle.");
+}
+
+async function stopGrant(gid) {
+  const what = gid === "all" ? "every root grant, and everything under them" : `${gid} and everything under it`;
+  const typed = window.prompt(`Emergency stop: revoke ${what}.\nAgents lose this authority at once. Type stop to confirm.`);
+  if (typed === null) return;
+  const r = await run("Emergency stop", "stop", { grant: gid, confirm: typed.trim() });
+  if (r) notice(`Revoked: ${r.revoked.join(", ")}.`);
+}
+
+async function revokeSession(peer) {
+  const typed = window.prompt(`Revoke ${peer}'s session: its key stops working and its connections close.\nType ${peer} to confirm.`);
+  if (typed === null) return;
+  const r = await run("Revoke session", "revoke_session", { peer, confirm: typed.trim() });
+  if (r) notice(`${peer}'s session is revoked.`);
+}
+
+async function openPairing(person) {
+  const r = await run("Open pairing", "pair", { person });
+  if (!r) return;
+  if (r.code) {
+    notice([`Pairing for ${person}: `, h("span", { class: "code" }, r.code),
+      ` valid ${ago(r.expires_in)}. Certificate ${r.certificate_sha256.slice(0, 16)}…  This code is shown once.`]);
+  } else {
+    notice(`${person} already has a device: this starts a recovery (D20), with its wait. ${JSON.stringify(r)}`);
+  }
+}
+
 // ---- views -----------------------------------------------------------------------
 
 function table(headers, rows) {
@@ -142,9 +208,14 @@ async function renderGrants() {
   for (const g of grants) (children[g.parent || ""] ||= []).push(g);
   const node = (g) => {
     const list = (label, xs) => xs && xs.length ? [h("dt", {}, label), h("dd", {}, xs.join(", "))] : [];
+    let stop = "";
+    if (!g.parent && g.status === "active") {
+      stop = h("button", { class: "btn danger" }, "Emergency stop");
+      stop.addEventListener("click", () => stopGrant(g.grant));
+    }
     const card = h("div", { class: `grant${g.status === "active" ? "" : " dim"}` },
       h("div", { class: "head" }, h("span", { class: "holder" }, g.holder), h("span", { class: "gid" }, g.grant),
-        badge(g.status), g.status === "active" ? h("span", { class: "chip" }, `${ago(g.expires_in)} left`) : ""),
+        badge(g.status), g.status === "active" ? h("span", { class: "chip" }, `${ago(g.expires_in)} left`) : "", stop),
       h("dl", {}, list("operations", g.ops), list("documents", g.objects), list("writes", g.writes),
         list("recipients", g.recipients), list("endpoints", g.endpoints),
         Object.keys(g.pools).length ? [h("dt", {}, "budgets"),
@@ -152,7 +223,11 @@ async function renderGrants() {
     const kids = children[g.grant] || [];
     return h("li", {}, card, kids.length ? h("ul", { class: "tree" }, kids.map(node)) : "");
   };
-  panel.replaceChildren(h("h2", {}, "Grants, from each root down"), h("ul", { class: "tree" }, (children[""] || []).map(node)));
+  const all = h("button", { class: "btn danger" }, "Stop everything");
+  all.addEventListener("click", () => stopGrant("all"));
+  const anyActive = (children[""] || []).some((g) => g.status === "active");
+  panel.replaceChildren(h("h2", {}, "Grants, from each root down"), anyActive ? h("div", { class: "form" }, all) : "",
+    h("ul", { class: "tree" }, (children[""] || []).map(node)));
 }
 
 async function renderEffects() {
@@ -186,14 +261,28 @@ async function renderAgents() {
   const panel = document.getElementById("agents");
   const section = (title, headers, rows) => [h("h2", {}, title),
     rows.length ? table(headers, rows) : h("p", { class: "empty" }, "None.")];
-  panel.replaceChildren(
-    ...section("Agents with remote sessions", ["Agent"], a.sessions.map((s) => [s])),
+  const revoke = (s) => {
+    const b = h("button", { class: "btn danger" }, "Revoke");
+    b.addEventListener("click", () => revokeSession(s));
+    return b;
+  };
+  // The pairing form is built once and kept, so a refresh never drops what's being typed.
+  let body = document.getElementById("agents-body");
+  if (!body) {
+    const who = h("input", { type: "text", placeholder: "person, e.g. matt", "aria-label": "Person to pair" });
+    const pair = h("button", { class: "btn" }, "Open pairing");
+    pair.addEventListener("click", () => who.value.trim() && openPairing(who.value.trim()));
+    body = h("div", { id: "agents-body" });
+    panel.replaceChildren(h("h2", {}, "Pair a person's device"), h("div", { class: "form" }, who, pair), body);
+  }
+  body.replaceChildren(
+    ...section("Agents with remote sessions", ["Agent", ""], a.sessions.map((s) => [s, revoke(s)])),
     ...section("People", ["Person"], a.persons.map((p) => [p])),
     ...section("Devices", ["Device", "Person", "Kind", "Status", "Added by"],
       a.devices.map((d) => [h("span", { class: "mono" }, d.device), d.person, d.kind, badge(d.status), d.added_by])),
     ...section("Invitations", ["Invitation", "Agent", "Status", "Expires"],
       a.invites.map((i) => [h("span", { class: "mono" }, i.invite), i.peer, badge(i.status),
-        i.status === "open" ? ago(i.expires_in) : ""])),
+        i.status === "pending" ? ago(i.expires_in) : ""])),
     ...section("Recoveries", ["Recovery", "Person", "Status", "Ready in"],
       a.recoveries.map((r) => [r.recovery, r.person, badge(r.status), ago(r.ready_in)])));
 }
@@ -230,5 +319,6 @@ for (const button of document.querySelectorAll(".tabs button")) {
   });
 }
 
+document.getElementById("settle").addEventListener("click", settleNow);
 tick();
 setInterval(tick, 2000);

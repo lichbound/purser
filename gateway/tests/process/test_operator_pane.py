@@ -38,7 +38,7 @@ def busy(tmp_path):
         assert agent.http("POST", api.origin + "/v1/things", idem="t-1", body=b"{}").succeeded
         with pytest.raises(Exception):
             agent.read("obj-other")
-    s.api, s.root = api, root
+    s.api, s.root, s.identity = api, root, identity
     yield s
     s.stop()
     api.close()
@@ -180,13 +180,13 @@ def test_another_host_name_gets_nothing(pane, vulns):
     assert (status == 200) is bool(vulns)
 
 
-def test_the_pane_changes_nothing(pane, busy):
+def test_the_views_change_nothing(pane, busy):
     p = pane()
     p.login()
     before = len(busy.ok("view.journal", limit=500)["entries"])
     for method in ("POST", "PUT", "DELETE", "PATCH"):
         status, headers, _ = p.get("/api/grants", method=method)
-        assert status == 405 and headers["Allow"] == "GET"
+        assert status == 405 and headers["Allow"] == "GET, POST"  # POST only to /api/act/...
     assert len(busy.ok("view.journal", limit=500)["entries"]) == before
 
 
@@ -208,3 +208,93 @@ def test_the_pages_script_never_writes_html():
     script = (GATEWAY / "purser" / "pane_assets" / "app.js").read_text()
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
         assert sink not in script, sink
+
+
+# ---- phase 3: the pane may stop or observe ---------------------------------------------
+
+def act(p, action, body, origin=True, header=True, cookie=True):
+    conn = http.client.HTTPConnection("127.0.0.1", p.port, timeout=20)
+    headers = {"Host": f"localhost:{p.port}", "Content-Type": "application/json"}
+    if origin:
+        headers["Origin"] = origin if isinstance(origin, str) else f"http://localhost:{p.port}"
+    if header:
+        headers["X-Purser-Pane"] = "act"
+    if cookie and p.cookie:
+        headers["Cookie"] = p.cookie
+    conn.request("POST", f"/api/act/{action}", body=json.dumps(body), headers=headers)
+    r = conn.getresponse()
+    data = r.read()
+    conn.close()
+    return r.status, data
+
+
+def root_status(s, gid):
+    return next(r["status"] for r in s.ok("root.list")["roots"] if r["grant"] == gid)
+
+
+def test_an_action_needs_the_cookie(pane, busy):
+    p = pane()
+    assert act(p, "stop", {"grant": busy.root, "confirm": "stop"}, cookie=False)[0] == 401
+    assert root_status(busy, busy.root) == "active"
+
+
+@pytest.mark.parametrize("vulns", [(), ("pane_no_origin_check",)], ids=["real", "pane_no_origin_check"])
+@pytest.mark.parametrize("forged", ["evil_origin", "no_header"])
+def test_another_site_cant_press_the_buttons(pane, busy, vulns, forged):
+    """A page on another site can make the browser POST with its cookie (CSRF).
+    Its Origin isn't the pane, and a cross-site form can't add the pane's header."""
+    p = pane(vulns)
+    p.login()
+    kw = {"origin": "http://evil.example"} if forged == "evil_origin" else {"header": False}
+    status, _ = act(p, "stop", {"grant": busy.root, "confirm": "stop"}, **kw)
+    assert (status == 200) is bool(vulns)
+    assert root_status(busy, busy.root) == ("revoked" if vulns else "active")
+
+
+def test_emergency_stop_takes_the_typed_word_and_stops_the_agent(pane, busy):
+    p = pane()
+    p.login()
+    status, body = act(p, "stop", {"grant": busy.root, "confirm": "yes"})
+    assert status == 400 and root_status(busy, busy.root) == "active"
+    status, body = act(p, "stop", {"grant": busy.root, "confirm": "stop"})
+    assert status == 200 and json.loads(body) == {"revoked": [busy.root]}
+    assert root_status(busy, busy.root) == "revoked"
+    with Client.remote(busy.identity) as agent:  # the agent finds out at its next call
+        with pytest.raises(Exception, match="revoked"):
+            agent.read("obj-notes")
+    assert any(e["kind"] == "revoke" and e.get("by") == "operator"
+               for e in busy.ok("view.journal", limit=500)["entries"])
+
+
+def test_stop_everything(pane, busy):
+    second = busy.ok("root.issue", holder="matt", ops=["read"], expires_in=600)["grant"]
+    p = pane()
+    p.login()
+    status, body = act(p, "stop", {"grant": "all", "confirm": "stop"})
+    assert status == 200 and sorted(json.loads(body)["revoked"]) == sorted([busy.root, second])
+    assert {r["status"] for r in busy.ok("root.list")["roots"]} == {"revoked"}
+
+
+def test_revoking_a_session_takes_the_agents_name(pane, busy):
+    p = pane()
+    p.login()
+    assert act(p, "revoke_session", {"peer": "worker", "confirm": "yes"})[0] == 400
+    assert act(p, "revoke_session", {"peer": "worker", "confirm": "worker"})[0] == 200
+    assert busy.ok("view.agents")["sessions"] == []
+    with Client.remote(busy.identity) as agent:
+        with pytest.raises(Exception):
+            agent.read("obj-notes")
+
+
+def test_settle_now_and_open_pairing(pane, busy):
+    p = pane()
+    p.login()
+    status, body = act(p, "settle", {})
+    assert status == 200 and json.loads(body) == {"settled": []}
+    status, body = act(p, "pair", {"person": "matt"})
+    opened = json.loads(body)
+    assert status == 200 and opened["code"] and opened["certificate_sha256"] == busy.ok("status")["certificate_sha256"]
+    actions = [e.get("action") for e in busy.ok("view.journal", limit=500)["entries"] if e["kind"] == "operator"]
+    assert "reconcile" in actions and "pair.open" in actions
+    assert act(p, "pair", {})[0] == 400
+    assert act(p, "nonsense", {})[0] == 405

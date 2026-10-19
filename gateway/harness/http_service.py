@@ -3,7 +3,8 @@
 `log` is every request that reached it, in order, with all its headers, so
 a test can check what the gateway really sent (the credential included)
 and what it didn't. It honors Idempotency-Key: a repeated key gets the
-first response again and is logged as a replay, not a new effect.
+first response again and is logged as a replay, not a new effect, even when
+it arrives while the first is still being answered (it waits for that answer).
 
 Paths with special behavior:
     /echo-auth/...  answers with the Authorization header it received
@@ -28,6 +29,7 @@ class Service:
         self.slow_seconds = slow_seconds
         self.trickle_seconds = 0.2
         self._answers: dict[str, tuple[int, dict, bytes]] = {}
+        self._pending: dict[str, threading.Event] = {}  # keys whose first request is in progress
         self._lock = threading.Lock()
         service = self
 
@@ -42,15 +44,28 @@ class Service:
                 entry = {"method": self.command, "path": self.path, "body": body,
                          "headers": {k.lower(): v for k, v in self.headers.items()},
                          "idem": key}
+                # A key already in progress is the same request again, as a real
+                # service treats it: wait for the first one's answer and replay it.
+                waiting = None
                 with service._lock:
                     prior = service._answers.get(key) if key else None
-                    entry["replay"] = prior is not None
+                    if key and prior is None:
+                        if key in service._pending:
+                            waiting = service._pending[key]
+                        else:
+                            service._pending[key] = threading.Event()
+                    entry["replay"] = prior is not None or waiting is not None
                     service.log.append(entry)
+                if waiting is not None:
+                    waiting.wait(30)
+                    with service._lock:
+                        prior = service._answers.get(key)
                 if prior is None:
                     prior = service._answer(self.command, self.path, entry)
                     if key:
                         with service._lock:
                             service._answers.setdefault(key, prior)
+                            service._pending.pop(key).set()
                 status, headers, out = prior
                 if self.path.startswith("/trickle"):
                     out = b"x" * 20

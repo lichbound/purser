@@ -310,7 +310,15 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 
 ## Operator socket (service mode, D28)
 
-`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server. It always uses the real clock and TLS 1.3, with a certificate made once in `DIR/tls` and kept, so its SHA-256 pin doesn't change across restarts. One process per state directory, by an exclusive lock on `DIR/service.lock`. SIGTERM or SIGINT stops it: the operator socket is removed and connections close, and recovery on the next start resolves anything the stop interrupted.
+`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off).
+
+**In the background (phase 3):**
+- **Settling:** at start and every `settle_seconds`, the service runs `reconcile` as the operator's command does.
+- **Health:** at start and every `health_seconds`, it checks each tool without an effect.
+  - The mail server: STARTTLS with the certificate checked, login, quit; never `MAIL`.
+  - The IMAP mailbox: TLS, login, `EXAMINE`, logout.
+  - Each HTTP origin with a credential: TCP and, for https, a checked TLS handshake; no request.
+- `status` gains `settling` (`every`, `last`, `settled`, `error`) and `health` (`every`, `checked`, and per tool `{ok, detail, seconds}`). It always uses the real clock and TLS 1.3, with a certificate made once in `DIR/tls` and kept, so its SHA-256 pin doesn't change across restarts. One process per state directory, by an exclusive lock on `DIR/service.lock`. SIGTERM or SIGINT stops it: the operator socket is removed and connections close, and recovery on the next start resolves anything the stop interrupted.
 
 The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 in a 0700 directory. The kernel's peer credentials (`SO_PEERCRED`) must name the service's own user; anyone else's connection is closed without a reply. Frames are as on the wire: request `{"id", "op", "args"}`, reply `{"re", "ok": true, "result"}` or `{"re", "ok": false, "error": {"code", "reason"}}`. `code` is `refused` (`test_only`, `unknown_op`, `unknown_root`) or `failed` (the operator's request was wrong).
 
@@ -327,7 +335,7 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `view.journal` | `{"after"?: seq, "limit"?: n}` | `{"entries": [{"seq", ...entry}], "last", "more"}`: entries after `after` (default 0), at most `limit` (default 200, up to 500) |
 | `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
 | `view.effects` | `{}` | `{"effects": [{"decision", "idem", "status", "reservation", ...}]}`: sends (with `target` and `pools`) and writes (with `version`). The journal adds `kind`, `peer`, `op`, `grant`, `chain`, the mail's `to`/`cc`/`bcc`/`subject` or the request's `method`/`url`, and any `receipt`, `service`, `evidence`, `approval` |
-| `view.approvals` | `{}` | `{"approvals": [{"approval", "requester", "op", "status", "approver", "decided_by", "expires_in", "request"}]}` |
+| `view.approvals` | `{}` | `{"approvals": [{"approval", "requester", "op", "status", "approver", "decided_by", "expires_in", "request"}]}`. A pending approval past its window shows as `expired`, as `approval.status` answers it |
 | `view.agents` | `{}` | `{"sessions": [peer], "persons": [peer], "devices": [{"device", "person", "kind", "status", "added_by"}], "invites": [{"invite", "peer", "inviter", "status", "expires_in"}], "recoveries": [{"recovery", "person", "status", "ready_in"}]}`. Never a key or code hash |
 
 **Refused in service mode** (`test_only`, journaled as `operator_refused` with the op): `peer.attach`, `receiver.attach`, `adapter.attach`, `clock.advance`, `clock.certain`, `pause.arm`, `resume`, `journal`, `journal.room`, `issue_root`, `revoke_grant`, `human.register`, `human.revoke`, `session.register`, `shutdown`. Any other unknown op is `unknown_op`, also journaled.
@@ -339,10 +347,17 @@ Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the so
 **The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
 - **Signing in:** `GET /login?token=T`, with the token printed at start, answers `303` and sets the cookie `purser_pane` (`HttpOnly; SameSite=Strict; Path=/`). Every other path needs that cookie, or gets `401`.
 - **Host:** must be `localhost`, `127.0.0.1`, or `[::1]` with the pane's port, or the answer is `403`.
-- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals` and `/api/agents` return the views, and `/api/journal?after=N` the journal. Any other method gets `405`.
+- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals` and `/api/agents` return the views, and `/api/journal?after=N` the journal.
+- **Actions (phase 3):** `POST /api/act/<action>` with a JSON object body (up to 4 KiB). It needs the cookie, `Origin: http://<the Host>`, and `X-Purser-Pane: act`; otherwise `401` or `403`. Bad input is `400`, and an operator socket refusal is `409`.
+  - `settle {}` gives `{"settled": [records]}`;
+  - `pair {"person"}` gives the `pair.open` result;
+  - `stop {"grant": id or "all", "confirm": "stop"}` gives `{"revoked": [ids]}`, active root grants only;
+  - `revoke_session {"peer", "confirm": peer}` gives `{"revoked_session"}`.
+
+  Any other method or path gets `405`.
 - **Headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a Content Security Policy allowing only the pane's own script and style.
 
-Pane vulnerable controls (tests only): `pane_no_token` and `pane_any_host`.
+Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`, and `pane_no_origin_check`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

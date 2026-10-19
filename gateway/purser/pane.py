@@ -1,4 +1,4 @@
-"""The read-only operator pane (D28, phase 2): a local web page over the operator socket.
+"""The operator pane (D28, phases 2-3): a local web page over the operator socket.
 
     purser-admin pane [--port 8760]
 
@@ -6,9 +6,16 @@ It prints a one-time link with a random token. Opening the link sets a
 cookie (HttpOnly, SameSite=Strict) and every request without it gets
 nothing. It listens on 127.0.0.1 only, and answers only requests whose Host
 is localhost, so another site can't reach it by rebinding a name to
-127.0.0.1. It serves GET only: nothing on the page can change the service.
-Its data comes from the operator socket's `view.*` operations, the same
-records the tests check; it adds no route to authority.
+127.0.0.1. Its data comes from the operator socket's `view.*` operations,
+the same records the tests check.
+
+**It may only stop or observe** (D28, decision 4). Its four actions are
+POSTs to `/api/act/<action>`: settle now, open pairing, emergency stop (a
+typed "stop"), and revoke a session (the agent's name typed). Each needs
+the cookie, a localhost Host, an Origin naming the pane itself, and the
+header `X-Purser-Pane: act`, which a form on another site can't send. None
+can start an effect or touch a credential; the service journals each as
+the operator's. Credentials, recovery, documents and restarts stay in the CLI.
 
 The page's own code builds every agent-supplied string (a mail subject, a
 URL) as text, never as HTML, and the Content Security Policy allows only
@@ -41,7 +48,10 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
 VULNERABILITIES = frozenset({
     "pane_no_token",  # any request is served, signed in or not
     "pane_any_host",  # any Host header is accepted (DNS rebinding reaches the pane)
+    "pane_no_origin_check",  # an action is taken without checking its Origin or header (CSRF)
 })
+ACTIONS = {"settle", "pair", "stop", "revoke_session"}
+BODY_LIMIT = 4096
 
 
 def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
@@ -113,11 +123,72 @@ def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
             return self._send(200, json.dumps(result).encode(), "application/json")
 
         def _refuse(self):
-            self._send(405, b"The pane is read-only.", headers=[("Allow", "GET")])
+            self._send(405, b"The pane only reads, and stops.", headers=[("Allow", "GET, POST")])
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
+
+        def _same_origin(self) -> bool:
+            if "pane_no_origin_check" in vulns:
+                return True
+            return (self.headers.get("X-Purser-Pane") == "act"
+                    and self.headers.get("Origin") == f"http://{self.headers.get('Host', '')}")
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._send(403, b"Not here.")
+            url = urlparse(self.path)
+            action = url.path.removeprefix("/api/act/")
+            if not url.path.startswith("/api/act/") or action not in ACTIONS:
+                return self._refuse()
+            if not self._signed_in():
+                return self._send(401, b"Not signed in.")
+            if not self._same_origin():
+                return self._send(403, b"Only the pane itself may act.")
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > BODY_LIMIT:
+                return self._send(413, b"Too large.")
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"A JSON object, please.")
+            try:
+                result = act(state, action, body)
+            except ValueError as exc:
+                return self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
+            except AdminError as exc:
+                return self._send(409, json.dumps({"error": str(exc)}).encode(), "application/json")
+            return self._send(200, json.dumps(result).encode(), "application/json")
 
     return Handler
+
+
+def act(state: Path, action: str, body: dict) -> dict:
+    """One stop-or-observe action, through the operator socket (which journals it)."""
+    if action == "settle":
+        return {"settled": request(state, "reconcile")["records"]}
+    if action == "pair":
+        person = body.get("person")
+        if not isinstance(person, str) or not person:
+            raise ValueError("name the person to pair")
+        return request(state, "pair.open", peer=person)
+    if action == "stop":
+        if body.get("confirm") != "stop":
+            raise ValueError('type "stop" to confirm')
+        target = body.get("grant")
+        roots = [r["grant"] for r in request(state, "root.list")["roots"] if r["status"] == "active"]
+        chosen = roots if target == "all" else [target] if target in roots else None
+        if not chosen:
+            raise ValueError("no such active root grant")
+        for gid in chosen:
+            request(state, "root.revoke", grant=gid)
+        return {"revoked": chosen}
+    peer = body.get("peer")  # revoke_session
+    if not isinstance(peer, str) or not peer or body.get("confirm") != peer:
+        raise ValueError("type the agent's name to confirm")
+    request(state, "session.revoke", peer=peer)
+    return {"revoked_session": peer}
 
 
 def serve(state: Path, port: int = 8760, vulns=(), announce=print) -> None:
@@ -130,7 +201,7 @@ def serve(state: Path, port: int = 8760, vulns=(), announce=print) -> None:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port),
                                              make_handler(state, token, port_box, frozenset(vulns)))
     port_box[0] = server.server_address[1]
-    announce(f"Operator pane (read-only): http://localhost:{port_box[0]}/login?token={token}")
+    announce(f"Operator pane: http://localhost:{port_box[0]}/login?token={token}")
     announce("The link works once per browser session; Ctrl-C stops the pane.")
     sys.stdout.flush()
     try:
