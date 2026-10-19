@@ -218,6 +218,45 @@ def verify_full(raw: bytes, req: MailRequest, files: list[tuple[str, int, bytes]
     return None
 
 
+SAME_HEADERS = ("from", "to", "cc", "subject", "message-id")
+
+
+def _parts(msg) -> tuple:
+    leaves = [part for part in msg.walk() if not part.is_multipart()]
+    bodies = [part.get_content() for part in leaves
+              if part.get_content_type() == "text/plain" and not part.is_attachment()]
+    attached = [(part.get_filename(), part.get_content()) for part in msg.iter_attachments()]
+    return len(leaves), bodies, attached
+
+
+def same_message(found: bytes, sent: bytes) -> str | None:
+    """Does a copy found in a mailbox say exactly what the gateway sent?
+
+    Returns a problem, or None. The provider may add headers of its own
+    (Received, DKIM-Signature, Return-Path); every header the gateway wrote
+    must appear exactly once with the same value, and the body and
+    attachments must be the same. Used as evidence that a send was accepted
+    (D26), so anything unexpected is a mismatch.
+    """
+    try:
+        a = BytesParser(policy=email.policy.default).parsebytes(found)
+        b = BytesParser(policy=email.policy.default).parsebytes(sent)
+        for name in SAME_HEADERS:
+            mine, theirs = b.get_all(name, []), a.get_all(name, [])
+            if [str(v) for v in theirs] != [str(v) for v in mine]:
+                return f"{name} differs"
+        (n_a, bodies_a, files_a), (n_b, bodies_b, files_b) = _parts(a), _parts(b)
+        if n_a != n_b or len(bodies_a) != 1 or len(bodies_b) != 1:
+            return "parts differ"
+        if not _same_text(bodies_a[0], bodies_b[0]):
+            return "body differs"
+        if files_a != files_b:
+            return "attachments differ"
+    except Exception as exc:  # an unreadable copy is no evidence
+        return f"unreadable message: {type(exc).__name__}"
+    return None
+
+
 def compose_naive(req: MailRequest, message_id: str) -> tuple[bytes, list[str]]:
     """VULNERABLE: a hand-rolled mailer, for the `naive_mail` control only.
 

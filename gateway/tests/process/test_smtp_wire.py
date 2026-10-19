@@ -36,3 +36,43 @@ def test_an_agent_mails_through_a_real_mail_server(make_setup, tmp_path):
         assert len(server.messages) == 1
     finally:
         server.close()
+
+
+def test_a_lost_reply_is_settled_by_the_mailbox_copy_after_a_restart(make_setup, tmp_path):
+    """D26 across processes: the gateway Bccs its own account, crashes with the
+    send uncertain, and after restarting settles it only by finding that copy."""
+    from harness.imap_service import ImapService
+    cert, key = make_certificate(tmp_path, "mail")
+    server = SmtpService(str(cert), str(key))
+    mailbox = ImapService(server, str(cert), str(key), owner=SENDER)
+    other = "friend@elsewhere.test"
+    try:
+        cfg = tmp_path / "mail.json"
+        cfg.write_text(json.dumps({"host": "127.0.0.1", "port": server.port,
+                                   "username": server.username, "password": server.password,
+                                   "from": SENDER, "ca_file": str(cert),
+                                   "imap_host": "127.0.0.1", "imap_port": mailbox.port}))
+        os.chmod(cfg, 0o600)
+        s = make_setup(smtp_config=cfg)
+        task = s.lab.issue_root("worker", ops={"send"}, recipients={other}, expires_in=600,
+                                pools={"policy:mail": 1})
+        server.mode = "drop_reply"
+        r = ok(s.p["worker"].call("mail.send", task, to=[other], subject="Hi", body="Hi.", idem="m-1"))
+        assert r["status"] == "uncertain"
+        [m] = server.messages
+        assert m["to"] == sorted([other, SENDER])  # the evidence copy, envelope only
+        mid = BytesParser(policy=policy.default).parsebytes(m["raw"])["Message-ID"]
+        assert mid != f"<{r['decision']}@mydomain.test>"  # not guessable from the decision ID
+
+        s.lab.crash_and_restart()
+        assert s.lab.control("pool", pool="policy:mail")["reserved"] == 1
+        server.mode = "accept"
+        (rec,) = s.lab.control("reconcile")["records"]
+        assert rec == {"decision": r["decision"], "status": "accepted"}
+        assert mailbox.searches == [mid]
+        p = s.lab.control("pool", pool="policy:mail")
+        assert (p["reserved"], p["spent"]) == (0, 1)
+        assert len(server.messages) == 1  # never resent
+    finally:
+        mailbox.close()
+        server.close()

@@ -9,6 +9,7 @@ checks what the gateway really submitted. `mode` makes it misbehave:
     refuse_rcpt   550 for every recipient (nothing is sent)
     refuse_data   554 after the message (a definite refusal)
     drop_reply    take the message, then close without replying (uncertain)
+    lose          close without replying, and keep nothing (uncertain; never arrived)
     no_starttls   offer no encryption, and accept a login in the clear
                   (`cleartext_logins` counts any that happen)
 """
@@ -109,6 +110,9 @@ class SmtpService:
                     while (data := stream.readline()) not in (b".\r\n", b""):
                         body.append(data[1:] if data.startswith(b"..") else data)
                     raw = b"".join(body)
+                    if self.mode == "lose":
+                        conn.close()
+                        return
                     if self.mode == "drop_reply":
                         self.messages.append({"from": sender, "to": rcpts, "raw": raw})
                         conn.close()

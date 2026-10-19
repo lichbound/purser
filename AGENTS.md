@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D25 so far)
+docs/decisions.md  every decision, dated (D1–D26 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -143,9 +143,9 @@ If a change would weaken any of these, stop and ask.
 
 ## Where things stand
 
-The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-16):
+The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 24 are done, 587 tests pass, and every protection has a vulnerable build. Bosun has 205 tests.
+- **Steps:** 25 are done, 613 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

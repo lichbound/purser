@@ -38,7 +38,8 @@ def _content(preview: dict) -> str:
     return text
 
 
-def render(op: str, summary: dict, preview: dict, requested_by: list[str]) -> str:
+def render(op: str, summary: dict, preview: dict, requested_by: list[str],
+           evidence_copy: str | None = None) -> str:
     asked = "Asked by: " + " > ".join(requested_by)
     if op == "mail.send":
         attachments = ", ".join(f"{oid} (version {v})" for oid, v in summary["attachments"])
@@ -47,8 +48,10 @@ def render(op: str, summary: dict, preview: dict, requested_by: list[str]) -> st
                  "Cc: " + (", ".join(summary["cc"]) or "-"),
                  "Bcc: " + (", ".join(summary["bcc"]) or "-"),
                  "Subject: " + summary["subject"],
-                 "Attachments: " + (attachments or "none"),
-                 "", preview["body"]]
+                 "Attachments: " + (attachments or "none")]
+        if evidence_copy is not None:  # D26: the gateway's own Bcc, as delivery evidence
+            lines.append(f"Evidence: a copy also goes to {evidence_copy}")
+        lines += ["", preview["body"]]
     elif op == "dispatch.send":
         lines = ["Approve sending this message?", asked, "To: " + summary["recipient"], "",
                  _content(preview["body"])]

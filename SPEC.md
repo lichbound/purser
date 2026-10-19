@@ -173,7 +173,8 @@ The prototype maps directly onto a gateway ([note 59](docs/design/59-service-exp
 - attachments pinned to the version admitted;
 - the gateway composes the message, with Bcc only in the envelope;
 - the composed message is read back with a mail parser before handoff;
-- one budget unit per message, with an optional recipient cap (D14).
+- one budget unit per message, with an optional recipient cap (D14);
+- through a mail server, a receipt (the server's reply) and an evidence contract (D26): the gateway Bccs the sending account itself, with a `Message-ID` agents can't predict. An uncertain send is settled `accepted` only by finding that copy over IMAP and reading it back in full. Not finding it settles nothing, and mail is never resent ([report](gateway/reports/gateway-25-mail-evidence.md)).
 
 **A person can approve one exact effect outside a grant.** An agent asks for approval of a specific mail, plain send, or document write, for an operation it already holds. The gateway records it exactly, and only the delegating person can approve it, within their own authority. The approval is single-use, expires, and is bound to that requester and that exact content ([report](gateway/reports/gateway-4-approval.md)). Agents never approve. Each decision is signed with the person's own key over the exact effect **and the exact text they were shown**, so neither control of a connection nor a misleading display can win an approval ([reports](gateway/reports/gateway-8-display-keys-tls.md)). Document changes are shown as diffs. A lost key can be revoked, which voids what that person approved but hasn't been used.
 
@@ -205,6 +206,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Sandbox: no route out but the broker socket | Enforced on WSL2 with bubblewrap |
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
+| Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
 | The lineage view (D25): a holder sees the grants below it and every effect decided under it, with outcome and reservation, even after revocation; never siblings, ancestors' bounds, or handles | Enforced ([report](gateway/reports/gateway-24-lineage-view.md)) |
 | Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
 | Review 65's findings fixed: a reconciliation resend needs live authority (D24); authority that ends while connecting stops the effect, and connecting holds no lock; responses are redacted with the credential sent, before truncation; an uncertain effect is settled once under concurrent reconciliation | Enforced ([report](gateway/reports/gateway-22-review-65-fixes.md)) |
@@ -237,7 +239,8 @@ How the evidence was checked:
 - **Retained copies.** A task that read private data can keep a copy. Current grants don't control what happens to it later (G12). The private-task compartment that would is research ([note 28](docs/proposals/28-retained-output-restrictions.md)).
 - **A replaced trusted base** removes the consent guarantees (D11, G8).
 - **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](docs/proposals/50-local-authority-and-remote-work.md)).
-- **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers.
+- **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers. For mail, only a copy found in the sending account answers; a provider that drops the evidence copy, or files it out of the configured folder, leaves the send uncertain.
+- **Mail evidence shows acceptance, not delivery.** The copy proves the provider took the message and relayed it to the sender's own mailbox. It says nothing about the other recipients' servers. Each send also leaves a copy in the sender's inbox.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
@@ -290,6 +293,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D23 | Amends D19: an approved effect also counts against the requester's own pools; the approver still pays |
 | D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |
 | D25 | A holder may see its own lineage, read-only: grants below it and effects decided under it |
+| D26 | Mail gets a receipt and an evidence contract: the provider's copy to the sending account, read back in full, settles an uncertain send; absence settles nothing; never resent |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

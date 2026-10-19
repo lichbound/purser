@@ -106,6 +106,9 @@ VULNERABILITIES = frozenset({
     "idem_any_parent",    # an issuance replay ignores which grant issued it
     "approval_status_open",  # approval.status answers anyone
     "status_idem_unscoped",  # status.get by operation ID ignores the caller's lineage
+    "evidence_unchecked",  # any mailbox copy with the right Message-ID settles a send, unread (D26)
+    "evidence_guessable",  # the Message-ID is the decision ID alone, which an agent knows (D26)
+    "absence_refunds",    # an evidence copy not found settles the send as failed (D26)
 })
 
 # What `hello` reports, so a client asks instead of guessing.
@@ -186,6 +189,8 @@ CREATE TABLE IF NOT EXISTS http_credentials (
     idempotent INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS http_exchanges (
     decision TEXT PRIMARY KEY, request TEXT NOT NULL, response TEXT);
+CREATE TABLE IF NOT EXISTS mail_evidence (
+    decision TEXT PRIMARY KEY, message_id TEXT NOT NULL, raw BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS invites (
     iid TEXT PRIMARY KEY, code_sha256 TEXT UNIQUE NOT NULL, inviter TEXT NOT NULL,
     peer TEXT NOT NULL, bounds TEXT NOT NULL, expires_at REAL NOT NULL, status TEXT NOT NULL,
@@ -1485,6 +1490,34 @@ class Broker:
         except http_tool.HttpError as e:
             self._deny("malformed", e.reason, peer=peer, op=op, grant=grant.gid)
 
+    def _evidence_address(self) -> str | None:
+        return getattr(self.receiver, "evidence_address", None)
+
+    def _mail_evidence(self, did: str) -> dict | None:
+        row = self.db.execute("SELECT message_id, raw FROM mail_evidence WHERE decision = ?",
+                              (did,)).fetchone()
+        return None if row is None else {"message_id": row[0], "raw": row[1]}
+
+    def _mail_reconcile(self, did: str, evidence: dict) -> str | None:
+        """Settle an uncertain mail send by the copy the provider delivered to the sender (D26).
+
+        A copy that says exactly what was sent means the provider accepted
+        it. Not finding one settles nothing: delivery can lag, and a lookup
+        can't prove a negative. Mail is never resent.
+        """
+        if not hasattr(self.receiver, "find_mail"):
+            return None
+        with self._unlocked():
+            copies = self.receiver.find_mail(evidence["message_id"])
+        if copies is None:
+            return None
+        if any("evidence_unchecked" in self.vulns
+               or mail.same_message(copy, evidence["raw"]) is None for copy in copies):
+            return "accepted"
+        if not copies and "absence_refunds" in self.vulns:
+            return "failed"
+        return None
+
     def _http_exchange(self, did: str) -> dict | None:
         row = self.db.execute("SELECT request, response FROM http_exchanges WHERE decision = ?",
                               (did,)).fetchone()
@@ -1819,7 +1852,8 @@ class Broker:
     def _display(self, row: dict, requester: Grant) -> str:
         """The exact text a person is shown for this approval."""
         return display.render(row["op"], row["summary"], row["preview"],
-                              [g.holder for g in self._chain(requester)])
+                              [g.holder for g in self._chain(requester)],
+                              evidence_copy=self._evidence_address())
 
     def _resolve_any(self, ref, peer: str, op: str, grant: Grant) -> str:
         """Resolve an object outside this grant's scope; unknown looks like out of scope."""
@@ -1952,21 +1986,32 @@ class Broker:
             if naive:
                 raw, envelope = mail.compose_naive(req, did)
                 return lambda: self.receiver.deliver_mail(envelope, raw, did)
+            evidence = self._evidence_address()
+            # With an evidence copy (D26), the Message-ID gets a part nobody sees
+            # before handoff: decision IDs are sequential, and agents learn theirs.
+            mid = did
+            if evidence is not None and "evidence_guessable" not in self.vulns:
+                mid = f"{did}.{secrets.token_hex(16)}"
             files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
             adapter = self.adapters.get("mail")
             if adapter is None:
-                raw = mail.compose(req, files, did, self.mail_from)
+                raw = mail.compose(req, files, mid, self.mail_from)
             else:
                 # An untrusted renderer gets only what this send is allowed to
                 # contain, and runs without the lock: it may be slow or stuck.
                 sender = mail.FROM if "adapter_lab_sender" in self.vulns else self.mail_from
                 with self._unlocked():
-                    raw = adapter.render(req, files, did, sender)
+                    raw = adapter.render(req, files, mid, sender)
             if adapter is None or "trust_adapter" not in self.vulns:
-                if (problem := mail.verify_full(raw, req, files, did, self.mail_from)) is not None:
+                if (problem := mail.verify_full(raw, req, files, mid, self.mail_from)) is not None:
                     raise ComposeMismatch(problem)
-            # The envelope is always the broker's, never the renderer's.
-            envelope = sorted(req.recipients)
+            # The envelope is always the broker's, never the renderer's. The
+            # evidence copy goes to the sending account itself, never an agent's choice.
+            envelope = sorted(req.recipients | ({evidence} if evidence else set()))
+            if evidence is not None:
+                with self._tx():
+                    self.db.execute("INSERT INTO mail_evidence VALUES (?, ?, ?)",
+                                    (did, mail.message_id_header(mid, self.mail_from), raw))
             if hasattr(self.receiver, "stage_mail"):  # setup (connect, TLS, login) is its own phase
                 return self.receiver.stage_mail(envelope, raw, did)
             return lambda: self.receiver.deliver_mail(envelope, raw, did)
@@ -2087,10 +2132,11 @@ class Broker:
                 connect()  # the `check_before_connect` control: under the lock, after the check
             # Transmission happens under the lock, coupled to the final check;
             # waiting for the receiver's answer does not.
+            answer = None
             waiter = handoff()
             if waiter is not None:
                 with self._unlocked():
-                    waiter()
+                    answer = waiter()
         except Rejected:
             status = "failed"
         except LostAck:
@@ -2100,6 +2146,10 @@ class Broker:
             status = "uncertain"
         else:
             status = "accepted"
+            if isinstance(answer, dict) and isinstance(answer.get("receipt"), str):
+                with self._tx():
+                    self.journal.record("mail_answer", protected=True, decision=did,
+                                        receipt=answer["receipt"])
         self._point("send.handed", attempt)
         self._resolve_send(did, charged, status)
         return status
@@ -2210,6 +2260,14 @@ class Broker:
         made = []
         rows = self.db.execute("SELECT decision, pools FROM sends WHERE status = 'uncertain'").fetchall()
         for did, pools in rows:
+            evidence = self._mail_evidence(did)
+            if evidence is not None:
+                if (status := self._mail_reconcile(did, evidence)) is None:
+                    continue
+                if self._resolve_send(did, json.loads(pools), status, expect="uncertain",
+                                      reconciled=True, evidence="mailbox_copy"):
+                    made.append({"decision": did, "status": status})
+                continue
             exchange = self._http_exchange(did)
             if exchange is not None:
                 if (got := self._http_reconcile(did, exchange)) is None:
