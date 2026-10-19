@@ -1,4 +1,4 @@
-# Bosun protocol through slice 5
+# Bosun protocol through slice 6
 
 Bosun calls Purser v1. This describes client behavior and changes no gateway contract. Remote requests use pinned TLS 1.3 and Ed25519 signatures over these exact bytes:
 
@@ -51,7 +51,11 @@ Before first dispatch, the sender waits for `approved`. Pending, declined, voide
 
 ## Worker transport
 
-The launcher invites each worker with no operations or objects. Address, trusted pin, expected peer and code go in `BOSUN_BOOTSTRAP` to `python -m bosun.worker --fd FD --state DIRECTORY`. No code, pin or private key goes on the command line. Invitation pins must match the coordinator's authenticated pin. Only executable-path, locale and timezone variables are inherited.
+The launcher invites each worker with no operations or objects. Address, trusted pin, expected peer and code go in `BOSUN_BOOTSTRAP` to `python -m bosun.worker --fd FD --state DIRECTORY`. No code, pin or private key goes on the command line, neither the worker's nor bubblewrap's. Invitation pins must match the coordinator's authenticated pin. The worker receives only a fixed environment (`PATH=/usr/bin:/usr/local/bin`, `LANG=C.UTF-8`, `PYTHONDONTWRITEBYTECODE=1`) plus Bosun's own variables; nothing is inherited from the coordinator.
+
+**Confinement (slice 6).** On Linux, `launch_workers` confines every local worker by default with bubblewrap (`bosun/confine.py`): `--unshare-all --die-with-parent --new-session --cap-drop ALL`, a seccomp filter, read-only `/usr`, the Python runtime and `bosun/` at `/opt/bosun/bosun`, the worker's own state directory read-write at `/state`, a private `/tmp`, minimal `/dev` and `/proc`, and a read-only root. A trusted `enter` step inside the sandbox checks that only fds 0–2, the coordinator pipe and the dialer channel are open, that 0–2 are `/dev/null`, and sets hard limits before exec: 64 processes, 128 open files, 2 GiB address space, 120 s CPU, no core files. Missing bubblewrap is an error naming the install command. `--unconfined` (on `bosun.easy` and `remote_demo coordinator`) is an explicit, warned opt-out; there is no silent fallback. Remote (Mac) workers are not confined.
+
+**Local dialer.** A confined worker has only loopback in its own network namespace. To reach Purser it asks a trusted dialer thread in the launcher over a private `SOCK_SEQPACKET` pair (`BOSUN_DIALER_FD`). The request is exactly `CONNECT`, with no address and no ancillary data. The dialer opens TCP to the one gateway address resolved at launch and replies `OK` with the connected socket as one `SCM_RIGHTS` descriptor, or `NO`. Anything else is refused, and each worker gets at most 128 connections. The worker then runs its usual pinned TLS 1.3 and signed session over that socket, so the dialer never sees plaintext, keys or handles. A passed socket still belongs to the host's network namespace, so the seccomp filter refuses `connect` (and `io_uring`) inside the sandbox: a worker can't disconnect it with `AF_UNSPEC` and reconnect it elsewhere.
 
 Before enrolling, the worker saves its own generated key, expected peer, address, pin and pending code in its `identity.json`: mode 0600, atomic replacement, file and directory synchronization. A POSIX lock prevents two owners. The coordinator never opens that file; worker state stays outside its runtime tree. Successful enrollment clears the code. On restart, hello signed with the persisted key also proves enrollment whose reply was lost. Failed or uncertain authentication does not justify generating a new key.
 

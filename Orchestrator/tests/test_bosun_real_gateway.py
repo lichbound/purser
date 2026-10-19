@@ -303,6 +303,8 @@ def reachable_material(root):
         if id(value) in seen:
             continue
         seen.add(id(value))
+        if isinstance(value, types.ModuleType):
+            continue  # e.g. a Thread's closures hold sys, which reaches every module.
         if isinstance(value, bytes):
             result.extend(value)
         elif isinstance(value, str):

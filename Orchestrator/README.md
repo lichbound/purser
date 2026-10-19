@@ -1,6 +1,8 @@
 # Bosun
 
-Slice 5 uses Purser's advertised effect deadlines to size waits and assignments, and its D25 lineage view for live grant limits and all task effects. See [the slice 5 report](reports/slice-5.md); [slice 4](reports/slice-4.md) introduced bounded recovery and the read-only inspector.
+Slice 6 confines local workers: on Linux each runs under bubblewrap, and Purser is its only route to anything protected. See [the slice 6 report](reports/slice-6.md). [Slice 5](reports/slice-5.md) sized waits from Purser's advertised effect deadlines and added its D25 lineage view; [slice 4](reports/slice-4.md) introduced bounded recovery and the read-only inspector.
+
+**Local workers are confined by default.** Each one sees only its own state directory (read-write), Bosun's code and the Python runtime (read-only), and a private `/tmp`. It has no network: a trusted dialer in the launcher hands it connected sockets to the one gateway address, and it runs its own pinned TLS over them. It can't see other workers, the coordinator's ledger or runtime, or your home directory, including `~/.purser`. This needs bubblewrap (`sudo apt-get install bubblewrap`). Without it, launching fails rather than falling back; `--unconfined` is an explicit, warned opt-out. The Mac worker is unchanged and unconfined.
 
 Inspect a live or stopped run using only the coordinator's own configuration:
 
@@ -221,7 +223,7 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 
 ## Limits
 
-- Process separation keeps worker keys out of coordinator-owned state, ledger and runtime files. It does not isolate hostile programs sharing an OS account. OS permissions, code integrity and trustworthy launch configuration remain assumptions; these workers are not sandboxed.
+- Local workers on Linux are confined (slice 6). A compromised confined worker can still misuse its own grants, return a wrong but well-formed draft, or stall. The coordinator isn't confined: it holds no worker keys, but it holds its own source authority. Remote (Mac) workers aren't confined. Confinement isn't attestation, and trustworthy launch configuration remains an assumption.
 - Remote workers require operator transfer of the secret bundle and a reachable coordinator. Deployment discovery, automatic distribution and hostile-host confinement remain outside this demo.
 - Feature omission means unsupported. Baseline grants cannot pin versions at the broker, but an intact worker now refuses reads outside its assigned versions. Ambiguous baseline issuance/write results still require intervention.
 - A lost enrollment reply is recovered with the worker's persisted key. Lost worker state cannot be replaced through a consumed invitation. Worker or gateway failure pauses work; it does not mint a replacement identity.
@@ -235,6 +237,7 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 |---|---|
 | `bosun/client.py` | Negotiated features, typed operations, pinned TLS, signatures, enrollment |
 | `bosun/transport.py`, `bosun/worker.py` | Key-free proxy, invitation launch, worker-owned durable identity and computation |
+| `bosun/confine.py` | Bubblewrap launcher, fixed-address dialer, seccomp filter, descriptor and limit checks |
 | `bosun/assignments.py` | Worker-enforced roles, grant inspection, durable generations, command records and audit |
 | `bosun/channel.py`, `bosun/tls.py` | Outbound TLS channel, bootstrap, separate keys, replay protection and local certificates |
 | `bosun/remote_demo.py`, `bosun/lab.py`, `forward.ps1` | Operator lab, coordinator demo, Mac path and manual Windows forwarding |
@@ -248,6 +251,7 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 | [design.md](design.md) | State, trust and recovery argument |
 | [Agents and real runs](reports/agents.md) | Real mail, Touch ID, Gemini agents, easy mode, and the bugs real runs found |
 | [Slice 4 validation](reports/slice-4.md) | Deadlines, bounded recovery, inspector evidence and Requests to Purser |
+| [Slice 6 validation](reports/slice-6.md) | Confined local workers, host-observed attacks and threat model |
 | [Slice 5 validation](reports/slice-5.md) | Advertised timing, D25 lineage evidence, unassigned-effect attacks and lean validation |
 | [Slice 3 validation](reports/slice-3.md) | Channel evidence, channel threat model and Requests to Purser |
 | [Slice 2 validation](reports/slice-2.md) | Historical process/key-isolation evidence |
@@ -255,7 +259,7 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 
 ```bash
 python3 -m pytest -q -rf -p no:cacheprovider --basetemp=/tmp/bosun-orchestrator-tests
-python3 tools/mutation_slice5.py
+python3 tools/mutation_slice6.py
 ```
 
 Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/e`. The mutation runner first requires a passing unmodified suite, plants one bug at a time, requires test failure rather than collection failure, and restores source in `finally`. Ignored logs live in `.runtime/mutations/`.
@@ -263,5 +267,7 @@ Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/
 ## Requests to Purser
 
 Purser steps 23 and 24 answer the slice 4 requests: `effect_seconds`, `handle.tree` and `effects.list` are used when advertised. No new wire operation is requested by slice 5. Older profiles retain labeled limitations.
+
+Slice 6 asks, optionally, for a Unix-socket listener for local clients, with the same signed sessions. It would replace the dialer and the seccomp `connect` filter; see [the report](reports/slice-6.md#requests-to-purser).
 
 The baseline integration now uses Purser's official `--advertise none` option. It verifies conservative client behavior against the current broker; it does not claim compatibility with a separately installed historical binary.

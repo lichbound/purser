@@ -35,7 +35,7 @@ def save(path, value):
         os.close(directory)
 
 
-def identity(directory, config):
+def identity(directory, config, *, connector=None):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if directory.is_symlink():
         raise ValueError("worker state cannot be a symlink")
@@ -57,7 +57,7 @@ def identity(directory, config):
         saved.update(key=encode(key), pending=True)
         save(path, saved)  # Durable BEFORE an enrollment that could consume its code.
     client = WireClient(saved["address"], saved["pin"], saved["peer"], decode(saved["key"]),
-                        effect_seconds=config.get("effect_seconds", saved.get("effect_seconds")))
+                        effect_seconds=config.get("effect_seconds", saved.get("effect_seconds")), connector=connector)
     try:
         client.negotiate()  # Also recovers enrollment whose response was lost.
     except PurserError as exc:
@@ -65,7 +65,7 @@ def identity(directory, config):
             raise
         client.close()
         client, _ = WireClient.enroll(saved["address"], saved["pin"], saved["code"],
-                                      key_bytes=decode(saved["key"]))
+                                      key_bytes=decode(saved["key"]), connector=connector)
         if client.peer != saved["peer"]:
             raise ValueError("enrolled peer differs from invitation")
         client.configured_effect_seconds = config.get("effect_seconds", saved.get("effect_seconds"))
@@ -334,10 +334,15 @@ def main():
     if options.fd is None or options.state is None:
         parser.error("local worker requires --fd and --state")
     pipe = socket.socket(fileno=options.fd)
+    dialer, connector = None, None
+    if "BOSUN_DIALER_FD" in os.environ:
+        from .confine import dial
+        dialer = socket.socket(fileno=int(os.environ.pop("BOSUN_DIALER_FD")))
+        connector = lambda: dial(dialer)
     client, lock, state = None, None, None
     try:
         config = json.loads(os.environ.pop("BOSUN_BOOTSTRAP"))
-        client, lock = identity(options.state, config)
+        client, lock = identity(options.state, config, connector=connector)
         state = WorkerState(options.state, client)
         transmit(pipe, {"ready": client.peer})
         while True:
@@ -353,6 +358,8 @@ def main():
         if lock is not None:
             os.close(lock)
         pipe.close()
+        if dialer:
+            dialer.close()
 
 
 if __name__ == "__main__":

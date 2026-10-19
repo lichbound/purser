@@ -87,6 +87,8 @@ def main() -> int:
     ap.add_argument("--share", type=Path, default=SHARE, help="a folder the Mac also sees")
     ap.add_argument("--public-host", help="this PC's address on the network (found if omitted)")
     ap.add_argument("--person", default="matt")
+    ap.add_argument("--unconfined", action="store_true",
+                    help="UNSAFE: local workers may access host files and network (no confinement)")
     ap.add_argument("--smtp-config", type=Path, default=home / "icloud.json")
     ap.add_argument("--model-config", type=Path, default=home / "gemini.json")
     # For rehearsing without Windows: the ports the Mac dials, and no forwarders.
@@ -123,7 +125,7 @@ def main() -> int:
             config=lab.config_path, directory=base / "bosun", worker_directory=None,
             public_host=host, gateway_public_port=args.gateway_public_port,
             channel_public_port=args.channel_public_port, port=8744,
-            timeout=None, run=run, bundle_copy=share / "bundle.json")
+            timeout=None, run=run, bundle_copy=share / "bundle.json", unconfined=args.unconfined)
         result = coordinate(options)
         say("Done: check your inbox." if result == 0 else "The run didn't complete; see above.")
         return result

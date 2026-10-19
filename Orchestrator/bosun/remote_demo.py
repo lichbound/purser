@@ -45,7 +45,7 @@ def coordinate(options):
         if worker_directory.resolve().is_relative_to(directory.resolve()):
             raise ValueError("worker state must be outside the coordinator runtime")
         workers = launch_workers(ledger, coordinator, options.run, config["parent"], worker_directory,
-            roles=("analyst_a", "assembler", "sender"))
+            roles=("analyst_a", "assembler", "sender"), unconfined=getattr(options, "unconfined", False))
         workers["analyst_b"] = remote
         duration = coordinator.timing.run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") else 0)
         deadline = time.monotonic() + (options.timeout if options.timeout is not None else duration + 600)
@@ -119,6 +119,8 @@ def main():
     coordinator.add_argument("--config", type=Path, default=DEFAULT / "lab" / "coordinator.json")
     coordinator.add_argument("--directory", type=Path, default=DEFAULT / "bosun")
     coordinator.add_argument("--worker-directory", type=Path)
+    coordinator.add_argument("--unconfined", action="store_true",
+        help="UNSAFE: local workers may access host files and network (no confinement)")
     coordinator.add_argument("--public-host", default="127.0.0.1")
     coordinator.add_argument("--gateway-public-port", type=int, default=8743)
     coordinator.add_argument("--channel-public-port", type=int, default=8745)

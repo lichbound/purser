@@ -229,7 +229,7 @@ def transmit(sock, value: dict) -> None:
     sock.sendall(struct.pack(">I", len(body)) + body)
 
 
-def pinned_socket(address: str, fingerprint: str):
+def pinned_socket(address: str, fingerprint: str, *, connector=None):
     """Verify the exact certificate before sending a key, code, or request."""
     expected = fingerprint.replace(":", "").replace(" ", "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
@@ -240,7 +240,8 @@ def pinned_socket(address: str, fingerprint: str):
     # Exact DER pinning below replaces CA/hostname authentication. This is TOFU-free.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    raw = socket.create_connection((host, int(port)), timeout=SOCKET_TIMEOUT)
+    raw = connector() if connector is not None else socket.create_connection((host, int(port)), timeout=SOCKET_TIMEOUT)
+    raw.settimeout(SOCKET_TIMEOUT)
     try:
         conn = context.wrap_socket(raw, server_hostname=host)
     except BaseException:
@@ -265,13 +266,14 @@ def pinned_socket(address: str, fingerprint: str):
 
 
 class WireClient(Operations):
-    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes, *, effect_seconds=None):
+    def __init__(self, address: str, fingerprint: str, peer: str, key: bytes, *, effect_seconds=None, connector=None):
         if not PEER.fullmatch(peer):
             raise ValueError("invalid peer name")
         self.address, self.fingerprint, self.peer = address, fingerprint, peer
         self.key = Ed25519PrivateKey.from_private_bytes(key)
         self.features, self.lock = Features(), threading.Lock()
         self.configured_effect_seconds = effect_seconds
+        self.connector = connector
         self.timing = Timing.hello({}, False, effect_seconds)
         self.sock, self.sequence, self.request_number = None, 0, 0
 
@@ -281,7 +283,8 @@ class WireClient(Operations):
             self.sock = None
 
     def _open(self):
-        self.sock = pinned_socket(self.address, self.fingerprint)
+        self.sock = (pinned_socket(self.address, self.fingerprint, connector=self.connector)
+                     if self.connector is not None else pinned_socket(self.address, self.fingerprint))
         challenge = receive(self.sock)
         self.challenge = decode(challenge["challenge"])
         if len(self.challenge) != 32:
@@ -326,11 +329,12 @@ class WireClient(Operations):
                 raise ReplyLost("no usable gateway reply; consult the durable command") from exc
 
     @classmethod
-    def enroll(cls, address: str, fingerprint: str, code: str, *, key_bytes=None) -> tuple[WireClient, dict]:
+    def enroll(cls, address: str, fingerprint: str, code: str, *, key_bytes=None, connector=None) -> tuple[WireClient, dict]:
         # A worker may persist its own key before enrollment to survive a lost reply.
         key = (Ed25519PrivateKey.generate() if key_bytes is None else
                Ed25519PrivateKey.from_private_bytes(key_bytes))
-        sock = pinned_socket(address, fingerprint)
+        sock = (pinned_socket(address, fingerprint, connector=connector)
+                if connector is not None else pinned_socket(address, fingerprint))
         try:
             receive(sock)
             public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -343,5 +347,5 @@ class WireClient(Operations):
         # The caller is the enrolling worker. Its private key is never returned to the inviter.
         from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
         client = cls(address, fingerprint, reply["enrolled"],
-                     key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()))
+                     key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()), connector=connector)
         return client, {k: v for k, v in reply.items() if k != "enrolled"}

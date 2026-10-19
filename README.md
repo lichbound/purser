@@ -10,23 +10,21 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-17):** Purser has 24 steps, 587 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (205 tests).
+> - **State (2026-10-19):** Purser has 24 steps, 587 tests, and a vulnerable build for every protection. Bosun, an orchestrator built on it as an ordinary untrusted client, lives in [`Orchestrator/`](Orchestrator/README.md) (231 tests).
 >   - **For real, end to end (2026-10-16):** two Gemini agents on two machines, neither holding the key. Matt approved the out-of-grant email with Touch ID, and it was delivered through iCloud.
 >   - **One command per machine:** `python3 -m bosun.easy` (WSL), `sh ~/Documents/Purser/kit/start.sh` (Mac).
-> - **Last session:**
->   - [Review 65](docs/reviews/65-purser-bosun-deep-review-2026-10-17.md)'s five bugs were fixed in [step 22](gateway/reports/gateway-22-review-65-fixes.md) (**D24**: a resend needs live authority).
->   - [Step 23](gateway/reports/gateway-23-deadlines-durability-sender.md): real phase deadlines and `effect_seconds` in `hello`; versions synced before they're recorded; the mail adapter's sender.
->   - ChatGPT's **Bosun slice 4** was reviewed and approved.
->   - Matt approved slice 4's requests as **D25**, built in [step 24](gateway/reports/gateway-24-lineage-view.md): `handle.tree` and `effects.list`, a holder's read-only view of its lineage.
->   - **Lean test policy** (AGENTS.md): affected files while working; before committing, one full run plus the process tests three times.
->   - ChatGPT's **Bosun slice 5** (`813c33d`) was reviewed and approved. It passes 205 tests, run isolated against the step 24 gateway.
->     - **Timing:** from `hello`'s `effect_seconds`, with explicit queue and network margins.
->     - **The run cap:** kept at 3,600 s, refusing oversized work (six model calls fit at 180 s per call).
->     - **The inspector:** on `handle.tree` and `effects.list`. An effect Bosun never assigned is listed as unassigned and blocks replacement.
-> - **Waiting on Matt:** optionally installing `python3-pytest-xdist` in WSL for parallel runs. The folder rename, whenever convenient.
+> - **Last session:** **Bosun slice 6, confined local workers** ([report](Orchestrator/reports/slice-6.md)).
+>   - ChatGPT built it in its own copy and stopped short of the report and validation. Claude moved it in and finished it.
+>   - On Linux, every local worker runs under bubblewrap. Purser is its only route to anything protected: no network except a fixed-address dialer that hands it gateway sockets, and nothing of other workers, the coordinator, or `~`. Missing bubblewrap is an error; `--unconfined` is an explicit opt-out.
+>   - Claude fixed a false failure in the key scanner (it walked into `sys` through a `Thread`). Planted bugs found three test gaps, now closed: the network namespace (UDP), extra mounts (a host-side allowlist), and the host environment. All 14 planted bugs are caught.
+>   - Full run 231 passed; the subprocess subset passed 137 three times.
+> - **Waiting on Matt:**
+>   - Optionally installing `python3-pytest-xdist` in WSL for parallel runs.
+>   - The folder rename, whenever convenient.
+>   - Slice 6's optional request: a Purser Unix-socket listener for local clients. It would replace the dialer.
 > - **Next session:**
->   1. A real two-machine rerun (`bosun.easy`). Timing, recovery, and the inspector changed since the last real run, and the tests use stand-ins.
->   2. Then, following review 65: confined Bosun workers; one typed connector with a status and receipt contract, then an SDK; a frozen version for outside review.
+>   1. A real two-machine rerun (`bosun.easy`), now with confined local workers. Timing, recovery and the inspector have also changed since the last real run.
+>   2. Then, following review 65: one typed connector with a status and receipt contract, then an SDK; a frozen version for outside review. macOS confinement is proposed in the slice 6 report, not built.
 >
 >   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
 

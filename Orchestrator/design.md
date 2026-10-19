@@ -1,4 +1,4 @@
-# Bosun design through slice 5
+# Bosun design through slice 6
 
 ## Scheduling and evidence
 
@@ -56,7 +56,7 @@ When receipt lookup is advertised, the coordinator also corroborates a worker's 
 
 ## Trust limits
 
-The local worker processes are not hostile-process sandboxes. A malicious program sharing an OS account may access other process memory or files. This slice proves that the application does not copy worker keys into coordinator-owned state; deployment still needs host isolation for hostile code. Basic child environment allowlisting avoids forwarding operator credential variables. The fake models used authority/version/budget/replay semantics; its fixture approvals are not production signatures.
+Since slice 6, local workers on Linux run under bubblewrap, and Purser is their only route to anything protected: they see their own state directory, read-only code and runtime, and nothing of other workers, the coordinator or the operator's home. They can't open network connections; a fixed-address dialer hands them sockets to the gateway only. A compromised worker can still misuse its own grants, return a wrong but well-formed draft, or stall. The coordinator, and remote (Mac) workers, are not confined. Confinement isn't attestation: Purser still can't tell what code a worker runs. The fake models used authority/version/budget/replay semantics; its fixture approvals are not production signatures.
 
 Independent TLS tests verify channel signatures, token expiry/reuse, challenge and sequence replay, pins, key separation and registry restart. Real broker process tests cover official baseline advertisement (`--advertise none`), all features, person approval and a report with one network worker. The disconnect test cuts the channel while Purser is paused before the remote write commits, then independently observes exactly one output version and delivery. The operator-lab/coordinator/worker demo commands also run as real processes in tests. Bosun imports no gateway implementation and opens no Purser database.
 

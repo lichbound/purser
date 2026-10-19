@@ -11,6 +11,8 @@ import sys
 import threading
 import secrets
 
+from .confine import spawn, require_confinement
+
 from .client import Features, Operations, PurserError, ReplyLost, receive, transmit
 from .recovery import Commands, RecoveryRequired
 from .workflow import STEPS, grant_seconds
@@ -88,31 +90,34 @@ class WorkerProxy(Operations):
     def close(self):
         self.pipe.close()
         try:
-            self.process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            # Only the child created by this proxy. Never another application.
-            self.process.terminate()
-            self.process.wait(timeout=3)
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                # Only the child created by this proxy. Never another application.
+                self.process.terminate()
+                self.process.wait(timeout=3)
+        finally:
+            if getattr(self, "dialer", None):
+                self.dialer.close()
 
 
-def start_worker(state_directory, address, pin, peer, code=None, *, effect_seconds=None):
+def start_worker(state_directory, address, pin, peer, code=None, *, effect_seconds=None, unconfined=False):
     parent, child = socket.socketpair()
     # A reply can be minutes away: an agent's compute is several model turns. (See channel.py.)
     parent.settimeout(REPLY_SECONDS)
     config = {"address": address, "pin": pin, "peer": peer, "code": code, "effect_seconds": effect_seconds}
-    env = {n: os.environ[n] for n in ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ") if n in os.environ}
-    env["BOSUN_BOOTSTRAP"] = json.dumps(config)
+    env = {"BOSUN_BOOTSTRAP": json.dumps(config)}
     try:
-        process = subprocess.Popen([sys.executable, "-m", "bosun.worker", "--fd", str(child.fileno()),
-            "--state", str(state_directory)], env=env, pass_fds=(child.fileno(),),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd=Path(__file__).resolve().parents[1])
+        process, dialer = spawn([sys.executable, "-m", "bosun.worker", "--fd", str(child.fileno()),
+            "--state", str(state_directory) if unconfined else "/state"],
+            state_directory, address, child.fileno(), env=env, unconfined=unconfined)
     except BaseException:
         parent.close()
         raise
     finally:
         child.close()
     proxy = WorkerProxy(process, parent, peer)
+    proxy.dialer = dialer
     proxy.configured_effect_seconds = effect_seconds
     try:
         ready = receive(parent)
@@ -125,7 +130,7 @@ def start_worker(state_directory, address, pin, peer, code=None, *, effect_secon
         raise
 
 
-def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STEPS):
+def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STEPS, *, unconfined=False):
     """Resume the same four identities; no worker key is loaded by this process.
 
     Worker state must be outside the coordinator's runtime tree. Codes travel
@@ -136,6 +141,8 @@ def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STE
     runtime = ledger.path.resolve().parent
     if worker_directory == runtime or worker_directory.is_relative_to(runtime):
         raise ValueError("worker state must be outside the coordinator runtime directory")
+    if not unconfined:
+        require_confinement()  # Fail before issuing invitations if bubblewrap is missing.
     commands = Commands(ledger, {coordinator.peer: coordinator})
     workers = {}
     try:
@@ -167,7 +174,7 @@ def launch_workers(ledger, coordinator, run, parent, worker_directory, roles=STE
                 invitation = coordinator.invite_reissue(parent, invitation["invite"])
                 code = invitation["code"]
             workers[role] = start_worker(state, coordinator.address, coordinator.fingerprint, peer, code,
-                                        effect_seconds=coordinator.configured_effect_seconds)
+                                        effect_seconds=coordinator.configured_effect_seconds, unconfined=unconfined)
         return workers
     except BaseException:
         for worker in workers.values():
