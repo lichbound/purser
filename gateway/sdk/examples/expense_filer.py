@@ -7,8 +7,8 @@
     python3 expense_filer.py ... --api https://api.stripe.com --stripe-customer cus_...
 
 It reads a receipt document, files it with an expense API through the
-gateway's HTTP tool, and asks the delegating person to approve a short
-summary mail to someone outside its grant. To file, it first derives a
+gateway's HTTP tool, and mails a short summary: directly to a recipient its
+grant allows, or, for anyone else, after the delegating person approves. To file, it first derives a
 narrower handle for itself: HTTP only, to the one endpoint, briefly.
 
 With `--stripe-customer`, the filing is a Stripe invoice item for that
@@ -96,6 +96,11 @@ def file_expense(client: Client, args, ids) -> int:
 
     summary = {"to": [args.notify], "subject": f"Expense filed: {amount}",
                "body": f"Filed {args.receipt} (version {receipt.version}) for {amount}."}
+    allowed = [r.lower() for r in client.describe().get("recipients", [])]
+    if args.notify.lower() in allowed:  # inside the grant: no one needs to approve it
+        mailed = client.mail(**summary, idem=ids("mail"))
+        say("mailed", status=mailed.status, decision=mailed.decision)
+        return 0 if mailed.accepted else 3
     asked = client.request_approval("mail.send", summary, idem=ids("approval"))
     decided = client.wait_for_approval(asked["approval"], timeout=args.approval_wait)
     say("approval", approval=asked["approval"], status=decided)

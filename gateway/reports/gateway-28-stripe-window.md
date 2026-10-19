@@ -60,7 +60,7 @@ Only Matt can do these steps: the key is his, and an agent never enters one.
    python3 sdk/examples/expense_filer.py --identity filer.json --run trip-1 --receipt obj-receipt --api https://api.stripe.com --stripe-customer cus_... --notify you@example.com
    ```
 
-The summary mail's approval needs the person in the chain: until person-signed grants (phase 4), that means pairing the Mac with the service. For a first Stripe run, `--notify` can name a recipient inside the grant, so no approval is needed.
+The summary mail's approval needs the person in the chain: until person-signed grants (phase 4), that means pairing the Mac with the service. For a first Stripe run, `--notify` can name a recipient inside the grant: the filer then mails it directly, with no approval needed.
 
 ## Limits
 

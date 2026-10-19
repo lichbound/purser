@@ -309,3 +309,14 @@ def test_stripe_mode_files_an_invoice_item_with_a_gateway_key(desk):
     assert request["headers"]["content-type"] == "application/x-www-form-urlencoded"
     assert request["headers"]["authorization"] == TOKEN
     assert request["idem"].startswith("purser-") and request["idem"].endswith(filed["decision"])
+
+
+def test_a_recipient_inside_the_grant_needs_no_approval(desk):
+    cmd = [sys.executable, str(FILER), "--identity", str(desk.identity_path), "--run", "inside",
+           "--receipt", RECEIPT, "--api", desk.api.origin, "--notify", ACCT, "--approval-wait", "1"]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    steps = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+    assert out.returncode == 0, (steps, out.stderr)
+    assert [st["step"] for st in steps] == ["read", "derived", "filed", "mailed"]
+    assert ok(desk.p["client"].call("approval.pending", desk.person))["pending"] == []
+    assert [m["recipients"] for m in desk.obs.mail()] == [[ACCT]]
