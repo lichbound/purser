@@ -1,6 +1,6 @@
 # 66 Running Purser as a service, with panes to watch and steer it
 
-**Status:** proposal, 2026-10-19. Matt asked for it, to run services as the project grows and to test and observe them in real time. Nothing here is decided until it's logged in `docs/decisions.md`.
+**Status:** decided as **D28**, 2026-10-19. Matt asked for it, to run services as the project grows and to test and observe them in real time. He took every recommendation below except decision 1, where he chose systemd in WSL, and decision 7, where the expense filer follows the report.
 
 ## Where things stand
 
@@ -70,7 +70,7 @@ Each phase ends with the service still running, plus the usual discipline: vulne
 - `python3 -m purser.service --state DIR` starts the gateway on its own with a fixed state directory, the real clock, the remote listener on the LAN, and a TLS certificate made once and kept. The pin stays the same across restarts.
 - The trusted control socket becomes a local **operator socket**: a Unix socket, owner-only, with only operator operations. Test-only operations are refused in service mode.
 - `purser-admin`, a small CLI on that socket: documents, credentials, pairing, recovery, reconcile, revoke, status.
-- Start and stop with one command. How it starts at boot is decision 1.
+- It runs under systemd in WSL (decision 1): Matt enables systemd in `/etc/wsl.conf` (Claude gives the exact lines and never changes the setting), and a user unit starts, stops, and restarts the gateway. Phase 1 also checks whether WSL stays up while idle, and adds a Windows logon task to keep it alive if not.
 - The lab keeps its control channel for tests. A test starts the service the way a user would and checks that the test-only operations are refused.
 
 **Phase 2: observe** (gateway step 28)
