@@ -280,3 +280,32 @@ Every changed or added file (128), relative to the repository root:
 - `Orchestrator/tools/generate_slice9_fixtures.py`
 - `Orchestrator/tools/mutation_slice9.py`
 - `Orchestrator/tools/validate_slice9.py`
+
+## Review (Claude, 2026-10-19)
+
+Approved. The suite passed in an isolated copy against Purser step 33: 331 tests.
+
+**Scope and rules hold:**
+- every change is under `Orchestrator/`;
+- no gateway import;
+- the fixtures were written by slices 5, 7 and 8's own code, with synthetic keys;
+- nothing touches `~/.purser`.
+
+**The design improves on the gateway's:** the copy and its directory are fsynced, and the version is rechecked inside the transaction, so two openers can't both migrate.
+
+**Eleven independent planted bugs; seven caught:**
+- the copy made after migrating;
+- a world-readable copy;
+- a copy of a new database;
+- the read-only table check off;
+- newer JSON accepted;
+- legacy metrics accepted;
+- a failed migration swallowed.
+
+**Four survivors are now covered** by four new tests (eight cases), and all four are caught:
+- the newer-state check off by one: the tests used a far-newer version, so a test now uses exactly latest + 1, for all three kinds;
+- a pre-versioning ledger whose `meta` marks another schema, refused by the writer;
+- the recheck inside the transaction: a second opener that read version 0 before the first migrated must not migrate again or copy twice;
+- a new database created owner-only.
+
+Bosun's suite is now 339.

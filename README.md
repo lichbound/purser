@@ -10,7 +10,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 33 steps and 746 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (278 tests); since slice 8 it can run against the service, on a schedule.
+> - **State (2026-10-19):** Purser has 33 steps and 746 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (339 tests); since slice 8 it can run against the service, on a schedule.
 >   - **Real runs on the service (2026-10-19):**
 >     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
 >     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
@@ -31,7 +31,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - [Step 31](gateway/reports/gateway-31-settling-health-buttons.md), D28 phase 3: settling, health, and the pane's buttons.
 >   - [Step 32](gateway/reports/gateway-32-pane-token.md): the pane's token moved from a cookie to a header. Using it showed cookies are shared across localhost ports.
 >   - **D30** (the Locker and accounts) and [step 33](gateway/reports/gateway-33-migrations.md): versioned schema migrations, tested on databases saved by steps 24, 27 and 32.
->   - **Bosun slice 9** ([brief](docs/bosun-chatgpt-prompt-9.md)): versioned migrations for Bosun's own state, for ChatGPT.
+>   - **Bosun slice 9** ([report](Orchestrator/reports/slice-9.md)), built by ChatGPT and approved: versioned migrations for Bosun's ledger, worker and channel databases and its JSON state, tested on state saved by slices 5, 7 and 8. Reviewed with 4 added tests.
 >   - **Bosun slice 8** ([report](Orchestrator/reports/slice-8.md)), Bosun on the standing service, built by ChatGPT, reviewed and approved:
 >     - operator setup through `purser-admin`, and a client-only coordinator;
 >     - scheduled runs with a durable output reservation, and a systemd user timer;

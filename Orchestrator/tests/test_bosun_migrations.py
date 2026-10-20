@@ -494,3 +494,62 @@ def test_actual_service_restart_migrates_legacy_state_without_new_work(tmp_path)
         assert len(list(directory.rglob("*.bak"))) == 5
     finally:
         service.close()
+
+
+# ---- review (Claude, 2026-10-19) ----
+
+@pytest.mark.parametrize("kind", ["ledger", "worker", "channel"])
+def test_one_version_newer_is_already_refused(tmp_path, kind):
+    """The boundary itself: latest + 1, not only a version far beyond it."""
+    path = tmp_path / f"{kind}.sqlite"
+    db, _ = migrations.open_database(path, kind)
+    latest = migrations.MIGRATIONS[kind][-1][0]
+    db.execute(f"PRAGMA user_version={latest + 1}")
+    db.close()
+    with pytest.raises(state_json.NewerState, match="newer"):
+        migrations.open_database(path, kind)
+
+
+def test_a_legacy_ledger_marked_for_another_schema_is_refused_by_the_writer(tmp_path):
+    path = tmp_path / "ledger.sqlite"
+    db = sqlite3.connect(path, isolation_level=None)
+    db.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("INSERT INTO meta VALUES ('schema', '2')")  # user_version stays 0
+    db.close()
+    with pytest.raises(state_json.NewerState, match="legacy ledger schema"):
+        migrations.open_database(path, "ledger")
+
+
+def test_a_second_opener_rechecks_inside_its_transaction(tmp_path, monkeypatch):
+    """Two Bosun processes open the same unversioned ledger. One migrates first; the
+    other, which read version 0 before waiting for the lock, must not migrate again."""
+    path = tmp_path / "ledger.sqlite"
+    applied = []
+    steps = [(1, "count", lambda db: applied.append(1))]
+    first = sqlite3.connect(path, isolation_level=None)
+    second = sqlite3.connect(path, isolation_level=None)
+    second.execute("CREATE TABLE marker (x)")  # an existing database, so a copy is made
+    real = migrations.check
+    stale = {"left": 1}
+
+    def check(db, kind, **kw):
+        if db is first and stale["left"]:
+            stale["left"] -= 1
+            migrations.migrate(second, path, kind, migrations=steps)  # the other process wins
+            return 0, steps  # what this process read before it got the lock
+        return real(db, kind, **kw)
+
+    monkeypatch.setattr(migrations, "check", check)
+    result = migrations.migrate(first, path, "ledger", migrations=steps)
+    assert applied == [1] and result["applied"] == []
+    assert len(list(tmp_path.glob("ledger.sqlite.v*.bak"))) == 1
+    first.close()
+    second.close()
+
+
+@pytest.mark.parametrize("kind", ["ledger", "worker", "channel"])
+def test_a_new_database_is_the_owners_alone(tmp_path, kind):
+    path = tmp_path / f"{kind}.sqlite"
+    db, _ = migrations.open_database(path, kind)
+    db.close()
+    assert path.stat().st_mode & 0o077 == 0
