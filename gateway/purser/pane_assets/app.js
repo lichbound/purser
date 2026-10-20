@@ -304,6 +304,7 @@ async function renderStatus() {
   document.getElementById("status").replaceChildren(
     chip("up", ago(s.uptime)), chip("clock", s.clock.certain ? "certain" : "uncertain", s.clock.certain ? "ok" : "warn"),
     chip("mail", s.mail), chip("grants", s.grants), chip("held", s.effects_held, s.effects_held ? "held" : ""),
+    chip("root authority", s.root_authority?.mode || "interim", s.root_authority?.mode === "signed" ? "ok" : "warn"),
     chip("locker", s.locker?.available ? s.locker.backend : (s.locker?.reason || "unavailable"), s.locker?.available ? "ok" : "bad"),
     chip("pending approvals", s.approvals_pending, s.approvals_pending ? "warn" : ""),
     chip("pin", s.certificate_sha256.slice(0, 12) + "…"));

@@ -24,10 +24,10 @@ and survives restarts:
   effects settle as usual; anything a stop interrupts is resolved by
   recovery on the next start.
 
-Until person-signed root grants arrive (phase 4), the operator can issue a
-root grant and invite an agent under it (`root.issue`, `root.invite`).
-That's the interim stand-in for the person's signature, journaled as the
-operator's; phase 4 removes it.
+Without configured root-request caps the service reports interim mode.
+Configuring caps cuts over to person-signed roots: operator root.issue and
+root.invite are refused thereafter, including if the caps are removed.
+Old grants retain their expiry and revocation rules. See protocol.md.
 """
 
 from __future__ import annotations
@@ -53,11 +53,13 @@ from .broker import FEATURES, INVITE_TTL
 from .broker_server import BrokerServer, STATE_OPS
 from .smtp import load_config
 from .locker import FileBackend, TpmBackend, Locked
+from .root_requests import limits as root_limits
 from .wire import recv_frame, send_frame
 
 DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "ack_timeout": 5.0, "smtp_config": None,
-            "settle_seconds": 60, "health_seconds": 300, "locker": "tpm"}  # loops: 0 disables
+            "settle_seconds": 60, "health_seconds": 300, "locker": "tpm",
+            "root_request_caps": None}  # loops: 0 disables
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -77,6 +79,8 @@ SERVICE_VULNERABILITIES = frozenset({
     "operator_test_ops",     # the operator socket accepts the lab's test-only operations
     "open_operator_socket",  # the operator socket is world-writable, and any user may speak on it
     "operator_reads_tokens",  # the grants view includes each grant's token: its handle
+    "operator_unsigned_roots",  # operator can issue/invite even after signed-root cutover
+    "operator_forget_signed_cutover",  # removing configuration reopens unsigned root issuance
 })
 
 
@@ -122,6 +126,7 @@ def load_settings(state: Path, args) -> dict:
             settings[key] = value
     if settings["locker"] not in {"file", "tpm"}:
         raise ValueError("locker must be tpm or explicitly file for a lab")
+    settings["root_request_caps"] = root_limits(settings["root_request_caps"])
     return settings
 
 
@@ -143,6 +148,17 @@ class Service:
                                    self.fingerprint, True, float(settings["http_timeout"]),
                                    FEATURES, smtp, locker_backend=backend)
         self.server.effect_seconds["mail.send"] = 60
+        b = self.server.broker
+        b.root_requests.caps = root_limits(settings.get("root_request_caps"))
+        # Once cut over, deleting the config cannot reopen unsigned issuance.
+        if b.root_requests.caps is not None:
+            with b.lock, b._tx():
+                b._set_meta("signed_roots", True)
+        self.signed_roots = bool(b._meta("signed_roots", False))
+        if "operator_forget_signed_cutover" in self.vulns:
+            self.signed_roots = b.root_requests.caps is not None
+        if self.signed_roots:
+            self.server.advertise = (*self.server.advertise, "root_requests")
         self.started = time.time()
         self.settings = settings
         self.stopping = threading.Event()
@@ -265,6 +281,9 @@ class Service:
                 "journal_entries": len(self.server.journal.entries), **self._counts(),
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
+                "root_authority": {"mode": "signed" if self.signed_roots else "interim",
+                                   "requests_enabled": self.server.broker.root_requests.caps is not None,
+                                   "caps": self.server.broker.root_requests.caps},
                 "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
 
     def _has_mail_accounts(self):
@@ -276,11 +295,16 @@ class Service:
         with b.lock:
             return views.summary(b)
 
-    # ---- interim operator roots (until person-signed grants, phase 4) ----
+    # ---- observing/stopping roots, and pre-cutover interim issuance ----
 
     def _root(self, op: str, a: dict):
         """Public broker methods take the broker's lock themselves; direct reads take it here."""
         b = self.server.broker
+        if (op in {"root.issue", "root.invite"} and self.signed_roots
+                and "operator_unsigned_roots" not in self.vulns):
+            with b.lock:
+                b.journal.record("operator_refused", op=op, reason="person_signature_required")
+            raise Refused("person_signature_required")
         if op == "root.issue":
             handle = b.issue_root(a["holder"], ops=a["ops"], objects=a.get("objects", ()),
                                   recipients=a.get("recipients", ()), expires_in=a["expires_in"],

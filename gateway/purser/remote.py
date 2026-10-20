@@ -50,6 +50,13 @@ def approval_message(aid: str, op: str, fingerprint: str, display_sha256: str,
 PERSON_PREFIX = b"purser-person-v1\n"
 
 
+def root_message(request: str, fingerprint: str, display_sha256: str, approve: bool) -> bytes:
+    """Separate from effect approvals: a signature authorizing new root scope."""
+    return b"purser-root-v1\n" + json.dumps(
+        [request, fingerprint, display_sha256, "approve" if approve else "decline"],
+        separators=(",", ":")).encode()
+
+
 def person_message(peer: str, nonce: str, action: str, target: str) -> bytes:
     """What a person's key signs to carry out an action on their own devices."""
     return PERSON_PREFIX + json.dumps([peer, nonce, action, target],

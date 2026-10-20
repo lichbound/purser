@@ -103,6 +103,12 @@ ARGS = {
     "approval.pending": (set(), set()),
     "person.challenge": ({"action"}, {"target"}),
     "person.act": ({"nonce"}, {"signature", "passkey"}),
+    "root.request": ({"person", "scope", "idem"}, set()),
+    "root.status": ({"request"}, set()),
+    "root.pending": (set(), set()),
+    "root.show": ({"request"}, set()),
+    "root.decide": ({"request", "approve", "display_sha256"}, {"signature", "passkey"}),
+    "root.mine": (set(), set()),
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
@@ -771,6 +777,20 @@ class BrokerServer:
             return b.person_challenge(name, a["action"], a.get("target", ""))
         if op == "person.act":
             return self._person_act(peer, name, a)
+        if op.startswith("root."):
+            requests = b.root_requests
+            if op == "root.request":
+                return requests.request(name, a["person"], a["scope"], a["idem"])
+            if op == "root.status":
+                return requests.status(name, a["request"])
+            if op == "root.pending":
+                return requests.pending(name)
+            if op == "root.show":
+                return requests.show(name, a["request"])
+            if op == "root.mine":
+                return requests.mine(name)
+            signature, passkey = _person_proof(a)
+            return requests.decide(name, a["request"], a["approve"], a["display_sha256"], signature, passkey)
         if not isinstance(handle, str):
             raise Malformed("schema")
         if op == "handle.derive":

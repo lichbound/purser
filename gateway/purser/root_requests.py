@@ -1,0 +1,291 @@
+"""D28: bounded requests for new authority, signed by the named person.
+
+This is separate from effect approvals: no existing grant is widened. Issuance
+creates an owner root and, for another client, a child sharing that root's pool.
+"""
+from contextlib import contextmanager
+import functools
+import base64
+import hashlib
+import json
+import math
+import secrets
+
+from . import display, http_tool, mail
+from .remote import PEER_NAME, root_message
+
+TTL = 300
+MAX_SECONDS = 7 * 24 * 3600
+OPS = frozenset({"read", "write", "send", "http", "derive"})
+VULNERABILITIES = frozenset({
+    "root_unsigned", "root_unbound_display", "root_wrong_person",
+    "root_repeat_issue", "root_unchecked_caps", "root_skip_recheck",
+    "root_open_status", "root_peer_unbound", "root_ignore_expiry",
+    "root_nonatomic", "root_unsigned_revoke",
+    "root_rebound_client",
+})
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def limits(value):
+    """No invented policy defaults: enabling requests requires explicit caps."""
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or set(value) != {"ops", "max_seconds", "budgets"}
+            or not isinstance(value["ops"], list) or any(not isinstance(op, str) for op in value["ops"])
+            or not set(value["ops"]) <= OPS
+            or not value["ops"] or type(value["max_seconds"]) not in (int, float)
+            or not 0 < value["max_seconds"] <= MAX_SECONDS
+            or not isinstance(value["budgets"], dict)
+            or set(value["budgets"]) != set(value["ops"]) & {"send", "http"}
+            or any(type(n) is not int or not 0 <= n <= 9223372036854775807
+                   for n in value["budgets"].values())):
+        raise ValueError("root_request_caps needs ops, positive max_seconds up to 604800, and a finite budget cap for each send/http operation")
+    return json.loads(canonical(value))
+
+
+def locked(fn):
+    @functools.wraps(fn)
+    def call(self, *args, **kwargs):
+        with self.b.lock:
+            return fn(self, *args, **kwargs)
+    return call
+
+
+class Requests:
+    def __init__(self, broker):
+        self.b = broker
+        self.caps = None
+
+    def deny(self, peer, reason="out_of_scope", code="denied"):
+        self.b._deny(code, reason, peer=peer, op="root.request")
+
+    def enabled(self, peer):
+        if self.caps is None:
+            self.deny(peer, "root_requests_disabled")
+
+    def binding(self, peer):
+        if self.b._is_person(peer):
+            return "person"
+        row = self.b.db.execute("SELECT key FROM sessions WHERE peer=?", (peer,)).fetchone()
+        if row:
+            return "session:" + hashlib.sha256(row[0]).hexdigest()
+        return "local" if peer in self.b._peers else None
+
+    def check_binding(self, value, peer):
+        if (self.binding(value["requester"]) != value["binding"]
+                and "root_rebound_client" not in self.b.vulns):
+            self.deny(peer, "requester_changed")
+
+    def scope(self, peer, person, given):
+        allowed = {"ops", "objects", "recipients", "endpoints", "accounts", "writes",
+                   "pins", "expires_in", "budget", "max_recipients"}
+        if not isinstance(given, dict) or set(given) - allowed or not {"ops", "expires_in", "budget"} <= set(given):
+            self.deny(peer, "schema", "malformed")
+        result = {}
+        for name in ("ops", "objects", "recipients", "endpoints", "accounts"):
+            items = given.get(name, [])
+            if (not isinstance(items, list) or len(items) > 200
+                    or any(not isinstance(x, str) or not x or len(x) > 2048 for x in items)):
+                self.deny(peer, "schema", "malformed")
+            result[name] = sorted(set(items))
+        seconds, budget = given["expires_in"], given["budget"]
+        if (not result["ops"] or not set(result["ops"]) <= OPS
+                or type(seconds) not in (int, float) or not math.isfinite(seconds)
+                or not 0 < seconds <= MAX_SECONDS
+                or type(budget) is not int or not 0 <= budget <= 9223372036854775807):
+            self.deny(peer, "schema", "malformed")
+        result.update(expires_in=seconds, budget=budget)
+        cap = given.get("max_recipients")
+        if cap is not None and (type(cap) is not int or not 1 <= cap <= 200):
+            self.deny(peer, "schema", "malformed")
+        result["max_recipients"] = cap
+        writes, pins = given.get("writes"), given.get("pins", {})
+        if (writes is not None and (not isinstance(writes, list)
+                or any(not isinstance(x, str) for x in writes) or not set(writes) <= set(result["objects"]))
+                or not isinstance(pins, dict) or not set(pins) <= set(result["objects"])
+                or any(type(n) is not int or n < 1 for n in pins.values())):
+            self.deny(peer, "schema", "malformed")
+        result["writes"] = None if writes is None else sorted(set(writes))
+        result["pins"] = dict(sorted(pins.items()))
+        try:
+            result["recipients"] = sorted({mail.normalize_address(x) for x in result["recipients"]})
+            for endpoint in result["endpoints"]:
+                http_tool.parse_endpoint(endpoint)
+        except ValueError:
+            self.deny(peer, "schema", "malformed")
+        return result
+
+    def check(self, peer, person, scope):
+        self.enabled(peer)
+        if "root_unchecked_caps" not in self.b.vulns:
+            caps = limits(self.caps)
+            if (not set(scope["ops"]) <= set(caps["ops"])
+                    or scope["expires_in"] > caps["max_seconds"]
+                    or any(scope["budget"] > caps["budgets"][op]
+                           for op in set(scope["ops"]) & {"send", "http"})):
+                self.deny(peer, "root_cap_exceeded")
+        self.b._account_names(None, scope["accounts"], person, peer, "root.request")
+
+    def row(self, peer, rid, *, person=False):
+        row = self.b.db.execute("SELECT body FROM root_requests WHERE request=?",
+                                (rid if isinstance(rid, str) else "",)).fetchone()
+        value = json.loads(row[0]) if row else None
+        field = "person" if person else "requester"
+        allowed = value is not None and (value[field] == peer or (not person and value["person"] == peer))
+        bypass = ("root_wrong_person" if person else "root_open_status") in self.b.vulns
+        if value is None or not allowed and not bypass:
+            self.deny(peer, "unknown_request")
+        if not person and value["requester"] == peer:
+            self.check_binding(value, peer)
+        return value
+
+    @locked
+    def request(self, peer, person, scope, idem):
+        self.enabled(peer)
+        if not self.b._known_peer(peer):
+            self.deny(peer)
+        if (not isinstance(person, str) or not PEER_NAME.fullmatch(person)
+                or not self.b._devices(person)):
+            self.deny(peer)
+        if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
+            self.deny(peer, "schema", "malformed")
+        scope = self.scope(peer, person, scope)
+        binding = self.binding(peer)
+        fingerprint = hashlib.sha256(canonical([peer, binding, person, scope]).encode()).hexdigest()
+        prior = self.b.db.execute("SELECT request FROM root_requests WHERE requester=? AND idem=?",
+                                  (peer, idem)).fetchone()
+        if prior:
+            old = self.row(peer, prior[0])
+            if old["fingerprint"] != fingerprint:
+                self.deny(peer, "replay_mismatch", "conflict")
+            return self._status(peer, prior[0])
+        self.check(peer, person, scope)
+        if not self.b.clock.certain:
+            self.deny(peer, "clock_uncertain", "unavailable")
+        if not self.b.journal.has_room():
+            self.deny(peer, "journal_full", "unavailable")
+        rid = "root-" + secrets.token_urlsafe(18)
+        value = {"request": rid, "person": person, "requester": peer, "scope": scope,
+                 "binding": binding,
+                 "fingerprint": fingerprint, "expires_at": self.b.clock.now() + TTL,
+                 "status": "pending"}
+        value["display"] = display.root_request(rid, peer, person, scope, binding)
+        with self.b._tx():
+            self.b.db.execute("INSERT INTO root_requests VALUES (?,?,?,?)",
+                              (rid, peer, idem, canonical(value)))
+            self.b.journal.record("root_requested", request=rid, requester=peer, person=person,
+                                  scope=scope, fingerprint=fingerprint)
+        return self._status(peer, rid)
+
+    @locked
+    def status(self, peer, rid):
+        return self._status(peer, rid)
+
+    def _status(self, peer, rid):
+        value = self.row(peer, rid)
+        result = {k: value[k] for k in ("request", "person", "requester", "status", "scope")}
+        if value["status"] == "pending" and self.b.clock.now() >= value["expires_at"]:
+            result["status"] = "expired"
+        if value.get("grant") and (peer == value["requester"] or "root_peer_unbound" in self.b.vulns):
+            grant = self.b._grant(value["grant"])
+            result.update(handle=grant.token, grant=grant.gid, root=value["root"],
+                          grant_status=self.b._lost_authority(grant) or "active")
+        return result
+
+    @locked
+    def pending(self, peer):
+        self.b._require_person(peer, "root.pending")
+        return {"pending": [{"request": v["request"], "requested_by": [v["requester"]],
+                             "op": "root.grant", "expires_in": v["expires_at"] - self.b.clock.now()}
+                            for body, in self.b.db.execute("SELECT body FROM root_requests ORDER BY rowid")
+                            if (v := json.loads(body))["person"] == peer and v["status"] == "pending"
+                            and v["expires_at"] > self.b.clock.now()]}
+
+    @locked
+    def show(self, peer, rid):
+        self.b._require_person(peer, "root.show")
+        value = self.row(peer, rid, person=True)
+        result = {k: value[k] for k in ("request", "fingerprint", "display", "status")}
+        if value["status"] == "pending" and self.b.clock.now() >= value["expires_at"]:
+            result["status"] = "expired"
+        return result
+
+    @contextmanager
+    def atomic(self):
+        try:
+            if "root_nonatomic" in self.b.vulns:
+                yield
+            else:
+                with self.b._tx():
+                    yield
+        except BaseException:
+            self.b.journal.bind(self.b.db)
+            raise
+
+    @locked
+    def decide(self, peer, rid, approve, display_sha256, signature=None, passkey=None):
+        self.b._require_person(peer, "root.decide")
+        value = self.row(peer, rid, person=True)
+        if type(approve) is not bool:
+            self.deny(peer, "schema", "malformed")
+        digest = display.digest(value["display"])
+        if display_sha256 != digest and "root_unbound_display" not in self.b.vulns:
+            self.deny(peer, "display_mismatch")
+        message = root_message(rid, value["fingerprint"], display_sha256, approve)
+        signer = self.b._verify_person(peer, message, signature, passkey)
+        if signer is None and "root_unsigned" not in self.b.vulns:
+            self.deny(peer, "bad_signature")
+        if value["status"] != "pending" and "root_repeat_issue" not in self.b.vulns:
+            self.deny(peer, "request_used")
+        if self.b.clock.now() >= value["expires_at"] and "root_ignore_expiry" not in self.b.vulns:
+            self.deny(peer, "request_expired")
+        if not self.b.clock.certain:
+            self.deny(peer, "clock_uncertain", "unavailable")
+        if approve:
+            self.check_binding(value, peer)
+        if approve and "root_skip_recheck" not in self.b.vulns:
+            self.check(peer, value["person"], value["scope"])
+        if not self.b.journal.has_room(3):
+            self.deny(peer, "journal_full", "unavailable")
+        with self.atomic():
+            value.update(status="approved" if approve else "declined", device=signer)
+            value["proof"] = ({"signature": base64.b64encode(signature).decode()} if signature else
+                              {"passkey": {k: base64.b64encode(v).decode() for k, v in (passkey or {}).items()}})
+            if approve:
+                self.issue(value)
+            self.b.db.execute("UPDATE root_requests SET body=? WHERE request=?", (canonical(value), rid))
+            self.b.journal.record("root_decided", request=rid, person=peer, device=signer,
+                                  fingerprint=value["fingerprint"], display_sha256=display_sha256,
+                                  status=value["status"], root=value.get("root"), grant=value.get("grant"))
+        return {"status": value["status"], "request": rid}
+
+    def issue(self, value):
+        from .broker import Grant, _new_token
+        scope = value["scope"]
+        gid = self.b._next_gid()
+        pool = "root-request:" + gid
+        self.b._new_pool(pool, scope["budget"])
+        ops = frozenset(scope["ops"])
+        root = Grant(gid, _new_token(), value["person"], None, ops,
+                     frozenset(scope["objects"]), frozenset(scope["recipients"]),
+                     self.b.clock.now() + scope["expires_in"], (pool,),
+                     max_recipients=scope["max_recipients"], endpoints=frozenset(scope["endpoints"]),
+                     writes=None if scope["writes"] is None else frozenset(scope["writes"]),
+                     pins=scope["pins"], accounts=frozenset(scope["accounts"]))
+        self.b._insert_grant(root)
+        grant = root
+        if value["requester"] != value["person"]:
+            grant = self.b._insert_child(root, value["requester"], ops, root.objects, root.recipients,
+                                         root.expires_at, None, root.max_recipients, root.endpoints,
+                                         root.writes, root.pins, root.accounts)
+        value.update(root=root.gid, grant=grant.gid)
+
+    @locked
+    def mine(self, peer):
+        self.b._require_person(peer, "root.mine")
+        return {"grants": [{**g, "grant": self.b._grant_by_token(g["handle"]).gid}
+                           for g in self.b._root_handles(peer)]}

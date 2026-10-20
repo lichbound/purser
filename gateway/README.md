@@ -8,6 +8,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 
 | Phase | State |
 |---|---|
+| Gateway 36. Person-signed roots | **Done 2026-10-20.** 885 tests pass. D28 phase 4 begins: bounded requests, exact signed scope, atomic owner/client issuance, shared budgets, device grant views and signed revocation. Explicit configured cutover closes operator issuance. See [the report](reports/gateway-36-signed-roots.md) |
 | 0. Setup | **Done 2026-10-15.** Smoke test passes under WSL2 (kernel 6.18, Ubuntu 24.04, bubblewrap 0.9.0, unprivileged user). The unconfined control is caught |
 | 1. Model | **Done 2026-10-15.** 58 tests pass, with all four vulnerable controls caught and five planted bugs caught. See [the phase 1 report](reports/phase-1.md) |
 | 2. Processes | **Done 2026-10-15.** 91 tests pass. Five sandboxed hostile peers can't break out; T1, T3, and T7 hold across processes, and each control is caught. See [the phase 2 report](reports/phase-2.md) |
@@ -53,6 +54,15 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
 
 ## Accounts (D30)
+
+For person-signed roots, the operator explicitly sets `root_request_caps` in
+`service.json`; see [the exact protocol](protocol.md#person-signed-root-requests-d28-step-36).
+Before configuration, status labels root authority `interim`. After cutover,
+operator `root issue` and `root invite` refuse, even if caps are later removed.
+Existing grants keep their expiry/revocation rules. The root CLI examples below
+apply only before cutover. In signed mode, use the SDK's `request_root`, approve
+on the [person's device](device/README.md), then explicitly adopt the issued handle
+or invite a client through that person's signed root. No live caps are chosen here.
 
 Credentials stay in [Locker](locker/README.md). The operator manages accounts with
 `purser-admin`; the Accounts pane observes their policy, budget, status and health.

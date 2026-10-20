@@ -87,6 +87,14 @@ def person_challenge(peer: str, nonce: str, action: str, target: str) -> bytes:
     return hashlib.sha256(message).digest()
 
 
+def root_challenge(request: str, fingerprint: str, display_text: str, approve: bool):
+    digest = hashlib.sha256(display_text.encode()).hexdigest()
+    message = b"purser-root-v1\n" + json.dumps(
+        [request, fingerprint, digest, "approve" if approve else "decline"],
+        separators=(",", ":")).encode()
+    return hashlib.sha256(message).digest(), digest
+
+
 def connect(host: str, port: int, cert_pem: str):
     """TLS to the gateway, trusting only its pinned certificate."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -204,6 +212,15 @@ async function list() {
     d.onclick = () => show(p.approval); view.append(d);
   }
   view.append(await devices());
+  const mine = await (await fetch('/grants')).json();
+  if (mine.grants.length) view.append(el('h2', 'Your grants'));
+  for (const g of mine.grants) {
+    const row = el('div', '', 'item');
+    row.append(el('strong', g.grant), el('pre', JSON.stringify(g.bounds, null, 2)));
+    const stop = el('button', 'Revoke with Touch ID');
+    stop.onclick = () => act('revoke_root', g.grant);
+    row.append(stop); view.append(row);
+  }
 }
 
 async function devices() {
@@ -323,6 +340,7 @@ class Device:
         self.port = port
         self.shown: dict[str, dict] = {}  # approval id -> exactly what the page displayed
         self.actions: dict[str, dict] = {}  # nonce -> the action the page displayed
+        self.approval_handles: dict[str, str] = {}
         self.enrolled = threading.Event()
         self.enrollment: dict = {}
         self.gateway = Gateway(self.state) if "session_key" in self.state else None
@@ -334,19 +352,45 @@ class Device:
         if path == "/info":
             return 200, {"person": self.state.get("person", "you")}
         if path == "/pending":
-            r = self.gateway.call("approval.pending", self.gateway.handle)
-            return 200, {"person": self.state["peer"], "pending": r.get("result", {}).get("pending", [])}
+            handles = self.state.get("handles", [])
+            pending = []
+            for handle in handles:
+                r = self.gateway.call("approval.pending", handle["handle"])
+                found = r.get("result", {}).get("pending", [])
+                self.approval_handles.update({p["approval"]: handle["handle"] for p in found})
+                pending.extend(found)
+            hello = self.gateway.call("hello")
+            if "root_requests" in hello.get("result", {}).get("features", []):
+                roots = self.gateway.call("root.pending")
+                pending.extend({**v, "approval": v["request"]} for v in roots.get("result", {}).get("pending", []))
+            return 200, {"person": self.state["peer"], "pending": pending}
+        if path == "/grants":
+            hello = self.gateway.call("hello")
+            if "root_requests" not in hello.get("result", {}).get("features", []):
+                return 200, {"grants": []}
+            r = self.gateway.call("root.mine")
+            handles = r.get("result", {}).get("grants", [])
+            self.state["handles"] = handles
+            return 200, {"grants": [{"grant": g["grant"], "bounds": {k: v for k, v in g.items()
+                                    if k not in {"handle", "grant"}}} for g in handles]}
         if path == "/approval":
-            r = self.gateway.call("approval.show", self.gateway.handle, approval=q["id"])
+            root = q["id"].startswith("root-")
+            handle = None if root else self.approval_handles.get(q["id"]) or self.gateway.handle
+            r = (self.gateway.call("root.show", request=q["id"]) if root else
+                 self.gateway.call("approval.show", handle, approval=q["id"]))
             if not r.get("ok"):
                 return 400, {"ok": False, "message": str(r.get("error"))}
             self.shown[q["id"]] = r["result"]  # the page shows exactly this
+            self.shown[q["id"]]["root"] = root
+            self.shown[q["id"]]["handle"] = handle
             return 200, {"display": r["result"]["display"]}
         if path == "/challenge":
             rec = self.shown[q["id"]]
             approve = q.get("approve") == "true"
-            challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"],
-                                              rec["display"], approve)
+            if rec.get("root"):
+                challenge, _ = root_challenge(q["id"], rec["fingerprint"], rec["display"], approve)
+            else:
+                challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"], rec["display"], approve)
             return 200, {"challenge": b64url(challenge), "credential_id": self.state["credential_id"]}
         if path == "/devices":
             r = self.gateway.call("device.list")
@@ -371,12 +415,12 @@ class Device:
             return 200, {"ok": True, "message": "Passkey created. Finishing pairing; see the terminal."}
         if path == "/decide":
             rec = self.shown[p["id"]]
-            _, digest = approval_challenge(p["id"], rec["op"], rec["fingerprint"], rec["display"],
-                                           bool(p["approve"]))
-            r = self.gateway.call("approval.decide", self.gateway.handle, approval=p["id"],
-                                  approve=bool(p["approve"]), display_sha256=digest, passkey={
+            digest = hashlib.sha256(rec["display"].encode()).hexdigest()
+            args = dict(approve=p["approve"], display_sha256=digest, passkey={
                                       k: p[k] for k in ("client_data_json", "authenticator_data",
                                                         "signature")})
+            r = (self.gateway.call("root.decide", request=p["id"], **args) if rec.get("root") else
+                 self.gateway.call("approval.decide", rec["handle"], approval=p["id"], **args))
             if r.get("ok"):
                 return 200, {"ok": True, "message": f"Done: {r['result']['status']}."}
             return 200, {"ok": False, "message": f"Refused: {r['error']['reason']}"}
@@ -396,6 +440,8 @@ class Device:
             if res["action"] == "revoke_device":
                 return 200, {"ok": True, "message": f"Removed {res['target']}. "
                              f"Unused approvals it gave, now void: {res['voided']}."}
+            if res["action"] == "revoke_root":
+                return 200, {"ok": True, "message": f"Revoked {res['target']} and its delegates."}
             return 200, {"ok": True, "message": "Recovery cancelled."}
         return 404, {"ok": False, "message": "not found"}
 

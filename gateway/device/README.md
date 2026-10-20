@@ -1,5 +1,14 @@
 # Approving from your own device: the Mac passkey demo
 
+The helper also handles **person-signed root requests** (D28, step 36). In signed
+mode a fresh paired device needs no effect grant to review a root request. The
+same page shows its exact client identity, scope, named accounts, lifetime and
+shared external-effect budget, then Touch ID signs that text. “Your grants” lists
+live owner roots with a signed revoke action; their delegates lose authority too.
+The helper refreshes handles from the gateway, so a first grant is usable without
+pairing again. Root requests use a separate signature domain from effect approvals.
+The page polls; macOS notifications remain a later phase-4 slice.
+
 The person's approval key becomes a **passkey** on their Mac. Approving asks for Touch ID, and the private key never leaves the device. The gateway runs on the Windows PC (in WSL); the Mac reaches it over the local network with TLS, pinned to the gateway's certificate.
 
 | File | Runs on | What it does |

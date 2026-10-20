@@ -61,12 +61,13 @@ from .journal import Journal
 from . import migrations
 from . import locker as credential_store
 from . import accounts as account_store
+from . import root_requests
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | frozenset({
+VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -135,7 +136,7 @@ INVITE_MAX = 3600.0  # and at most
 # Actions a person signs on one of their active devices. The target is "" for
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
 # revoke_device, and a recovery ID for cancel_recovery.
-PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery"}
+PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root"}
 
 # Effects a person can approve: (required args, optional args, operation the requester must hold).
 APPROVABLE = {
@@ -296,6 +297,7 @@ class Broker:
             self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
         self.accounts = account_store.Registry(self)
+        self.root_requests = root_requests.Requests(self)
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
@@ -617,6 +619,10 @@ class Broker:
                 "display": self._action_display(peer, action, target), "expires_in": ACTION_TTL}
 
     def _check_action_target(self, peer: str, action: str, target: str, op: str) -> None:
+        if action == "revoke_root":
+            row = self.db.execute("SELECT holder,parent,revoked FROM grants WHERE gid=?", (target,)).fetchone()
+            if row is None or row[0] != peer or row[1] is not None or row[2]:
+                self._deny("denied", "unknown_root", peer=peer, op=op)
         if action == "pair" and target != "":
             self._deny("malformed", "schema", peer=peer, op=op)
         if action == "replace_key":
@@ -636,6 +642,8 @@ class Broker:
                 self._deny("denied", "unknown_recovery", peer=peer, op=op)
 
     def _action_display(self, peer: str, action: str, target: str) -> str:
+        if action == "revoke_root":
+            return f"Revoke root grant {target} for {peer}? Every delegate loses its authority. Held effects remain held."
         if action == "pair":
             return f"Add a new device for {peer}? A pairing code will be shown here."
         if action == "replace_key":
@@ -660,7 +668,7 @@ class Broker:
         if row is None or row[0] != peer:
             self._deny("denied", "unknown_action", peer=peer, op=op)
         _, action, target, expires_at, used = row
-        if "unsigned_person_action" in self.vulns:
+        if "unsigned_person_action" in self.vulns or (action == "revoke_root" and "root_unsigned_revoke" in self.vulns):
             active = self._devices(peer)
             signer = active[0]["device"] if active else None
         else:
@@ -685,6 +693,9 @@ class Broker:
             elif action == "revoke_device":
                 self._set_device_status(target, "revoked")
                 result["voided"] = self._void_decided_by({target})
+            elif action == "revoke_root":
+                self.db.execute("UPDATE grants SET revoked=1 WHERE gid=?", (target,))
+                self.journal.record("revoke", protected=True, grant=target, by=peer, device=signer)
             else:
                 self.db.execute("UPDATE recoveries SET status = 'cancelled', closed_by = ? "
                                 "WHERE rid = ?", (signer, target))
@@ -767,6 +778,9 @@ class Broker:
     @_locked
     def root_handles(self, peer: str) -> list[dict]:
         """The live root grants a person holds, for their paired device."""
+        return self._root_handles(peer)
+
+    def _root_handles(self, peer: str) -> list[dict]:
         rows = self.db.execute("SELECT * FROM grants WHERE holder = ? AND parent IS NULL",
                                (peer,)).fetchall()
         out = []

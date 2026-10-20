@@ -45,7 +45,8 @@ VULNERABILITIES = frozenset({
 FEATURE_OF = {"status.get#idem": "status_by_idem", "handle.tree": "lineage_view",
               "effects.list": "lineage_view", "approval.status": "approval_status",
               "obj.write#idem": "write_idem", "handle.derive#idem": "command_idem",
-              "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem", "accounts": "accounts"}
+              "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem", "accounts": "accounts",
+              "root.request": "root_requests"}
 _ID_PART = re.compile(r"[A-Za-z0-9._-]{1,80}")
 STATUSES = {"accepted", "failed", "uncertain", "cancelled"}
 
@@ -309,6 +310,15 @@ class Client:
             raise Unsupported(f"the gateway doesn't advertise {feature!r}; {key} wasn't sent")
 
     # ---- authority -------------------------------------------------------
+
+    def request_root(self, person: str, scope: dict, *, idem: str) -> dict:
+        """Ask for new authority; no handle or effect exists until a person signs."""
+        self._need("root.request")
+        return self.call("root.request", person=person, scope=scope, idem=_require_id(idem))
+
+    def root_status(self, request: str) -> dict:
+        self._need("root.request")
+        return self.call("root.status", request=request)
 
     def describe(self, handle: str | None = None) -> dict:
         return self.call("handle.describe", self._handle(handle))

@@ -150,12 +150,17 @@ def _accounts(db):
             db.execute("UPDATE http_exchanges SET account=? WHERE decision=?", (name, did))
 
 
+def _root_requests(db: sqlite3.Connection) -> None:
+    db.execute("CREATE TABLE IF NOT EXISTS root_requests(request TEXT PRIMARY KEY, requester TEXT NOT NULL, idem TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(requester,idem))")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
     (2, "idempotency windows (D29, step 28)", _idempotency_windows),
     (3, "envelope-encrypted credential versions (D30, step 34)", _locker),
     (4, "account registry and grant account scope (D30, step 35)", _accounts),
+    (5, "person-signed root requests (D28, step 36)", _root_requests),
 ]
 LATEST = MIGRATIONS[-1][0]
 

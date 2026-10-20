@@ -61,6 +61,22 @@ A person's own operations (deciding approvals, devices) aren't here: they need t
 
 Bosun keeps its own client for now (D27).
 
+## Requesting new authority (D28)
+
+In a service advertising `root_requests`, an enrolled client can call
+`client.request_root("matt", scope, idem="report:authority")` without presenting
+an existing handle. The gateway's person device displays and signs the exact
+scope. Poll `client.root_status(request_id)`; only that same enrolled client can
+retrieve its issued handle. The SDK does not replace `client.handle` or persist
+it automatically. The caller explicitly adopts it after approval.
+
+`scope` requires `ops`, `expires_in` and a finite integer `budget`; optional
+`objects`, `writes`, `pins`, `recipients`, `max_recipients`, `endpoints`, `accounts`
+have the usual grant meanings. The budget is one shared external-effect pool,
+bounded by each requested kind's configured cap. Reads/document writes do not
+spend it. Renewal requires another request and another person signature. Repeating
+an ID returns the original request, including after expiry/revocation.
+
 ## The MCP server
 
 [`purser_mcp`](purser_mcp/README.md) is one Purser agent as an MCP server (D29), built on this SDK: any MCP client (Claude Code, Claude Desktop) acts through Purser with ordinary tool calls.

@@ -151,6 +151,77 @@ is an encrypted username/password pair; neither is public account metadata.
   cached replies are redacted with all of them, including intermediate retries.
   Pre-Locker uncertain requests without reliable version metadata stay held.
 
+## Person-signed root requests (D28, step 36)
+
+These authenticated wire operations use **no handle**. They do not widen an
+existing grant or use the effect-approval signing domain. Services advertise
+`root_requests` after explicit cutover; labs retain their trusted root issuance.
+
+| Operation | Args | Result |
+|---|---|---|
+| `root.request` | `{person, scope, idem}` | `{request, person, requester, status, scope}`; after issuance also the requesting client's `handle`, `grant`, `root`, `grant_status` |
+| `root.status` | `{request}` | Same result; metadata for the requester or named person, handle only for the original requesting identity |
+| `root.pending` | `{}` | Person only: `{pending: [{request, op: "root.grant", requested_by: [client], expires_in}]}` |
+| `root.show` | `{request}` | Named person only: `{request, fingerprint, display, status}` |
+| `root.decide` | `{request, approve: bool, display_sha256, signature? | passkey?}` | Named person only: `{request, status: "approved" | "declined"}` |
+| `root.mine` | `{}` | Person only: `{grants: [{grant, handle, ...bounds}]}` for their live owner roots; handles never enter the operator view |
+
+`scope` requires `ops`, `expires_in` and finite integer `budget` (0 through the
+maximum SQLite integer). Optional `objects`, `recipients`, `endpoints`, `accounts`
+are lists (default empty); `writes` is a subset or null (all listed objects),
+`pins` maps object IDs to positive versions, and `max_recipients` is null or
+1–200. Lists allow at most 200 entries. Addresses are canonicalized. The maximum
+lifetime is seven days, and configured caps can narrow it further. The lifetime
+starts at successful signature/issuance. `budget` is one shared external-effect
+pool; reads/document writes retain their existing object/version scopes and do
+not spend this pool. For mixed send/HTTP requests it must satisfy **both** caps.
+
+A request expires after 300 seconds. Its fingerprint is SHA-256 of canonical
+JSON `[requester, client_binding, person, normalized_scope]` (sorted keys, compact
+separators, ASCII escapes). Agent binding is `session:` plus the SHA-256 of its
+enrolled public key; persons bind to the person identity. Trusted local lab peers
+use `local`. Replacing/revoking an agent session invalidates collection and pending
+issuance (`requester_changed`). Each `(requester, idem)` is durable and single-use;
+changed content is `conflict/replay_mismatch`. A consumed decision is
+`denied/request_used`, expiry `request_expired`, a different display
+`display_mismatch`, and invalid proof `bad_signature`. Unknown requests and
+requests outside the caller's access both return `unknown_request`.
+
+The signed bytes are `purser-root-v1\n` followed by compact JSON
+`[request, fingerprint, display_sha256, "approve" | "decline"]`. Ed25519 signs
+those bytes. A passkey asserts their SHA-256 using existing RP/origin and user
+verification checks. The gateway validates the exact display digest, named
+person's active device, request expiry, certain clock, current account eligibility,
+current caps and original client identity. Issuance and decision consumption are
+one transaction. A different requesting client gets a child under the person's
+root with the same signed bounds and shared pool. No new operation is added.
+The recorded public signature/assertion, device, fingerprint and display digest
+establish origin. Replays return the same grant, including when it is expired or
+revoked; `grant_status` reports that loss of authority.
+
+`person.challenge`/`person.act` also support `action: "revoke_root"`, with the
+owner's root grant ID as `target`. The existing one-use signed nonce flow revokes
+that whole tree. Held effects and spent budgets are unchanged. The person helper
+lists new requests and live grants and signs both decisions and revocation; it
+polls, with macOS notifications left to a later slice.
+
+**Explicit cutover:** `service.json` accepts `root_request_caps`, either null or:
+
+```json
+{"ops":["read","write","send","http","derive"],"max_seconds":3600,"budgets":{"send":5,"http":20}}
+```
+
+These numbers are an example, not defaults. `budgets` must specify each send/HTTP
+kind in `ops`, no others. With no caps and no previous cutover the service reports
+interim mode. Configuring caps sets a durable `signed_roots` latch and refuses
+operator `root.issue`/`root.invite` with `person_signature_required`. Removing caps
+later disables new requests (`root_requests_disabled`) but never reopens those
+operator operations. Existing grants retain expiry/revocation behavior. Status
+adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
+`view.approvals` includes root requests under `op: "root.grant"`, and the pane
+observes them without signing controls. Person accounts remain interim operator
+management pending another phase-4 slice.
+
 ## The mail tool
 
 Agents never supply a raw message. The broker composes it from the structured fields, so the recipients it authorized are the only ones the message can reach. A `raw` field is rejected as `unknown_field`.
@@ -350,7 +421,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 
 ## Operator socket (service mode, D28)
 
-`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; see [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
+`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`, `root_request_caps`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; see [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
 
 **In the background (phase 3):**
 - **Settling:** at start and every `settle_seconds`, the service runs `reconcile` as the operator's command does.
@@ -368,9 +439,9 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
 | `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
-| `root.issue` | as `issue_root` | `{"grant": id}`. **Interim** until person-signed grants (D28, phase 4). The handle never leaves the gateway |
+| `root.issue` | as `issue_root` | `{"grant": id}`. **Interim only before configured signed-root cutover**; refused afterward. The handle never leaves the gateway |
 | `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools", "accounts"}]}` |
-| `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Interim |
+| `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Refused after signed-root cutover |
 | `root.revoke` | `{"grant"}` | Revokes a root grant and everything under it; journaled as a `revoke` `by: "operator"` |
 | `view.journal` | `{"after"?: seq, "limit"?: n}` | `{"entries": [{"seq", ...entry}], "last", "more"}`: entries after `after` (default 0), at most `limit` (default 200, up to 500) |
 | `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "accounts", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
@@ -466,6 +537,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 2 | `http_credentials.idem_window` and `http_exchanges.sent_at` (D29), where step 28's own open didn't add them |
 | 3 | Locker: wrapped data key and encrypted credential versions; exchange credential reference/version for redaction; overwrite retired plaintext HTTP values |
 | 4 | Accounts and shared pools; grant account scope; effect-account associations; all transmitted credential versions for reply redaction |
+| 5 | Person-signed root requests and durable request replay/proof records (D28) |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 
