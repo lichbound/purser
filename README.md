@@ -42,7 +42,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - A Windows forwarder for 8753, and pairing the Mac with the service (`purser-admin pair open matt`, or the pane's button), so approvals work on the service.
 >   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename; committing `.mcp.json`.
 > - **Next session:**
->   1. D30, step 34: the Locker. First prove the Windows TPM helper works from WSL, then encrypted, versioned credentials, and import `icloud.json`. Then step 35: the account registry.
+>   1. **D30 steps 34–35, the Locker and the account registry, are handed to ChatGPT** ([brief](docs/purser-chatgpt-prompt-34.md)). It's the first gateway work outside Claude: the brief carries the invariants, the discipline, and the choices D30 left open. Claude stays out of `gateway/` until it's handed back, then reviews: isolated suite, the invariants, and independent planted bugs.
 >   2. The real two-machine report on the service: `bosun.service_setup`, then `bosun.easy --service ~/.purser/service`, with the 8753 forwarder and the Mac paired.
 >   2. D28 phase 4: person-signed root grants (D28's caps: 7 days, fresh approval to renew), "the bridge" person pane on the Mac, and notifications; `issue_root` refused in service mode.
 >   3. Then a frozen version for outside review.
