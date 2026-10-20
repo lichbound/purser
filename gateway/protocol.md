@@ -390,8 +390,24 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 |---|---|
 | 1 | Baseline tables as of step 27, created where missing (a step 24 database gains `mail_evidence`) |
 | 2 | `http_credentials.idem_window` and `http_exchanges.sent_at` (D29), where step 28's own open didn't add them |
+| 3 | Locker: wrapped data key and encrypted credential versions; exchange credential reference/version for redaction; overwrite retired plaintext HTTP values |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
+
+**Locker (D30, step 34).** Service settings accept `locker: "tpm" | "file"`;
+the default is `tpm`, and lab services explicitly choose `file`. `status.locker`
+is `{backend, available, reason}` (`reason: "locker_locked"` when unavailable).
+No key or credential is returned. Effects needing credentials refuse with
+`locker_locked`, `credential_revoked`, `credential_missing`, or
+`credential_changed` (rotation during setup); no authority is reissued. Checks run
+at admission, commit and after connecting. Reconciliation stays uncertain when
+its credential is unavailable. Retired versions can redact, never authenticate.
+
+Migration 3's intentional exception to additions-only is the retired plaintext
+column: equal-length zeros under SQLite `secure_delete`, followed by checkpoint
+and vacuum of the active database. Pre-upgrade backups retain plaintext; Purser
+never deletes them. See [Locker operations](locker/README.md) for build, restore
+scope, file-key custody and operator handling of old copies.
 
 | Point | What is durable when it's reached |
 |---|---|

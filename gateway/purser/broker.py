@@ -59,12 +59,13 @@ from .webauthn import check_assertion
 from .clock import ElapsedClock, VirtualClock
 from .journal import Journal
 from . import migrations
+from . import locker as credential_store
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = frozenset({
+VULNERABILITIES = credential_store.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -258,6 +259,7 @@ class Broker:
         db_path: str | Path = ":memory:",
         adapters: Mapping[str, Any] | None = None,
         http_client: http_tool.HttpClient | None = None,
+        locker_backend=None,
     ) -> None:
         vulns = frozenset(vulnerabilities)
         if unknown := vulns - VULNERABILITIES:
@@ -280,7 +282,14 @@ class Broker:
         self._writing: set[str] = set()  # objects with a write between intent and publish
         self.db = sqlite3.connect(str(db_path), isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA synchronous=FULL")
-        self.schema = migrations.migrate(self.db, db_path, vulns)  # versioned (step 33)
+        backend = locker_backend or credential_store.lab_backend(db_path, vulns)
+        self.schema = migrations.migrate(self.db, db_path, vulns, locker_backend=backend)
+        self.locker = credential_store.Locker(self.db, backend, vulns)
+        if any(m["version"] == 3 for m in self.schema["applied"]):
+            # Remove retired plaintext from free pages of the active database.
+            # Backups and storage-device snapshots remain the operator's concern.
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.db.execute("VACUUM")
         if self._meta("instance") is None:  # this state database's own name, made once
             self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
@@ -1443,13 +1452,34 @@ class Broker:
         with self.lock, self._tx():
             self.db.execute("INSERT OR REPLACE INTO http_credentials (origin, header, value, "
                             "idempotent, idem_window) VALUES (?, ?, ?, ?, ?)",
-                            (origin, header, value, int(idempotent),
+                            (origin, header, "", int(idempotent),
                              None if window is None else float(window)))
+            self.locker.rotate("http:" + origin, value)
+            if "locker_log_credential" in self.vulns:
+                self.journal.record("credential", value=value)
 
     def _credential(self, origin: str) -> http_tool.Credential | None:
         row = self.db.execute("SELECT header, value, idempotent, idem_window FROM http_credentials "
                               "WHERE origin = ?", (origin,)).fetchone()
-        return None if row is None else http_tool.Credential(row[0], row[1], bool(row[2]), row[3])
+        if row is None:
+            return None
+        ref = "http:" + origin
+        return http_tool.Credential(row[0], self.locker.read(ref), bool(row[2]), row[3],
+                                    ref, self.locker.metadata(ref)["version"])
+
+    def _credential_guard(self, origin, version=None):
+        ref = "http:" + origin
+        if self.locker.metadata(ref) is None:
+            return None
+        try:
+            self.locker.check(ref, version)
+        except credential_store.Locked as exc:
+            return exc.reason
+        return None
+
+    @_locked
+    def revoke_http_credential(self, origin):
+        self.locker.revoke("http:" + origin)
 
     def _idempotency_key(self, did: str) -> str:
         """Unique across gateways: decision IDs restart with every new state database,
@@ -1482,8 +1512,11 @@ class Broker:
         """
         if not hasattr(self.receiver, "find_mail"):
             return None
-        with self._unlocked():
-            copies = self.receiver.find_mail(evidence["message_id"])
+        try:
+            with self._unlocked():
+                copies = self.receiver.find_mail(evidence["message_id"])
+        except credential_store.Locked:
+            return None
         if copies is None:
             return None
         if any("evidence_unchecked" in self.vulns
@@ -1494,11 +1527,11 @@ class Broker:
         return None
 
     def _http_exchange(self, did: str) -> dict | None:
-        row = self.db.execute("SELECT request, response, sent_at FROM http_exchanges "
+        row = self.db.execute("SELECT request, response, sent_at, credential_ref, credential_version FROM http_exchanges "
                               "WHERE decision = ?", (did,)).fetchone()
         return None if row is None else {"request": json.loads(row[0]),
                                          "response": json.loads(row[1]) if row[1] else None,
-                                         "sent_at": row[2]}
+                                         "sent_at": row[2], "credential_ref": row[3], "credential_version": row[4]}
 
     def _http_result(self, got: dict, origin: str, sent: http_tool.Credential | None) -> dict:
         """What the agent sees, redacted with the credential this exchange carried.
@@ -1516,7 +1549,10 @@ class Broker:
         r = exchange["request"]
         req = http_tool.parse_request(r["method"], r["url"], r["headers"],
                                       base64.b64decode(r["body"]))
-        cred = self._credential(req.origin)
+        try:
+            cred = self._credential(req.origin)
+        except credential_store.Locked:
+            return None
         if cred is None or not cred.idempotent:
             return None  # a resend could do it twice: stay uncertain
         # The origin keeps the key only so long (D29). Ending a resend's
@@ -1532,12 +1568,32 @@ class Broker:
         if "reconcile_unauthorized" not in self.vulns and self._authority_lost(did):
             return None
         try:
+            if hasattr(self.http, "transmit"):
+                with self._unlocked():
+                    conn = self.http.connect(req)
+                if (self._credential_guard(req.origin, cred.version)
+                        or ("reconcile_unauthorized" not in self.vulns and self._authority_lost(did))
+                        or (cred.window is not None and "resend_after_window" not in self.vulns
+                            and (not self.clock.certain or self.clock.now() - exchange["sent_at"] >= cred.window))):
+                    conn.close()
+                    return None
+                wait = self.http.transmit(conn, req, self._credential(req.origin), self._idempotency_key(did))
+            else:
+                wait = self.http.send(req, cred, self._idempotency_key(did))
             with self._unlocked():
-                got = self.http.send(req, cred, self._idempotency_key(did))()
-        except (Rejected, LostAck):
+                got = wait()
+        except (Rejected, LostAck, credential_store.Locked):
             return None
         if self._send_status(did) != "uncertain" and "settle_twice" not in self.vulns:
             return None  # settled by another reconciler while this one waited
+        if exchange.get("credential_ref") and "redact_current_credential" not in self.vulns:
+            try:
+                previous = self.locker.read(exchange["credential_ref"], exchange["credential_version"], redaction=True)
+            except credential_store.Locked:
+                return None  # Cannot safely publish an answer without its original redaction key.
+            got = {**got, "body": http_tool.redact(got["body"], previous),
+                   "headers": {k: http_tool.redact(v.encode(), previous).decode("latin-1")
+                               for k, v in got["headers"].items()}}
         result = self._http_result(got, req.origin, cred)
         self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
                         (json.dumps(result), did))
@@ -1571,6 +1627,10 @@ class Broker:
                                  peer, "http.send", grant)
         fingerprint = req.fingerprint()
         seen: dict = {}
+        metadata = self.locker.metadata("http:" + req.origin)
+        expected_version = metadata["version"] if metadata else None
+        def validate_credential():
+            return self._credential_guard(req.origin, expected_version)
 
         def prepare(did: str):
             seen["did"] = did
@@ -1578,18 +1638,23 @@ class Broker:
                             "VALUES (?, ?, NULL, ?)", (did, json.dumps(
                                 {**req.summary(), "headers": req.headers,
                                  "body": base64.b64encode(req.body).decode()}), self.clock.now()))
-            seen["cred"] = cred = self._credential(req.origin)
+            if metadata:
+                self.db.execute("UPDATE http_exchanges SET credential_ref=?, credential_version=? WHERE decision=?",
+                                ("http:" + req.origin, expected_version, did))
+            def credential():
+                seen["cred"] = self._credential(req.origin)
+                return seen["cred"]
             if not hasattr(self.http, "transmit"):  # a client with only send(): one phase
 
                 def handoff():
-                    wait = self.http.send(req, cred, self._idempotency_key(did))
+                    wait = self.http.send(req, credential(), self._idempotency_key(did))
 
                     def waiter():
                         seen["got"] = wait()
                     return waiter
                 return handoff
             return _Staged(lambda: self.http.connect(req),
-                           lambda conn: self.http.transmit(conn, req, cred, self._idempotency_key(did)),
+                           lambda conn: self.http.transmit(conn, req, credential(), self._idempotency_key(did)),
                            lambda got: seen.__setitem__("got", got))
 
         attempt = Attempt("send", peer, grant, req.url)
@@ -1597,14 +1662,14 @@ class Broker:
             if not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
                 self._deny("denied", "out_of_scope", peer=peer, op="http.send", grant=grant.gid)
             status = self._dispatch(peer, grant, idem, fingerprint, attempt,
-                                    record={"http": req.summary()}, prepare=prepare)
+                                    record={"http": req.summary()}, prepare=prepare, validate=validate_credential)
         else:
             use = self._use_approval(peer, grant, approval, "http.send", fingerprint)
             status = self._dispatch(peer, use.approver, idem, fingerprint,
                                     Attempt("send", peer, use.approver, req.url),
                                     record={"http": req.summary(), **use.extra},
                                     prepare=prepare, also_live=grant, admit=use.still_usable,
-                                    in_tx=use.mark_used)
+                                    in_tx=use.mark_used, validate=validate_credential)
         if "got" in seen:
             response = self._http_result(seen["got"], req.origin, seen["cred"])
             self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
@@ -1965,6 +2030,9 @@ class Broker:
     def _send_mail(self, peer: str, grant: Grant, req: mail.MailRequest, idem: str, *,
                    also_live: Grant | None = None, admit=None, in_tx=None, extra=None) -> str:
         naive = "naive_mail" in self.vulns
+        ref = getattr(self.receiver, "credential_ref", None)
+        metadata = self.locker.metadata(ref) if ref else None
+        version = metadata["version"] if metadata else None
 
         def prepare(did: str) -> Callable[[], None]:
             if naive:
@@ -2005,13 +2073,24 @@ class Broker:
             Attempt("send", peer, grant, ",".join(sorted(req.recipients))),
             record={"op": "mail.send", "mail": req.summary(), **(extra or {})},
             prepare=prepare, kind="mail", also_live=also_live, admit=admit, in_tx=in_tx,
+            validate=lambda: self._mail_credential_guard(version),
         )
+
+    def _mail_credential_guard(self, version=None):
+        ref = getattr(self.receiver, "credential_ref", None)
+        if ref is not None:
+            try:
+                self.locker.check(ref, version)
+            except credential_store.Locked as exc:
+                return exc.reason
+        return None
 
     def _dispatch(self, peer: str, grant: Grant, idem: str, fingerprint: str, attempt: Attempt,
                   record: dict, prepare: Callable[[str], Callable[[], None]],
                   kind: str = "send", also_live: Grant | None = None,
                   admit: Callable[[], None] | None = None,
-                  in_tx: Callable[[], None] | None = None) -> str:
+                  in_tx: Callable[[], None] | None = None,
+                  validate: Callable[[], str | None] | None = None) -> str:
         """The commit path shared by every external effect.
 
         Admit, pause point, recheck, reserve every pool and record the durable
@@ -2043,6 +2122,8 @@ class Broker:
         if (prior := self._replayed(key, fingerprint, peer, grant)) is not None:
             return prior
 
+        if validate and (why := validate()):
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
         self._point("send.admitted", attempt)
 
         # A racing copy may have committed while this one was paused.
@@ -2056,6 +2137,8 @@ class Broker:
         pools = [self._pool(pid) for pid in charged]
         if any(p.available() < 1 for p in pools):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
+        if validate and (why := validate()):
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
         if admit is not None:
             admit()
 
@@ -2081,7 +2164,7 @@ class Broker:
             why = "compose_mismatch" if isinstance(e, ComposeMismatch) else "prepare_failed"
             self._resolve_send(did, charged, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid,
-                       detail=f"{type(e).__name__}: {e}")
+                       detail=type(e).__name__)
 
         # A handoff with a `connect` phase (a connection, TLS, a login) sets up
         # first, without the lock: setup can't perform the effect, and a slow
@@ -2095,7 +2178,7 @@ class Broker:
             except Exception as e:
                 # Nothing of the effect was sent: a clean failure.
                 self._resolve_send(did, charged, "failed", reason="connect_failed",
-                                   detail=f"{type(e).__name__}: {e}")
+                                   detail=type(e).__name__)
                 return "failed"
             self._point("send.connected", attempt)
 
@@ -2105,6 +2188,8 @@ class Broker:
         why = None
         if "no_commit_recheck" not in self.vulns:
             why = next((w for g in live if (w := self._lost_authority(g))), None)
+        if validate and "locker_skip_recheck" not in self.vulns:
+            why = why or validate()
         if why:
             if connect is not None:
                 handoff.abort()

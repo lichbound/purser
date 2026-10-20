@@ -52,11 +52,12 @@ from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL
 from .broker_server import BrokerServer, STATE_OPS
 from .smtp import load_config
+from .locker import FileBackend, TpmBackend, Locked
 from .wire import recv_frame, send_frame
 
 DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "ack_timeout": 5.0, "smtp_config": None,
-            "settle_seconds": 60, "health_seconds": 300}  # 0 turns a background loop off
+            "settle_seconds": 60, "health_seconds": 300, "locker": "tpm"}  # loops: 0 disables
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -118,6 +119,8 @@ def load_settings(state: Path, args) -> dict:
         value = getattr(args, key, None)
         if value is not None:
             settings[key] = value
+    if settings["locker"] not in {"file", "tpm"}:
+        raise ValueError("locker must be tpm or explicitly file for a lab")
     return settings
 
 
@@ -132,14 +135,15 @@ class Service:
         tls.load_cert_chain(cert, key)
         self.fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
         smtp = load_config(settings["smtp_config"]) if settings["smtp_config"] else None
+        backend = FileBackend(state, vulns) if settings["locker"] == "file" else TpmBackend(state)
         self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
                                    settings["remote_host"], int(settings["remote_port"]),
                                    self.fingerprint, True, float(settings["http_timeout"]),
-                                   FEATURES, smtp)
+                                   FEATURES, smtp, locker_backend=backend)
         self.started = time.time()
         self.settings = settings
         self.stopping = threading.Event()
-        self.smtp_cfg = smtp
+        self.smtp_cfg = {k: v for k, v in smtp.items() if k != "password"} if smtp else None
         self.settling = {"every": float(settings["settle_seconds"]), "last": None, "settled": 0,
                          "error": None}
         self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
@@ -242,6 +246,7 @@ class Service:
                 "mail": "smtp" if self.settings["smtp_config"] else "none",
                 "journal_entries": len(self.server.journal.entries), **self._counts(),
                 "schema": self.server.broker.schema["to"],
+                "locker": self.server.broker.locker.status(),
                 "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
 
     def _counts(self) -> dict:
@@ -318,7 +323,11 @@ class Service:
         b = self.server.broker
         with b.lock:
             origins = [o for (o,) in b.db.execute("SELECT origin FROM http_credentials ORDER BY origin")]
-        tools = health.check_all(self.smtp_cfg, origins)
+        try:
+            smtp = self.server.receiver.cfg if self.smtp_cfg else None
+            tools = health.check_all(smtp, origins)
+        except Locked:
+            tools = {"locker": {"ok": False, "detail": "locker_locked", "seconds": 0}}
         self.health.update(checked=time.time(), tools=tools)
         return tools
 

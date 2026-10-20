@@ -1,0 +1,8 @@
+{
+  "commit": "699510a58a4930e59404583da303625ef69a93ab",
+  "source_state": "state-step32",
+  "files": {
+    "broker.db": "b66012486d913862584ef58277110cd18e80f4cfb42f0b7a7a4bd2db65e5a110",
+    "handles.json": "819886125b4f838cfa116d47cde9f0e85355514c07050d5ea2de7a7934467041"
+  }
+}

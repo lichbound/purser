@@ -96,10 +96,32 @@ def _idempotency_windows(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE http_exchanges ADD COLUMN sent_at REAL")
 
 
+def _locker(db, backend=None, vulns=()):
+    """3: envelope encryption; overwrite only the explicitly retired secret column."""
+    from .locker import Locker, Locked
+    db.execute("CREATE TABLE IF NOT EXISTS locker_key(id INTEGER PRIMARY KEY CHECK(id=1), backend TEXT NOT NULL, wrapped BLOB NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS locker_credentials(ref TEXT PRIMARY KEY, version INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)")
+    db.execute("CREATE TABLE IF NOT EXISTS credential_versions(ref TEXT NOT NULL, version INTEGER NOT NULL, cipher BLOB NOT NULL, PRIMARY KEY(ref,version))")
+    if "credential_ref" not in _columns(db, "http_exchanges"):
+        db.execute("ALTER TABLE http_exchanges ADD COLUMN credential_ref TEXT")
+    if "credential_version" not in _columns(db, "http_exchanges"):
+        db.execute("ALTER TABLE http_exchanges ADD COLUMN credential_version INTEGER")
+    locker = Locker(db, backend, vulns)
+    rows = db.execute("SELECT origin, value FROM http_credentials").fetchall()
+    if rows and locker.key is None:
+        raise Locked()  # Cannot erase a legacy credential until encryption succeeds.
+    for origin, value in rows:
+        if locker.metadata("http:" + origin) is None:
+            locker.rotate("http:" + origin, value)
+    # secure_delete is enabled by migrate before opening the transaction.
+    db.execute("UPDATE http_credentials SET value=zeroblob(length(CAST(value AS BLOB)))")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
     (2, "idempotency windows (D29, step 28)", _idempotency_windows),
+    (3, "envelope-encrypted credential versions (D30, step 34)", _locker),
 ]
 LATEST = MIGRATIONS[-1][0]
 
@@ -133,7 +155,7 @@ def _backup(db: sqlite3.Connection, path: Path, current: int) -> Path:
     return target
 
 
-def migrate(db: sqlite3.Connection, path: str | Path | None, vulns=(), migrations=None) -> dict:
+def migrate(db: sqlite3.Connection, path: str | Path | None, vulns=(), migrations=None, locker_backend=None) -> dict:
     """Bring the database up to date. Returns what was done; raises NewerSchema."""
     steps = MIGRATIONS if migrations is None else migrations
     latest = steps[-1][0]
@@ -144,6 +166,9 @@ def migrate(db: sqlite3.Connection, path: str | Path | None, vulns=(), migration
     pending = [m for m in steps if m[0] > current]
     if not pending:
         return {"from": current, "to": current, "applied": [], "backup": None}
+    from .locker import lab_backend
+    locker_backend = locker_backend or lab_backend(path, vulns)
+    db.execute("PRAGMA secure_delete=ON")
     backup = None
     existing = path not in (None, ":memory:") and _has_tables(db)
     if existing and "migrate_without_backup" not in vulns:
@@ -151,12 +176,12 @@ def migrate(db: sqlite3.Connection, path: str | Path | None, vulns=(), migration
     applied = []
     for number, what, step in pending:
         if "migrate_without_transaction" in vulns:
-            step(db)
+            step(db, locker_backend, vulns) if step is _locker else step(db)
             db.execute(f"PRAGMA user_version = {int(number)}")
         else:
             db.execute("BEGIN IMMEDIATE")
             try:
-                step(db)
+                step(db, locker_backend, vulns) if step is _locker else step(db)
                 db.execute(f"PRAGMA user_version = {int(number)}")
             except BaseException:
                 db.execute("ROLLBACK")

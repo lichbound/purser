@@ -276,7 +276,7 @@ class BrokerServer:
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
                  certificate_sha256: str | None = None, real_clock: bool = False,
                  http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES,
-                 smtp: dict | None = None):
+                 smtp: dict | None = None, locker_backend=None):
         self.control = control
         self._control_send = threading.Lock()
         # Real mail goes to a mail server; otherwise to the lab's test receiver process.
@@ -290,7 +290,7 @@ class BrokerServer:
                              self.journal, vulnerabilities=vulns, db_path=root / "broker.db",
                              http_client=HttpClient(http_timeout,
                                                     follow_redirects="follow_redirects" in vulns,
-                                                    deadlines=deadlines))
+                                                    deadlines=deadlines), locker_backend=locker_backend)
         # How long each effect may take, from the request reaching the gateway's
         # handoff to its outcome, for clients sizing their own waits (`hello`).
         # Queueing behind the broker's lock comes on top; clients add a margin.
@@ -299,6 +299,8 @@ class BrokerServer:
             "mail.send": self.receiver.effect_seconds if smtp else ack_timeout,
             **({} if smtp else {"dispatch.send": ack_timeout})}
         if smtp:
+            with self.broker._tx():
+                self.receiver.protect(self.broker.locker, "mail:legacy")
             self.broker.mail_from = smtp["from"]
         self.recovered = self.broker.recover()
         for point in POINTS:

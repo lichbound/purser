@@ -10,44 +10,14 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 33 steps and 746 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (339 tests); since slice 8 it can run against the service, on a schedule.
->   - **Real runs on the service (2026-10-19):**
->     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
->     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
->     - Matt confirmed both mails and the item.
->   - **Operating it:**
->     - `purser-admin status`;
->     - `purser-admin watch` (live feed);
->     - `purser-admin pane`, on localhost: Activity, Grants, Effects, Approvals, Agents and Denials, plus settle now, open pairing, emergency stop, and revoke a session;
->     - `journalctl --user -u purser -f`.
-> - **This session (2026-10-19), in order:**
->   - Bosun slice 6.
->   - Steps 25–26: mail evidence (D26) and the SDK (D27).
->   - D28 and step 27: the service.
->   - The slice 7 review.
->   - D29 and steps 28–29: real-API idempotency and MCP.
->   - Real runs with Claude Code and Stripe.
->   - Step 30, D28 phase 2: views, watch, and the pane.
->   - [Step 31](gateway/reports/gateway-31-settling-health-buttons.md), D28 phase 3: settling, health, and the pane's buttons.
->   - [Step 32](gateway/reports/gateway-32-pane-token.md): the pane's token moved from a cookie to a header. Using it showed cookies are shared across localhost ports.
->   - **D30** (the Locker and accounts) and [step 33](gateway/reports/gateway-33-migrations.md): versioned schema migrations, tested on databases saved by steps 24, 27 and 32.
->   - **Bosun slice 9** ([report](Orchestrator/reports/slice-9.md)), built by ChatGPT and approved: versioned migrations for Bosun's ledger, worker and channel databases and its JSON state, tested on state saved by slices 5, 7 and 8. Reviewed with 4 added tests.
->   - **Bosun slice 8** ([report](Orchestrator/reports/slice-8.md)), Bosun on the standing service, built by ChatGPT, reviewed and approved:
->     - operator setup through `purser-admin`, and a client-only coordinator;
->     - scheduled runs with a durable output reservation, and a systemd user timer;
->     - `easy --service`;
->     - 274 tests, isolated against step 32, plus 4 review tests for when outputs may be released.
-> - **Live agents on the service:** `claude-notes` (root `g-1`, about 24 h from 15:00 on 10-19) and `filer` (root `g-3`, 2 h). Both are interim, operator-issued roots.
-> - **Waiting on Matt:**
->   - A Windows forwarder for 8753, and pairing the Mac with the service (`purser-admin pair open matt`, or the pane's button), so approvals work on the service.
->   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename; committing `.mcp.json`.
-> - **Next session:**
->   1. **D30 steps 34–35, the Locker and the account registry, are handed to ChatGPT** ([brief](docs/purser-chatgpt-prompt-34.md)). It's the first gateway work outside Claude: the brief carries the invariants, the discipline, and the choices D30 left open. Claude stays out of `gateway/` until it's handed back, then reviews: isolated suite, the invariants, and independent planted bugs.
->   2. The real two-machine report on the service: `bosun.service_setup`, then `bosun.easy --service ~/.purser/service`, with the 8753 forwarder and the Mac paired.
->   2. D28 phase 4: person-signed root grants (D28's caps: 7 days, fresh approval to renew), "the bridge" person pane on the Mac, and notifications; `issue_root` refused in service mode.
->   3. Then a frozen version for outside review.
+> - **Source state (2026-10-20):** gateway step 34, the Locker, is implemented; schema 3 encrypts credentials and scrubs the active database. Windows TPM wrapping was proved from WSL. See [report](gateway/reports/gateway-34-locker.md) and [build/restore notes](gateway/locker/README.md). Services default to TPM; lab services explicitly select `"locker":"file"`.
+> - **Live service:** not touched, queried or migrated in this work. Previous real runs used Claude Code through MCP, Stripe test mode, iCloud mail and Touch ID. Upgrade only after building the helper and reviewing the plaintext-backup handling in the Locker notes.
+> - **Bosun:** slice 9 remains in `Orchestrator/`; gateway work changes no Bosun implementation.
+> - **Validation:** 774 gateway tests; process suite 274 three consecutive times; Bosun 339 against this gateway; nine planted Locker bugs caught.
+> - **Next in this authorized task:** step 35, account names and policies (D30), optional account selection through SDK/MCP, and a read-only Accounts pane. Matt clarified: migrated legacy HTTP accounts use the maximum SQLite pool, adjustable by the operator; legacy service SMTP remains until owner-named import.
+> - **After D30:** Claude's review, then D28 phase 4 (person-signed root grants and person account actions), the real two-machine report, and outside review. Existing open questions include trusted time/display, notifications, certificate lifecycle and code attestation.
 >
->   Keep SPEC.md and protocol.md exact. Don't add proposal notes without a requested decision.
+> Keep SPEC.md and gateway/protocol.md exact. Never read credential files or change the live service during tests.
 
 ## What Purser adds
 

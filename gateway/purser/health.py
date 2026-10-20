@@ -28,7 +28,7 @@ def _timed(check) -> dict:
         detail = check()
         ok = True
     except Exception as exc:  # noqa: BLE001  (any failure is the answer)
-        detail, ok = f"{type(exc).__name__}: {exc}"[:300], False
+        detail, ok = type(exc).__name__, False
     return {"ok": ok, "detail": detail, "seconds": round(time.monotonic() - started, 2)}
 
 

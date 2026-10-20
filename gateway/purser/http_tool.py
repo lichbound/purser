@@ -211,6 +211,8 @@ class Credential:
     value: str
     idempotent: bool = False  # the origin honors Idempotency-Key, so a resend is safe
     window: float | None = None  # ...for this many seconds after the first send (D29); None: no limit
+    reference: str | None = None
+    version: int | None = None
 
 
 def redact(data: bytes, secret: str | None) -> bytes:

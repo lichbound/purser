@@ -42,6 +42,12 @@ class Running:
         self.proc = None
 
     def start(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        config = self.state / "service.json"
+        values = json.loads(config.read_text()) if config.exists() else {}
+        values.setdefault("locker", "file")  # Explicit lab profile; services default to TPM.
+        config.write_text(json.dumps(values))
+        config.chmod(0o600)
         cmd = [sys.executable, "-m", "purser.service", "--state", str(self.state),
                "--remote-host", "127.0.0.1", "--remote-port", "0"]
         if self.vulns:
@@ -201,7 +207,7 @@ def test_a_credential_is_used_but_never_recorded_or_shown(service):
         assert "sk_live_service" not in shown
         assert any(e.get("action") == "http.credential" and e.get("origin") == api.origin
                    for e in s.journal())
-        assert recorded.count(b"sk_live_service") == 1  # the stored credential itself, not the journal
+        assert recorded.count(b"sk_live_service") == 0  # encrypted at rest, absent from the journal
     finally:
         api.close()
 

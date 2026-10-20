@@ -34,9 +34,10 @@ import socket
 import ssl
 from pathlib import Path
 
-from . import mail
+from . import mail, http_tool
 from .deadline import Deadline
 from .receiver import LostAck, Rejected
+from .locker import Locked
 
 REQUIRED = {"host", "port", "username", "password", "from"}
 OPTIONAL = {"ca_file", "demo_to", "imap_host", "imap_port", "imap_folder"}
@@ -83,8 +84,24 @@ class SmtpReceiver:
     `timeout`, and sending the message and getting its reply within another."""
 
     def __init__(self, cfg: dict, timeout: float = 30.0, deadlines: bool = True):
-        self.cfg, self.timeout, self.deadlines = cfg, timeout, deadlines
+        self._cfg, self.timeout, self.deadlines = dict(cfg), timeout, deadlines
+        self.locker, self.credential_ref = None, None
         self.sender = cfg["from"]
+
+    def protect(self, locker, ref):
+        if "password" in self._cfg:
+            if locker.metadata(ref) is None:
+                try:
+                    locker.rotate(ref, self._cfg["password"])
+                except Locked:
+                    pass  # Start locked; never keep a plaintext fallback in the receiver.
+            self._cfg.pop("password")
+        self.locker, self.credential_ref = locker, ref
+
+    @property
+    def cfg(self):
+        return ({**self._cfg, "password": self.locker.read(self.credential_ref)}
+                if self.locker else self._cfg)
 
     @property
     def effect_seconds(self) -> float:
@@ -102,7 +119,7 @@ class SmtpReceiver:
     @property
     def evidence_address(self) -> str | None:
         """Where the evidence copy goes: the sending account itself, if IMAP is configured."""
-        return self.cfg["from"] if "imap_host" in self.cfg else None
+        return self._cfg["from"] if "imap_host" in self._cfg else None
 
     def find_mail(self, message_id: str) -> list[bytes] | None:
         """Every message in the evidence folder with this Message-ID header.
@@ -219,6 +236,7 @@ class _Submission:
             server.starttls(context=context)
             server.ehlo()
             server.login(cfg["username"], cfg["password"])
+            self.sent_secret = cfg["password"]  # Retain this version only to redact its reply.
             code, reply = server.mail(self.receiver.sender)
             if code != 250:
                 raise Rejected(f"sender refused: {code}")
@@ -273,7 +291,9 @@ class _Submission:
             if code != 250:
                 raise Rejected(f"message refused: {code}")
             # The receipt: what the server said on accepting (often a queue ID).
-            return {"receipt": f"{code} {reply.decode('utf-8', 'replace')}"[:RECEIPT_LIMIT]}
+            leaking = self.receiver.locker and "leak_credentials" in self.receiver.locker.vulns
+            shown = (reply if leaking else http_tool.redact(reply, self.sent_secret)).decode('utf-8', 'replace')
+            return {"receipt": f"{code} {shown}"[:RECEIPT_LIMIT]}
         return wait
 
 
