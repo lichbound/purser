@@ -170,12 +170,17 @@ def main(argv=None) -> int:
     add.add_argument("--budget", type=int, help="required finite shared pool for a new service account")
     add.add_argument("--idempotent", action="store_true")
     add.add_argument("--window", type=float)
+    add.add_argument("--idem", help="stable ID for an owner-signed request")
     account.add_parser("list")
     rotate = account.add_parser("rotate")
     rotate.add_argument("name")
     rotate.add_argument("--idempotent", action=argparse.BooleanOptionalAction, default=None)
     rotate.add_argument("--window", type=float)
     rotate.add_argument("--clear-window", action="store_true")
+    rotate.add_argument("--idem")
+    adopt = account.add_parser("adopt")
+    adopt.add_argument("name")
+    adopt.add_argument("--idem")
     revoke_account = account.add_parser("revoke")
     revoke_account.add_argument("name")
     policy_account = account.add_parser("policy")
@@ -186,6 +191,7 @@ def main(argv=None) -> int:
     import_mail.add_argument("--owner", required=True)
     import_mail.add_argument("--from", dest="source", type=Path, required=True)
     import_mail.add_argument("--label", default="icloud-mail")
+    import_mail.add_argument("--idem")
     pair = sub.add_parser("pair").add_subparsers(dest="sub", required=True).add_parser("open")
     pair.add_argument("person")
     root = sub.add_parser("root").add_subparsers(dest="sub", required=True)
@@ -239,18 +245,19 @@ def main(argv=None) -> int:
             result = {"stored": args.origin, "header": args.header, "idempotent": args.idempotent,
                       "window": args.window}
         elif args.cmd == "account":
+            change_id = {"idem": args.idem} if getattr(args, "idem", None) is not None else {}
             if args.sub == "list":
                 result = request(state, "account.list")
             elif args.sub == "import-mail":
                 result = request(state, "account.import-mail", path=str(args.source.expanduser().absolute()),
-                                 owner=args.owner, label=args.label)
+                                 owner=args.owner, label=args.label, **change_id)
             elif args.sub == "add":
                 policy = json.loads(args.policy.read_text()) if args.policy else None
                 if args.kind == "mail":
                     if args.config is None:
                         raise AdminError("mail account add requires --config (read by Purser)")
                     result = request(state, "account.add", name=args.name, kind="mail",
-                                     path=str(args.config.expanduser().absolute()), policy=policy, budget=args.budget)
+                                     path=str(args.config.expanduser().absolute()), policy=policy, budget=args.budget, **change_id)
                 else:
                     if not args.origin:
                         raise AdminError("HTTP account add requires --origin")
@@ -258,7 +265,7 @@ def main(argv=None) -> int:
                     result = request(state, "account.add", name=args.name, kind="http",
                                      config={"origin": args.origin}, header=args.header,
                                      credential=secret, idempotent=args.idempotent, window=args.window,
-                                     policy=policy, budget=args.budget)
+                                     policy=policy, budget=args.budget, **change_id)
             elif args.sub == "rotate":
                 options = {}
                 if args.idempotent is not None:
@@ -274,7 +281,9 @@ def main(argv=None) -> int:
                               "password": getpass.getpass("New SMTP password (not shown): ")}
                 else:
                     secret = getpass.getpass("New credential value (not shown): ")
-                result = request(state, "account.rotate", name=args.name, credential=secret, **options)
+                result = request(state, "account.rotate", name=args.name, credential=secret, **options, **change_id)
+            elif args.sub == "adopt":
+                result = request(state, "account.adopt", name=args.name, **change_id)
             elif args.sub == "revoke":
                 result = request(state, "account.revoke", name=args.name)
             else:

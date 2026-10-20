@@ -154,6 +154,11 @@ def _root_requests(db: sqlite3.Connection) -> None:
     db.execute("CREATE TABLE IF NOT EXISTS root_requests(request TEXT PRIMARY KEY, requester TEXT NOT NULL, idem TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(requester,idem))")
 
 
+def _account_changes(db: sqlite3.Connection) -> None:
+    db.execute("CREATE TABLE IF NOT EXISTS account_changes(request TEXT PRIMARY KEY, owner TEXT NOT NULL, requester TEXT NOT NULL, idem TEXT NOT NULL, body TEXT NOT NULL, cipher BLOB, UNIQUE(requester,idem))")
+    db.execute("CREATE TABLE IF NOT EXISTS account_revisions(name TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -161,6 +166,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (3, "envelope-encrypted credential versions (D30, step 34)", _locker),
     (4, "account registry and grant account scope (D30, step 35)", _accounts),
     (5, "person-signed root requests (D28, step 36)", _root_requests),
+    (6, "owner-signed account changes (D28/D30, step 37)", _account_changes),
 ]
 LATEST = MIGRATIONS[-1][0]
 

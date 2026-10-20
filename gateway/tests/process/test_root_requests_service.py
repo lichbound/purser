@@ -53,8 +53,9 @@ def test_fresh_device_can_approve_without_an_effect_grant_then_sdk_asks(tmp_path
         device, passkey = pair(s)
         assert device.state["handles"] == []
         assert device.get("/pending", {})[1]["pending"] == []
-        s.ok("account.add", name="matt/api", kind="http", config={"origin": api.origin},
-             credential="Bearer synthetic-root36", header="Authorization")
+        account = s.ok("account.add", name="matt/api", kind="http", config={"origin": api.origin},
+                       credential="Bearer synthetic-root36", header="Authorization")
+        assert decide_on_device(device, passkey, account["request"])["ok"]
         scope = {"ops": ["http", "derive"], "endpoints": [f"POST {api.origin}/"],
                  "accounts": ["matt/api"], "budget": 2, "expires_in": 300}
         own = ok(device.gateway.call("root.request", person="matt", scope=scope, idem="first"))["request"]

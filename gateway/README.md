@@ -9,6 +9,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Phase | State |
 |---|---|
 | Gateway 36. Person-signed roots | **Done 2026-10-20.** 885 tests pass. D28 phase 4 begins: bounded requests, exact signed scope, atomic owner/client issuance, shared budgets, device grant views and signed revocation. Explicit configured cutover closes operator issuance. See [the report](reports/gateway-36-signed-roots.md) |
+| Gateway 37. Owner-signed accounts | **Done 2026-10-20.** 928 tests pass. Person-account add/import/rotate/adopt/revoke requests, sealed pending credentials, exact device consent, atomic activation and immediate audited operator emergency revocation. Schema 6; historical state preserved. See [the report](reports/gateway-37-signed-accounts.md) |
 | 0. Setup | **Done 2026-10-15.** Smoke test passes under WSL2 (kernel 6.18, Ubuntu 24.04, bubblewrap 0.9.0, unprivileged user). The unconfined control is caught |
 | 1. Model | **Done 2026-10-15.** 58 tests pass, with all four vulnerable controls caught and five planted bugs caught. See [the phase 1 report](reports/phase-1.md) |
 | 2. Processes | **Done 2026-10-15.** 91 tests pass. Five sandboxed hostile peers can't break out; T1, T3, and T7 hold across processes, and each control is caught. See [the phase 2 report](reports/phase-2.md) |
@@ -66,13 +67,19 @@ or invite a client through that person's signed root. No live caps are chosen he
 
 Credentials stay in [Locker](locker/README.md). The operator manages accounts with
 `purser-admin`; the Accounts pane observes their policy, budget, status and health.
-Person-account additions are marked interim operator work until D28 phase 4.
+Before cutover, person-account changes remain marked interim operator work.
+After cutover, add/import/rotate prepare a five-minute request for the owner's
+device; the account and credential stay unchanged until it is approved. The
+operator may still revoke immediately as an audited emergency stop. Service
+accounts retain direct CLI management. `--idem` on staged changes makes retries
+exact; reuse the ID only for the same input.
 
 ```bash
 # Prompts for the credential without echo; no secret in command-line arguments.
 purser-admin account add matt/api --origin https://api.example --idempotent --window 86400
 purser-admin account list
 purser-admin account rotate matt/api
+purser-admin account adopt matt/api --idem adopt-api-1  # Owner confirms an interim account.
 purser-admin account revoke matt/api
 
 # This command is for Matt to run; Purser reads the owner-only file and keeps it.
@@ -105,7 +112,7 @@ eligible service account. Unknown, unauthorized or ambiguous choices deny.
 
 Legacy HTTP credentials migrate to `service/legacy-http-<origin hash>` with their
 old behavior and maximum SQLite pool, as Matt approved. Existing SMTP remains
-`service/legacy-mail` until matching owner import retires it. After import, issue
+`service/legacy-mail` until matching owner import retires it (after signature in signed mode). After import, issue
 new roots/invites naming the person's account, then verify before deleting the
 source yourself. Imported accounts persist without it. No live service is changed
 by these source changes or tests; review [both step reports](reports/gateway-35-accounts.md)

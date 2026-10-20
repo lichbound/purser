@@ -100,6 +100,32 @@ Purser can deliver through a real mail server. For an iCloud+ custom domain:
 - To remove the firewall rule: Windows Security > Firewall & network protection > Allow an app through firewall, and remove the Windows PowerShell entry it added.
 - The passkey stays in the Mac's passwords list (System Settings > Passwords, or the browser's passkey settings) under `localhost`. Delete it there if you like.
 
-## Browsers
+## Your accounts in signed mode
+
+An upgraded signed-mode gateway includes account requests in the approvals list.
+It shows the owner, account, preparer, current settings/revision/version, proposed
+settings and encrypted credential commitment. Approve or decline with Touch ID.
+The credential itself never enters the browser. Review ownership adopts an
+interim account without changing its credential or revocation; review revocation
+prepares a stop that still needs your signature. These actions add no grants.
+
+You can prepare your own HTTP account or rotate a credential from this helper's
+terminal, using the pinned gateway session and hidden prompts:
+
+```bash
+python3 purser_person.py account add api --origin https://api.example --idem add-api-1
+python3 purser_person.py account rotate api --idem rotate-api-1
+python3 purser_person.py run
+```
+
+Reuse an operation ID only for an exact retry. Pending requests expire after five
+minutes; new IDs prepare fresh requests. Mail import is prepared with
+`purser-admin account import-mail` inside Purser, then signed here. The source
+file is retained for you to retire deliberately. Import only retires a matching
+legacy service mailbox after approval. Operator revocation is an immediate
+emergency stop, so a stale pending rotation cannot undo it. Re-prepare and sign a
+fresh rotation if you intend to resume the account.
+
+## Browser support
 
 Use Safari or Chrome. Both treat `http://localhost` as a secure page, which WebAuthn requires. The passkey must be created and used on the same page origin (`http://localhost:8790`), so don't change the port.

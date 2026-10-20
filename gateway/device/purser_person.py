@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import getpass
 import hashlib
 import http.server
 import itertools
@@ -90,6 +91,14 @@ def person_challenge(peer: str, nonce: str, action: str, target: str) -> bytes:
 def root_challenge(request: str, fingerprint: str, display_text: str, approve: bool):
     digest = hashlib.sha256(display_text.encode()).hexdigest()
     message = b"purser-root-v1\n" + json.dumps(
+        [request, fingerprint, digest, "approve" if approve else "decline"],
+        separators=(",", ":")).encode()
+    return hashlib.sha256(message).digest(), digest
+
+
+def account_challenge(request: str, fingerprint: str, display_text: str, approve: bool):
+    digest = hashlib.sha256(display_text.encode()).hexdigest()
+    message = b"purser-account-v1\n" + json.dumps(
         [request, fingerprint, digest, "approve" if approve else "decline"],
         separators=(",", ":")).encode()
     return hashlib.sha256(message).digest(), digest
@@ -212,6 +221,22 @@ async function list() {
     d.onclick = () => show(p.approval); view.append(d);
   }
   view.append(await devices());
+  const accounts = await (await fetch('/accounts')).json();
+  if (accounts.accounts.length) view.append(el('h2', 'Your accounts'));
+  for (const a of accounts.accounts) {
+    const row = el('div', '', 'item');
+    row.append(el('strong', a.name), el('pre', JSON.stringify(a, null, 2)));
+    for (const action of (a.interim ? ['adopt', 'revoke'] : ['revoke'])) {
+      const button = el('button', action === 'adopt' ? 'Review ownership' : 'Review revocation');
+      button.onclick = async () => {
+        const r = await (await fetch('/account-action', {method: 'POST',
+          body: JSON.stringify({name: a.name, action})})).json();
+        if (r.request) show(r.request); else alert(r.message);
+      };
+      row.append(button);
+    }
+    view.append(row);
+  }
   const mine = await (await fetch('/grants')).json();
   if (mine.grants.length) view.append(el('h2', 'Your grants'));
   for (const g of mine.grants) {
@@ -363,7 +388,15 @@ class Device:
             if "root_requests" in hello.get("result", {}).get("features", []):
                 roots = self.gateway.call("root.pending")
                 pending.extend({**v, "approval": v["request"]} for v in roots.get("result", {}).get("pending", []))
+            if "account_changes" in hello.get("result", {}).get("features", []):
+                changes = self.gateway.call("account.pending")
+                pending.extend({**v, "approval": v["request"]} for v in changes.get("result", {}).get("pending", []))
             return 200, {"person": self.state["peer"], "pending": pending}
+        if path == "/accounts":
+            hello = self.gateway.call("hello")
+            if "account_changes" not in hello.get("result", {}).get("features", []):
+                return 200, {"accounts": []}
+            return 200, self.gateway.call("account.mine").get("result", {"accounts": []})
         if path == "/grants":
             hello = self.gateway.call("hello")
             if "root_requests" not in hello.get("result", {}).get("features", []):
@@ -375,19 +408,24 @@ class Device:
                                     if k not in {"handle", "grant"}}} for g in handles]}
         if path == "/approval":
             root = q["id"].startswith("root-")
-            handle = None if root else self.approval_handles.get(q["id"]) or self.gateway.handle
-            r = (self.gateway.call("root.show", request=q["id"]) if root else
+            account = q["id"].startswith("account-")
+            handle = None if root or account else self.approval_handles.get(q["id"]) or self.gateway.handle
+            r = (self.gateway.call("account.show", request=q["id"]) if account else
+                 self.gateway.call("root.show", request=q["id"]) if root else
                  self.gateway.call("approval.show", handle, approval=q["id"]))
             if not r.get("ok"):
                 return 400, {"ok": False, "message": str(r.get("error"))}
             self.shown[q["id"]] = r["result"]  # the page shows exactly this
             self.shown[q["id"]]["root"] = root
+            self.shown[q["id"]]["account"] = account
             self.shown[q["id"]]["handle"] = handle
             return 200, {"display": r["result"]["display"]}
         if path == "/challenge":
             rec = self.shown[q["id"]]
             approve = q.get("approve") == "true"
-            if rec.get("root"):
+            if rec.get("account"):
+                challenge, _ = account_challenge(q["id"], rec["fingerprint"], rec["display"], approve)
+            elif rec.get("root"):
                 challenge, _ = root_challenge(q["id"], rec["fingerprint"], rec["display"], approve)
             else:
                 challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"], rec["display"], approve)
@@ -409,6 +447,13 @@ class Device:
         return 404, {"ok": False, "message": "not found"}
 
     def post(self, path, p):
+        if path == "/account-action":
+            if p.get("action") not in {"adopt", "revoke"}:
+                return 400, {"message": "Unknown account action"}
+            import secrets
+            r = self.gateway.call("account.prepare", action=p["action"], name=p["name"],
+                                  idem="device-" + secrets.token_urlsafe(18))
+            return 200, r.get("result", {"message": "Account change refused"})
         if path == "/enrolled":
             self.enrollment = p
             self.enrolled.set()
@@ -419,7 +464,8 @@ class Device:
             args = dict(approve=p["approve"], display_sha256=digest, passkey={
                                       k: p[k] for k in ("client_data_json", "authenticator_data",
                                                         "signature")})
-            r = (self.gateway.call("root.decide", request=p["id"], **args) if rec.get("root") else
+            r = (self.gateway.call("account.decide", request=p["id"], **args) if rec.get("account") else
+                 self.gateway.call("root.decide", request=p["id"], **args) if rec.get("root") else
                  self.gateway.call("approval.decide", rec["handle"], approval=p["id"], **args))
             if r.get("ok"):
                 return 200, {"ok": True, "message": f"Done: {r['result']['status']}."}
@@ -494,6 +540,30 @@ def save(state: dict) -> None:
     os.chmod(STATE, 0o600)
 
 
+def prepare_account(device, args):
+    """Secrets go over the person's pinned signed session, never browser JSON."""
+    name = args.name if "/" in args.name else device.state["peer"] + "/" + args.name
+    params, credential = {}, None
+    if args.action == "add":
+        if not args.origin:
+            raise ValueError("HTTP add requires --origin; mail import is prepared inside Purser")
+        params = {"kind": "http", "config": {"origin": args.origin}, "header": args.header,
+                  "idempotent": args.idempotent, "window": args.window}
+        credential = getpass.getpass("Credential value (not shown): ")
+    elif args.action == "rotate":
+        reply = device.gateway.call("account.mine")
+        if not reply.get("ok"):
+            return reply
+        account = next((a for a in reply["result"]["accounts"] if a["name"] == name), None)
+        if account is None:
+            raise ValueError("Unknown account")
+        credential = ({"username": getpass.getpass("SMTP username (not shown): "),
+                       "password": getpass.getpass("New SMTP password (not shown): ")}
+                      if account["kind"] == "mail" else getpass.getpass("New credential value (not shown): "))
+    return device.gateway.call("account.prepare", action=args.action, name=name, params=params,
+                               credential=credential, idem=args.idem)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -502,6 +572,14 @@ def main() -> None:
     p.add_argument("--code", required=True, help="the one-time code the gateway showed")
     p.add_argument("--name", default="you", help="your name, for the passkey")
     sub.add_parser("run")
+    account = sub.add_parser("account")
+    account.add_argument("action", choices=["add", "rotate", "adopt", "revoke"])
+    account.add_argument("name", help="label, or your owner/label name")
+    account.add_argument("--idem", required=True, help="reuse this ID only for an exact retry")
+    account.add_argument("--origin")
+    account.add_argument("--header", default="Authorization")
+    account.add_argument("--idempotent", action="store_true")
+    account.add_argument("--window", type=float)
     args = ap.parse_args()
     if not ssl.HAS_TLSv1_3:
         sys.exit(f"This Python's TLS library ({ssl.OPENSSL_VERSION}) can't do TLS 1.3, which the "
@@ -524,6 +602,13 @@ def main() -> None:
         if not STATE.exists():
             sys.exit("Not paired yet. Run the pair command first.")
         device = Device(json.loads(STATE.read_text()))
+        if args.cmd == "account":
+            result = prepare_account(device, args)
+            if not result.get("ok"):
+                sys.exit("Account preparation refused: " + str(result.get("error", {}).get("reason")))
+            print(json.dumps(result["result"]))
+            print("Review and sign this request in the approvals page (run command). Nothing changes until approval.")
+            return
         device.serve()
         print(f"Approvals page: {ORIGIN}  (Ctrl-C to stop)")
         webbrowser.open(ORIGIN)

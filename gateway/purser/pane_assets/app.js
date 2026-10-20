@@ -317,7 +317,7 @@ async function renderAccounts() {
   const panel = document.getElementById("accounts");
   const kind = a => a.kind === "http" ? `HTTP ${a.config.origin}`
     : `Mail ${a.config.host}:${a.config.port} · ${a.config.from} · evidence ${a.config.imap_host || "none"}`;
-  panel.replaceChildren(h("h2", {}, "Accounts"), h("p", {}, "Managed through purser-admin. Person changes are interim operator actions."),
+  panel.replaceChildren(h("h2", {}, "Accounts"), h("p", {}, "Managed through purser-admin and the owner's device. Signed mode requires the owner to approve additions and rotations; operator revocation is an emergency stop."),
     table(["Name", "Kind / owner", "Policy", "Budget", "Credential", "Health"], accounts.map(a => [
       a.name + (a.legacy ? " (legacy)" : ""), `${kind(a)} / ${a.owner}`,
       a.policy ? JSON.stringify(a.policy) : "Named grants rooted in owner",

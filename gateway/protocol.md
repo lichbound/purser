@@ -219,8 +219,72 @@ later disables new requests (`root_requests_disabled`) but never reopens those
 operator operations. Existing grants retain expiry/revocation behavior. Status
 adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 `view.approvals` includes root requests under `op: "root.grant"`, and the pane
-observes them without signing controls. Person accounts remain interim operator
-management pending another phase-4 slice.
+observes them without signing controls. Signed mode also enables the owner-signed
+account changes described below; pre-cutover person accounts remain interim.
+
+## Owner-signed account changes (D28/D30, step 37)
+
+The service advertises `account_changes` after signed-mode cutover, including when
+caps are later removed. These handle-free operations require an authenticated,
+enrolled person. Agents receive `not_a_person`; a person can manage only their
+own `owner/label` names. Missing and foreign requests both return `unknown_change`.
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `account.prepare` | `{action: "add" | "rotate" | "adopt" | "revoke", name, idem, params?: {}, credential?: null}` | `{request, owner, name, action, status}`; never a usable credential |
+| `account.pending` | `{}` | `{pending: [{request, op: "account.<action>", requested_by: [source], expires_in}]}`; owner only |
+| `account.show` | `{request}` | Status fields plus `fingerprint, display`; no secret, input MAC, cipher or signature proof |
+| `account.status` | `{request}` | `{request, owner, name, action, status}` |
+| `account.decide` | `{request, approve, display_sha256, signature? | passkey?}` | `{request, status: "approved" | "declined", account}` |
+| `account.mine` | `{}` | `{accounts: [...]}`; own nonsecret account views, without operator health annotations |
+
+HTTP add params are `{kind?: "http", config: {origin}, header, idempotent?: false,
+window?: null}` and credential is a nonempty string. Mail add params are
+`{kind: "mail", config: <public SMTP/IMAP configuration>}` with credential exactly
+`{username,password}`; evidence mailbox is required. Rotation params allow HTTP
+`idempotent`/`window` only; omission preserves existing values. Mail rotation
+supplies the same credential pair and empty params. Adopt/revoke use empty params
+and no credential. Origin/server/from/evidence settings stay fixed after creation.
+
+Requests expire after 300 seconds. The operation ID is 1–200 characters, separate
+per operator or authenticated person. Exact retries return the original status,
+even after consumption; changed input is `replay_mismatch`. Secret input comparison
+uses a data-key-derived HMAC, never an unkeyed password digest. Pending encrypted
+credentials are separate from active credential versions and cannot authenticate.
+
+The gateway builds the exact escaped display and fingerprint. Signatures use
+`b"purser-account-v1\n" + compact_json([request, fingerprint, display_sha256,
+"approve" | "decline"])` (the prefix ends with one newline byte). Passkeys sign its
+SHA-256 through the existing WebAuthn verifier. This domain is distinct from root,
+effect and person-action signatures. Only an active owner device may decide.
+
+Before activation, account revision, full public state, credential version and
+revocation must still match, and the sealed bytes must match the signed cipher
+commitment. Every audited account mutation advances its revision, so a repeated
+emergency stop invalidates prior changes even if already revoked. Changed state
+is `account_changed`; changed cipher is `credential_changed`; used/expired
+requests are `change_used`/`change_expired`. Clock certainty and audit room are
+required. Installation, account mutation, legacy-mail retirement, public proof,
+audit and consumed decision commit in one transaction. Failure changes none of
+these. Adopt/revoke/decline need no unwrapped key; add/rotate require it. Retired
+versions remain available only for reply redaction. No grant or budget is changed.
+
+Operator `account.add`, `account.import-mail`, `account.rotate` for person accounts
+prepare this request in signed mode; optional `idem` supports exact retries.
+Mail input is read inside Purser from an owner-only file, retained, and only the
+ciphertext is needed for approval. `account.adopt {name, idem?}` stages ownership
+confirmation. Operator `account.revoke` remains immediate and records
+`account.emergency-revoke` with `emergency: true`; owners can instead sign revoke.
+Service account administration remains direct and CLI-only. Without cutover,
+person add/import/rotate are interim operator actions; adopt/prepare refuse with
+`account_changes_disabled`. The operator pane only observes these requests in
+Approvals; its JSON never includes staged cipher, input MAC or signature proof.
+
+Controls: `account_change_unsigned`, `account_change_wrong_owner`,
+`account_change_unbound_display`, `account_change_stale`, `account_change_reusable`,
+`account_change_expiry`, `account_change_unbound_cipher`, `account_change_nonatomic`,
+`account_change_open`, `account_change_public_input`, `account_change_early_install`,
+`operator_unsigned_person_accounts`; existing `locker_plaintext` covers staging.
 
 ## The mail tool
 
@@ -465,7 +529,8 @@ Account status is `available`, `locked`, `revoked` or `missing`. Public mail con
 contains server/from/evidence fields, never username/password. Configuration is
 fixed after creation. Every operator change is journaled with owner/actor/interim,
 current version, policy, budget and nonsecret configuration. Person records are
-interim operator actions, not person signatures. Account eligibility must already
+interim operator actions before cutover; signed mode stages the owner requests
+above. Account eligibility must already
 hold for an approval requester; approvals retain their existing recipient/endpoint
 widening, and never bypass account ownership, named scope or service policy. Migration 4 records legacy HTTP
 provenance in the account without rewriting the old journal.
@@ -538,6 +603,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 3 | Locker: wrapped data key and encrypted credential versions; exchange credential reference/version for redaction; overwrite retired plaintext HTTP values |
 | 4 | Accounts and shared pools; grant account scope; effect-account associations; all transmitted credential versions for reply redaction |
 | 5 | Person-signed root requests and durable request replay/proof records (D28) |
+| 6 | Owner-signed account requests with sealed pending credentials and account revision counters (D28/D30) |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 

@@ -10,6 +10,7 @@ database, and a real agent built on the SDK.
 import base64
 import json
 import os
+import selectors
 import signal
 import socket
 import sqlite3
@@ -55,12 +56,26 @@ class Running:
         cmd += self.args
         self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True)
-        deadline = time.monotonic() + 20
-        while not (self.state / "operator.sock").exists():
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                raise AssertionError(f"service didn't start: {self.proc.communicate()}")
-            time.sleep(0.05)
+        self._wait_ready()
         return self
+
+    def _wait_ready(self):
+        # bind() creates the path before listen(), and the operator listener
+        # starts before run() installs signal handlers. The flushed banner is
+        # after both, including when a previous crash left a stale socket.
+        deadline = time.monotonic() + 20
+        self.startup_output = ""
+        with selectors.DefaultSelector() as ready:
+            ready.register(self.proc.stdout, selectors.EVENT_READ)
+            while not any(line.startswith("purser service: state ")
+                          for line in self.startup_output.splitlines(keepends=True) if line.endswith("\n")):
+                if self.proc.poll() is not None:
+                    raise AssertionError(f"service didn't start: {self.startup_output} {self.proc.communicate()}")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(f"service didn't become ready: {self.startup_output}")
+                if ready.select(remaining):
+                    self.startup_output += os.read(self.proc.stdout.fileno(), 65536).decode()
 
     def op(self, op, **args) -> dict:
         sock = socket.socket(socket.AF_UNIX)
@@ -156,6 +171,46 @@ def test_sigterm_stops_it_cleanly(service):
     assert s.stop() == 0
     assert not (s.state / "operator.sock").exists()
     assert "stopped" in s.proc.stdout.read()
+
+
+def test_launcher_waits_for_listen_and_signal_readiness(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError
+    state = tmp_path / "delayed"
+    state.mkdir()
+    release = state / "release"
+    child = tmp_path / "delayed_service.py"
+    child.write_text('''import socket, sys, time
+from pathlib import Path
+state = Path(sys.argv[1])
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(str(state / "operator.sock"))
+while not (state / "release").exists():
+    time.sleep(.01)
+listener.listen(1)
+print("purser service: state synthetic; remote synthetic; certificate synthetic", flush=True)
+while True:
+    time.sleep(1)
+''')
+    popen = subprocess.Popen
+    def delayed(command, **options):
+        return popen([sys.executable, str(child), str(state)], **options)
+    monkeypatch.setattr(subprocess, "Popen", delayed)
+    running = Running(state)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(running.start)
+        try:
+            deadline = time.monotonic() + 5
+            while not (state / "operator.sock").exists():
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+            # Merely seeing a bound socket must not let a test send or stop yet.
+            with pytest.raises(TimeoutError): future.result(timeout=.1)
+            release.touch()
+            assert future.result(timeout=5) is running
+        finally:
+            release.touch()
+            future.result(timeout=5)
+            running.stop()
 
 
 def test_an_agent_works_across_restarts_and_the_operator_can_stop_it(service, tmp_path):
@@ -299,4 +354,4 @@ def test_the_service_migrates_an_older_state_and_says_so(tmp_path):
         assert list(state.glob("broker.db.v0-*.bak"))
     finally:
         s.stop()
-    assert "migrated state from schema 0" in s.proc.stdout.read()
+    assert "migrated state from schema 0" in s.startup_output + s.proc.stdout.read()

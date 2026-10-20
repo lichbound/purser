@@ -111,6 +111,15 @@ def approvals(b) -> dict:
                     "op": "root.grant", "status": status, "approver": value["person"],
                     "decided_by": value.get("device"), "request": value["scope"],
                     "expires_in": round(max(0.0, value["expires_at"] - now), 1)})
+    for body, in b.db.execute("SELECT body FROM account_changes ORDER BY rowid"):
+        value = json.loads(body)
+        status = value["status"]
+        if status == "pending" and now >= value["expires_at"]:
+            status = "expired"
+        out.append({"approval": value["request"], "requester": value["source"],
+                    "op": "account." + value["action"], "status": status, "approver": value["owner"],
+                    "decided_by": value.get("device"), "request": {"name": value["name"], "settings": value["params"]},
+                    "expires_in": round(max(0.0, value["expires_at"] - now), 1)})
     return {"approvals": out}
 
 
@@ -140,6 +149,8 @@ def summary(b) -> dict:
     pending = b.db.execute("SELECT COUNT(*) FROM approvals WHERE status = 'pending'").fetchone()[0]
     pending += sum(json.loads(body)["status"] == "pending" and json.loads(body)["expires_at"] > b.clock.now()
                    for body, in b.db.execute("SELECT body FROM root_requests"))
+    pending += sum(json.loads(body)["status"] == "pending" and json.loads(body)["expires_at"] > b.clock.now()
+                   for body, in b.db.execute("SELECT body FROM account_changes"))
     roots = b.db.execute("SELECT COUNT(*) FROM grants WHERE parent IS NULL").fetchone()[0]
     total = b.db.execute("SELECT COUNT(*) FROM grants").fetchone()[0]
     denials = b.db.execute("SELECT COUNT(*) FROM journal WHERE body LIKE '%\"kind\": \"deny\"%'").fetchone()[0]

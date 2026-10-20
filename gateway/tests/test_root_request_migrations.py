@@ -26,7 +26,7 @@ def test_step35_accounts_completed_and_held_effects_survive(tmp_path):
         old_accounts = db.execute("SELECT * FROM accounts").fetchall()
     b = Broker(VersionedStore(), FakeReceiver(), VirtualClock(), Journal(), db_path=path,
                http_client=NoNewWork())
-    assert b.schema["from"] == 4 and b.schema["to"] == 5
+    assert b.schema["from"] == 4 and b.schema["to"] == migrations.LATEST
     assert b.db.execute("SELECT peer,key FROM sessions").fetchall() == old_sessions
     assert b.db.execute("SELECT * FROM accounts").fetchall() == old_accounts
     for key in ("completed", "held"):
@@ -53,7 +53,7 @@ def test_schema5_failure_is_transactional(tmp_path, vulnerable):
     with sqlite3.connect(path, isolation_level=None) as db:
         with pytest.raises(RuntimeError, match="synthetic schema"):
             migrations.migrate(db, path, ["migrate_without_transaction"] if vulnerable else [],
-                               migrations=[*migrations.MIGRATIONS[:-1], (5, "broken", broken)])
+                               migrations=[*[m for m in migrations.MIGRATIONS if m[0] < 5], (5, "broken", broken)])
         assert migrations.version(db) == 4
         assert bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='root_requests'").fetchone()) is vulnerable
     assert (path.read_bytes() != before) is vulnerable

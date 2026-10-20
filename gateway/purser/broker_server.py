@@ -109,6 +109,12 @@ ARGS = {
     "root.show": ({"request"}, set()),
     "root.decide": ({"request", "approve", "display_sha256"}, {"signature", "passkey"}),
     "root.mine": (set(), set()),
+    "account.prepare": ({"action", "name", "idem"}, {"params", "credential"}),
+    "account.pending": (set(), set()),
+    "account.show": ({"request"}, set()),
+    "account.status": ({"request"}, set()),
+    "account.decide": ({"request", "approve", "display_sha256"}, {"signature", "passkey"}),
+    "account.mine": (set(), set()),
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
@@ -777,6 +783,21 @@ class BrokerServer:
             return b.person_challenge(name, a["action"], a.get("target", ""))
         if op == "person.act":
             return self._person_act(peer, name, a)
+        if op.startswith("account."):
+            changes = b.account_changes
+            if op == "account.prepare":
+                return changes.prepare_person(name, a["action"], a["name"], a.get("params", {}),
+                                              a.get("credential"), a["idem"])
+            if op == "account.pending":
+                return changes.pending(name)
+            if op == "account.show":
+                return changes.show(name, a["request"])
+            if op == "account.status":
+                return changes.status(name, a["request"])
+            if op == "account.mine":
+                return changes.mine(name)
+            signature, passkey = _person_proof(a)
+            return changes.decide(name, a["request"], a["approve"], a["display_sha256"], signature, passkey)
         if op.startswith("root."):
             requests = b.root_requests
             if op == "root.request":

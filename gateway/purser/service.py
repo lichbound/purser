@@ -67,7 +67,7 @@ CERT_DAYS = 825
 OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", "pair.open",
                 "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
                 "root.issue", "root.list", "root.invite", "root.revoke",
-                "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "view.accounts",
+                "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
@@ -81,6 +81,7 @@ SERVICE_VULNERABILITIES = frozenset({
     "operator_reads_tokens",  # the grants view includes each grant's token: its handle
     "operator_unsigned_roots",  # operator can issue/invite even after signed-root cutover
     "operator_forget_signed_cutover",  # removing configuration reopens unsigned root issuance
+    "operator_unsigned_person_accounts",  # person credential changes apply without an owner's signature
 })
 
 
@@ -159,6 +160,8 @@ class Service:
             self.signed_roots = b.root_requests.caps is not None
         if self.signed_roots:
             self.server.advertise = (*self.server.advertise, "root_requests")
+            b.account_changes.enabled = True
+            self.server.advertise = (*self.server.advertise, "account_changes")
         self.started = time.time()
         self.settings = settings
         self.stopping = threading.Event()
@@ -236,6 +239,19 @@ class Service:
             if op == "account.list":
                 with b.lock:
                     return views.accounts(b, self.health["tools"])
+            if op == "account.adopt":
+                return b.account_changes.prepare_operator("adopt", args["name"], idem=args.get("idem"))
+            if self.signed_roots:
+                name = (args.get("owner", "") + "/" + args.get("label", "icloud-mail")
+                        if op == "account.import-mail" else args.get("name", ""))
+                if name.split("/", 1)[0] != "service":
+                    if op == "account.revoke":
+                        return b.account_revoke(name, emergency=True)
+                    if (op in {"account.add", "account.rotate", "account.import-mail"}
+                            and "operator_unsigned_person_accounts" not in self.vulns):
+                        return self._prepare_account(op, name, args)
+            if "idem" in args:
+                raise ValueError("operation IDs are supported for staged person-account changes")
             if op == "account.add":
                 if args.get("kind") == "mail":
                     owner, label = args["name"].split("/", 1)
@@ -263,6 +279,23 @@ class Service:
             with b.lock:
                 b.journal.record("operator", action=op, **_audit(op, args))
         return result
+
+    def _prepare_account(self, op, name, args):
+        """Only the operator socket may read an import file or stage for someone else."""
+        b = self.server.broker
+        if args.get("policy") is not None or args.get("budget") is not None:
+            raise ValueError("person accounts use their grant budgets")
+        if op == "account.import-mail" or op == "account.add" and args.get("kind") == "mail":
+            cfg = load_config(args["path"])
+            auth = {k: cfg.pop(k) for k in ("username", "password")}
+            result = b.account_changes.prepare_operator("add", name, {"kind": "mail", "config": cfg},
+                                                        auth, args.get("idem"))
+            return {**result, "source_retained": True}
+        if op == "account.rotate":
+            params = {k: v for k, v in args.items() if k in {"idempotent", "window"}}
+            return b.account_changes.prepare_operator("rotate", name, params, args["credential"], args.get("idem"))
+        params = {k: v for k, v in args.items() if k in {"kind", "config", "header", "idempotent", "window"}}
+        return b.account_changes.prepare_operator("add", name, params, args["credential"], args.get("idem"))
 
     def _lab_control(self, op, args):
         if op in STATE_OPS:

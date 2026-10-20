@@ -62,12 +62,13 @@ from . import migrations
 from . import locker as credential_store
 from . import accounts as account_store
 from . import root_requests
+from . import account_changes
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | frozenset({
+VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | account_changes.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -298,6 +299,7 @@ class Broker:
         self.journal.bind(self.db)
         self.accounts = account_store.Registry(self)
         self.root_requests = root_requests.Requests(self)
+        self.account_changes = account_changes.Changes(self)
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
@@ -1581,17 +1583,19 @@ class Broker:
         with self._tx():
             account = self.accounts.add(owner + "/" + label, "mail", cfg, auth,
                                         policy=policy, budget=budget)
-            legacy = self.accounts.get("service/legacy-mail")
-            if (owner != "service" and legacy and all(legacy.config.get(k) == cfg.get(k)
-                    for k in ("host", "port", "from"))):
-                # Matt: legacy SMTP remains until owner-named import. Retire its
-                # fallback at that explicit boundary; do not change any grant.
-                self.db.execute("UPDATE accounts SET policy=? WHERE name=?",
-                    (json.dumps({**legacy.policy, "ops": []}), legacy.name))
-                if self.locker.metadata(legacy.credential_ref):
-                    self.locker.revoke(legacy.credential_ref)
-                self.accounts.audit("account.legacy-retired", legacy)
+            self._retire_legacy_mail(account)
         return {"account": account.name, "source_retained": True, "interim": account.interim}
+
+    def _retire_legacy_mail(self, account, *, actor="operator", **origin):
+        """Inside the account activation transaction, never during preparation."""
+        legacy = self.accounts.get("service/legacy-mail")
+        if (account.owner != "service" and legacy and all(legacy.config.get(k) == account.config.get(k)
+                for k in ("host", "port", "from"))):
+            self.db.execute("UPDATE accounts SET policy=? WHERE name=?",
+                (json.dumps({**legacy.policy, "ops": []}), legacy.name))
+            if self.locker.metadata(legacy.credential_ref):
+                self.locker.revoke(legacy.credential_ref)
+            self.accounts.audit("account.legacy-retired", legacy, actor=actor, **origin)
 
     @_locked
     def account_rotate(self, name, credential, **options):
@@ -1618,13 +1622,16 @@ class Broker:
         return {"account": name, "credential_version": version}
 
     @_locked
-    def account_revoke(self, name):
+    def account_revoke(self, name, *, emergency=False):
         account = self.accounts.get(name)
         if account is None:
             raise ValueError("unknown account")
         with self._tx():
             self.locker.revoke(account.credential_ref)
-            self.accounts.audit("account.revoke", account)
+            if emergency:
+                self.accounts.audit("account.emergency-revoke", account, emergency=True)
+            else:
+                self.accounts.audit("account.revoke", account)
         return {"account": name, "status": "revoked"}
 
     @_locked

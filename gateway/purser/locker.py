@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -157,10 +158,33 @@ class Locker:
             raise Locked()
         old = self.metadata(ref)
         version = (old["version"] if old else 0) + 1
+        cipher = self.seal(ref, version, value)
+        self.install(ref, old, cipher)
+        return version
+
+    def seal(self, ref, version, value):
+        """Encrypt staged material without publishing a usable credential version."""
+        if self.key is None:
+            raise Locked()
         raw = json.dumps(value, sort_keys=True).encode()
         nonce = secrets.token_bytes(12)
-        cipher = (raw if "locker_plaintext" in self.vulns else
-                  nonce + AESGCM(self.key).encrypt(nonce, raw, f"{ref}:{version}".encode()))
+        return (raw if "locker_plaintext" in self.vulns else
+                nonce + AESGCM(self.key).encrypt(nonce, raw, f"{ref}:{version}".encode()))
+
+    def input_commitment(self, value):
+        """Keyed retry comparison; no public password/API-key guessing oracle."""
+        if self.key is None:
+            raise Locked()
+        key = hmac.digest(self.key, b"purser-account-input-key-v1", "sha256")
+        return hmac.new(key, json.dumps(value, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+
+    def install(self, ref, expected, cipher):
+        """Publish presealed bytes atomically with the owner's account decision."""
+        if self.key is None:
+            raise Locked()
+        if self.metadata(ref) != expected:
+            raise Locked("credential_changed")
+        version = (expected["version"] if expected else 0) + 1
         self.db.execute("INSERT INTO credential_versions VALUES(?,?,?)", (ref, version, cipher))
         self.db.execute("INSERT OR REPLACE INTO locker_credentials VALUES(?,?,0)", (ref, version))
         return version

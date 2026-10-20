@@ -24,7 +24,7 @@ from purser.receiver import FakeReceiver
 from purser.store import VersionedStore
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-ERAS = ["step24", "step27", "step32", "step33", "step34", "step35"]
+ERAS = ["step24", "step27", "step32", "step33", "step34", "step35", "step36"]
 ACCT = "acct@firm.example"
 
 
@@ -45,7 +45,7 @@ def open_broker(db, vulns=()):
 def test_an_older_database_is_brought_up_to_date(era, tmp_path):
     db, handles = copy_of(era, tmp_path)
     b, _ = open_broker(db)
-    start = {"step33": 2, "step34": 3, "step35": 4}.get(era, 0)
+    start = {"step33": 2, "step34": 3, "step35": 4, "step36": 5}.get(era, 0)
     assert (b.schema["from"], b.schema["to"]) == (start, migrations.LATEST)
     assert [m["version"] for m in b.schema["applied"]] == list(range(start + 1, migrations.LATEST + 1))
     assert migrations.version(b.db) == migrations.LATEST

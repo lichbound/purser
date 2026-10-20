@@ -57,6 +57,12 @@ def root_message(request: str, fingerprint: str, display_sha256: str, approve: b
         separators=(",", ":")).encode()
 
 
+def account_message(request: str, fingerprint: str, display_sha256: str, approve: bool) -> bytes:
+    return b"purser-account-v1\n" + json.dumps(
+        [request, fingerprint, display_sha256, "approve" if approve else "decline"],
+        separators=(",", ":")).encode()
+
+
 def person_message(peer: str, nonce: str, action: str, target: str) -> bytes:
     """What a person's key signs to carry out an action on their own devices."""
     return PERSON_PREFIX + json.dumps([peer, nonce, action, target],

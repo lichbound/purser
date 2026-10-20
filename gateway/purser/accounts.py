@@ -195,12 +195,14 @@ class Registry:
         self.audit("account.add", self.get(name))
         return self.get(name)
 
-    def audit(self, action, account):
+    def audit(self, action, account, *, actor="operator", **origin):
+        self.b.db.execute("INSERT INTO account_revisions VALUES(?,1) ON CONFLICT(name) "
+                          "DO UPDATE SET revision=revision+1", (account.name,))
         account = self.get(account.name)
         meta = self.b.locker.metadata(account.credential_ref)
         pool = self.b.pool_or_none(account.pool) if account.pool else None
         self.b.journal.record("account", protected=True, action=action, account=account.name,
-                              owner=account.owner, actor="operator", interim=account.interim,
+                              owner=account.owner, actor=actor, interim=account.interim, **origin,
                               config=account.config, policy=account.policy,
                               credential_version=meta["version"] if meta else None,
                               idempotent=account.idempotent, window=account.window,

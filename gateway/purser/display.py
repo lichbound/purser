@@ -90,3 +90,28 @@ def root_request(request: str, requester: str, person: str, scope: dict, binding
     for name in ("ops", "objects", "writes", "pins", "recipients", "max_recipients", "endpoints", "accounts"):
         lines.append(name + ": " + json.dumps(scope[name], ensure_ascii=True, sort_keys=True))
     return "\n".join(lines)
+
+
+def account_change(value: dict) -> str:
+    import json
+    base = value["base"]
+    current = base["credential"] if base else None
+    lines = ["Approve this account change?", "Owner: " + value["owner"],
+             "Account: " + value["name"], "Action: " + value["action"],
+             "Prepared by: " + value["source"], "Request: " + value["request"],
+             "Current account revision: " + str(base["revision"] if base else None),
+             "Current credential: " + json.dumps(current, sort_keys=True),
+             "Current account: " + json.dumps(base["account"] if base else None, ensure_ascii=True, sort_keys=True),
+             "Proposed settings: " + json.dumps(value["params"], ensure_ascii=True, sort_keys=True)]
+    if value["cipher_sha256"]:
+        lines += ["New credential version: " + str((current["version"] if current else 0) + 1),
+                  "Encrypted credential commitment: " + value["cipher_sha256"],
+                  "Credential text is never displayed. This activates the prepared credential."]
+    if value["action"] == "adopt":
+        lines.append("Confirm ownership of this existing account. Credential version and revocation stay unchanged.")
+    if value["action"] == "revoke":
+        lines.append("Stop this account's credential. Held effects and budgets remain held.")
+    if value["action"] == "add" and value["params"].get("kind") == "mail":
+        lines.append("A matching legacy service mail account is retired. Existing grants are not rewritten.")
+    lines.append("No grant is added or widened by this change.")
+    return "\n".join(lines)

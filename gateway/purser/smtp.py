@@ -50,8 +50,14 @@ def load_config(path: str | Path) -> dict:
     if path.stat().st_mode & 0o077:
         raise ValueError(f"{path} must be readable only by its owner (chmod 600)")
     cfg = json.loads(path.read_text())
+    return validate_config(cfg)
+
+
+def validate_config(cfg: dict) -> dict:
+    """The same strict configuration grammar for file import and person input."""
     if not isinstance(cfg, dict) or not REQUIRED <= set(cfg) or set(cfg) - REQUIRED - OPTIONAL:
         raise ValueError(f"mail config needs exactly {sorted(REQUIRED)}, optionally {sorted(OPTIONAL)}")
+    cfg = dict(cfg)
     if type(cfg["port"]) is not int or not all(isinstance(cfg[k], str) and cfg[k]
                                                  for k in ("host", "username", "password", "from")):
         raise ValueError("mail config has a field of the wrong type")

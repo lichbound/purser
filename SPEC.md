@@ -17,7 +17,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 885 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 928 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -191,6 +191,15 @@ exact display; issuance is atomic and account-bound. Operator root issuance and
 invitation are then refused, including after configuration removal. Existing
 grants keep their expiry/revocation rules ([step 36](gateway/reports/gateway-36-signed-roots.md)).
 
+In signed mode, person-account additions/imports, rotations and adoption of
+interim accounts also require the owner's exact signature. Credentials are
+sealed in pending state and cannot authenticate until approval. The signature
+binds encrypted bytes, account revision, credential version, settings and decision;
+installation and consumption commit together. An emergency operator revocation
+stops immediately, is explicitly audited, and invalidates older pending changes,
+including after a repeated stop. Owners can sign revocation themselves. Service
+accounts remain operator-managed ([step 37](gateway/reports/gateway-37-signed-accounts.md)).
+
 **An SDK for agents** (D27, [report](gateway/reports/gateway-26-sdk.md)). `purser_client` is a small Python library that speaks only the wire protocol:
 - effects return typed outcomes, with `uncertain` a value rather than an error;
 - a lost reply carries its operation ID, and nothing is resent behind the caller's back;
@@ -232,7 +241,8 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
 | Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
 | Accounts (D30): person ownership and named grants; narrowing; service people/operation/endpoint policy and one shared pool across people; account-bound approvals and effects; CLI-only management and readonly account health/pane | Enforced against synthetic providers and disposable services; saved pre-account requests retain their IDs and reservations ([step 35](gateway/reports/gateway-35-accounts.md)). Live service not upgraded |
-| Person-signed roots (D28): exact signed scope; configured caps and account eligibility; one shared pool and one issuance; client session binding; signed root revocation; durable cutover from operator issuance | Enforced against software passkeys, the standalone device helper and SDK on disposable services ([step 36](gateway/reports/gateway-36-signed-roots.md)); live cutover, signed account management and notifications remain pending |
+| Person-signed roots (D28): exact signed scope; configured caps and account eligibility; one shared pool and one issuance; client session binding; signed root revocation; durable cutover from operator issuance | Enforced against software passkeys, the standalone device helper and SDK on disposable services ([step 36](gateway/reports/gateway-36-signed-roots.md)); live cutover and notifications remain pending |
+| Owner-signed accounts (D28/D30): sealed pending credentials; exact owner consent; atomic activation; revision-bound emergency stops; private views and replay-safe decisions | Enforced through disposable services, the CLI and device helper, synthetic HTTP/SMTP providers and schema-5 state written by released code ([step 37](gateway/reports/gateway-37-signed-accounts.md)); no live upgrade |
 | The Locker (D30): encrypted credential versions; revocation and locked startup without changed authority; owner-only file keys; old-version HTTP and SMTP reply redaction | Enforced against synthetic providers and disposable service state; actual Windows TPM round trip from WSL ([step 34](gateway/reports/gateway-34-locker.md)). Pre-upgrade backups retain plaintext |
 | Versioned migrations (step 33): state from steps 24, 27 and 32, written by their own code, opens under today's gateway with a copy saved first; nothing old is lost or revived (handles work, revocations hold, spent budgets stay spent, the old send replays without acting); a failed migration changes nothing; state from a newer gateway is refused | Enforced against saved databases ([report](gateway/reports/gateway-33-migrations.md)) |
 | The pane's sign-in carries no cookie (step 32): the token travels in a link fragment and an Authorization header, kept in the tab's own storage, so no other local server receives it | Enforced against the pane process; checked in a browser on the live service ([report](gateway/reports/gateway-32-pane-token.md)) |
@@ -279,7 +289,7 @@ How the evidence was checked:
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers. For mail, only a copy found in the sending account answers; a provider that drops the evidence copy, or files it out of the configured folder, leaves the send uncertain.
 - **Mail evidence shows acceptance, not delivery.** The copy proves the provider took the message and relayed it to the sender's own mailbox. It says nothing about the other recipients' servers. Each send also leaves a copy in the sender's inbox.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
-- **Interim person accounts.** The operator adds them on behalf of the named owner, recorded as operator/interim until D28 phase 4. Old unbound pending approvals require fresh account-bound approval. Account-aware clients use `hello` features; the database schema is a storage contract.
+- **Interim person accounts.** Before configured cutover, operator additions stay marked interim. After cutover, additions/rotations wait for the owner's signature; existing accounts require explicit adoption. Operator revocation remains an immediate audited stop. Old unbound pending approvals require fresh account-bound approval. Account-aware clients use `hello` features; the database schema is a storage contract.
 - **Root-grant rollout.** Unconfigured services remain explicitly interim. Configured caps cut over to person-signed roots; the operator may stop but cannot issue/invite new roots after that cutover. Existing grants retain expiry/revocation rules. Read/write quotas and separate per-operation pools are not implemented; the shared external-effect pool is bounded by every requested external kind's cap.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
