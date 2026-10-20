@@ -8,9 +8,10 @@ import sqlite3
 
 from .client import PurserError, ReplyLost, canonical
 from .recovery import RecoveryRequired
+from . import migrations
 
 VULNERABILITIES = frozenset({"foreign_handle", "role_ops", "generation", "grant_width",
-                             "analyst_send", "audit", "operation_bounds", "command_replay", "assignment_persistence"})
+                             "analyst_send", "audit", "operation_bounds", "command_replay", "assignment_persistence"}) | migrations.VULNERABILITIES
 ROLES = {"analyst_a", "analyst_b", "assembler", "sender"}
 
 
@@ -21,19 +22,9 @@ class WorkerState:
         self.client, self.vulnerabilities = client, set(vulnerabilities)
         self.memory_assignment = None
         path = directory / "work.sqlite"
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db, self.migration = migrations.open_database(path, "worker",
+            vulnerabilities=self.vulnerabilities & migrations.VULNERABILITIES)
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript("""
-          CREATE TABLE IF NOT EXISTS current (id INTEGER PRIMARY KEY CHECK(id=1), assignment TEXT);
-          CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, fingerprint TEXT, op TEXT,
-            idem TEXT, generation INTEGER, state TEXT, reply TEXT);
-          CREATE TABLE IF NOT EXISTS audit (n INTEGER PRIMARY KEY, command TEXT, op TEXT,
-            idem TEXT, generation INTEGER, outcome TEXT, decision TEXT);
-        """)
 
     def close(self):
         self.db.close()

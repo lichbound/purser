@@ -47,13 +47,16 @@ def say(line: str) -> None:
 
 
 def wait_for(path: Path, what: str, check=lambda data: True) -> dict:
+    from bosun.state_json import document, NewerState
     say(f"Waiting for {what} ({path.name} in iCloud Drive)...")
     while True:
         if path.exists():
             try:
-                data = json.loads(path.read_text())
+                data = document(json.loads(path.read_text()), path.name)
                 if check(data):
                     return data
+            except NewerState:
+                raise
             except (ValueError, OSError):
                 pass  # still syncing
         time.sleep(1)

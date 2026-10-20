@@ -13,6 +13,7 @@ from .workflow import Report, Workflow
 
 def configuration(path):
     config = read_bundle(Path(path))
+    config.pop("schema", None)  # Format metadata never changes a legacy schedule fingerprint.
     # No operator state/socket or credential configuration enters this process.
     allowed = {"address", "pin", "peer", "key", "parent", "effect_seconds"} | {f.name for f in fields(Report)}
     if set(config) - allowed:
@@ -36,6 +37,8 @@ def report_from(config):
 def export_metrics(ledger, coordinator, run, path):
     """Always publish an envelope, including an explicit unavailable observation."""
     import time
+    if Path(path).exists():
+        read_bundle(Path(path))  # Refuse a future export before overwriting it.
     try:
         payload = {"available": True, "metrics": metrics(ledger, coordinator, run)}
     except Exception as exc:
@@ -49,6 +52,9 @@ def execute(config_path, directory, run, *, checkpoint=None):
     """One four-local-worker advancement; pauses and crashes retain authority/IDs."""
     config = configuration(config_path)
     directory = Path(directory)
+    sample_path = directory / "controller" / "metrics.json"
+    if sample_path.exists():
+        read_bundle(sample_path)
     client = connect(config)
     ledger = Ledger(directory / "controller" / "run.sqlite")
     workers = {}

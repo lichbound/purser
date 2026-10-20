@@ -56,6 +56,39 @@ Bosun stores scheduling facts and uses ordinary Purser grants. This authorized c
 
 ## State
 
+Slice 9 owns its migration implementation in `bosun/migrations.py`; it imports
+no gateway code. All three SQLite stores use `PRAGMA user_version`, starting at
+1 for the frozen slice-8 baseline in `state_baseline.py`. Legacy version 0
+receives missing additive tables and event triggers without rewriting any row
+or inventing event history. The old ledger `meta.schema=1` remains legacy
+metadata, separate from the SQLite migration version.
+
+Each appended migration and its version bump share one `BEGIN IMMEDIATE`
+transaction. Before an existing database's first pending migration, a separate
+SQLite reader backs up its committed view, including committed WAL pages,
+while the writer holds its write reservation. The exclusive-created sibling
+copy is mode 0600 and its file and directory are synchronized before the
+migration action. A copy failure prevents migration; a failed action rolls back
+that step. Earlier successfully committed steps remain committed. New databases
+and current-version reopenings create no copy. The migration list must remain
+consecutive, ordered, append-only and additive.
+
+Version checks precede journal-mode changes. Future SQLite or JSON state fails
+with a clear newer-Bosun message. Inspector/metrics opens use SQLite `mode=ro`,
+never call migration actions, and accept understood version-0 tables with
+optional history unavailable. Missing required tables report that a writer must
+migrate first. SQLite can maintain transient WAL coordination sidecars; no
+database or saved JSON bytes are changed by these readers.
+
+JSON schema 1 adds format metadata to the legacy coordinator, schedule, worker
+identity, channel key/registration, bootstrap and simulator documents. Legacy
+schema 0 is explicitly understood and upgraded in memory, then persisted only
+on a normal writer save. Coordinator format metadata is excluded from scope
+fingerprints, preserving existing schedule reservations. Metrics began at
+schema 1; unversioned metrics cannot release a reservation. Unsupported metrics
+are refused before dispatch and before export overwrites. Exact contracts and
+the state inventory are in `protocol.md`.
+
 The fixed graph is two analysts, then assembler, then sender. Steps use `blocked`, `ready`, `assigned`, `running`, `result_available`, `failed`, `cancelled`. Attempts retain generations and actual handle references. Effects are separate: a sender can have `state=result_available` and `effect=uncertain` simultaneously.
 
 Runs can be `ready`, `running`, `paused`, `complete`, `failed`, `stopping`, `stopped`. Confirmed terminal runs do not schedule on resume. SQLite tables store runs, steps, attempts, commands, artifacts and schema metadata. State transitions are transactional, with WAL and full synchronization. A POSIX lock excludes a second mutable controller.

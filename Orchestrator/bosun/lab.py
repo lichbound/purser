@@ -13,7 +13,7 @@ import time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 
-from .channel import secret_file
+from .channel import secret_file, read_bundle
 from .client import encode, receive, transmit
 from .tls import certificate
 from .timing import HTTP_SECONDS, RUN_CAP, MAX_MODEL_CALLS, Timing
@@ -228,7 +228,7 @@ class DemoLab:
         from .client import WireClient, decode
         from .inspect import inspect_run
         from .ledger import Ledger
-        config = json.loads(self.config_path.read_text())
+        config = read_bundle(self.config_path)
         ledger = Ledger(ledger_path, read_only=True)
         client = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]))
         try:

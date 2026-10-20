@@ -17,6 +17,7 @@ from .client import PurserError, ReplyLost, WireClient, decode, encode, receive,
 from .recovery import RecoveryRequired
 from .workflow import Job, MAX_BYTES, deterministic_worker, digest
 from .assignments import WorkerState
+from . import state_json
 from .timing import RETRY_SECONDS
 
 
@@ -42,9 +43,17 @@ def identity(directory, config, *, connector=None):
     import fcntl
     lock = os.open(directory / "lock", os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        return _identity_client(directory, config, connector=connector), lock
+    except BaseException:
+        os.close(lock)
+        raise
+
+
+def _identity_client(directory, config, *, connector=None):
     path = directory / "identity.json"
     if path.exists():
-        saved = json.loads(path.read_text())
+        saved = state_json.read(path, "worker identity")
         if any(saved[n] != config[n] for n in ("address", "pin", "peer")):
             raise ValueError(
                 f"{directory} holds this worker's identity for another gateway or run "
@@ -54,7 +63,7 @@ def identity(directory, config, *, connector=None):
     else:
         key = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         saved = {n: config[n] for n in ("address", "pin", "peer", "code")}
-        saved.update(key=encode(key), pending=True)
+        saved.update(key=encode(key), pending=True, schema=state_json.SCHEMA)
         save(path, saved)  # Durable BEFORE an enrollment that could consume its code.
     client = WireClient(saved["address"], saved["pin"], saved["peer"], decode(saved["key"]),
                         effect_seconds=config.get("effect_seconds", saved.get("effect_seconds")), connector=connector)
@@ -72,7 +81,7 @@ def identity(directory, config, *, connector=None):
         client.negotiate()
     saved.update(pending=False, code=None, effect_seconds=client.configured_effect_seconds)
     save(path, saved)
-    return client, lock
+    return client
 
 
 def compute(state, write_handle, args, context):
@@ -272,7 +281,7 @@ def remote(options):
     state = WorkerState(directory, client)
     key = channel_identity(directory, client)
     registration = directory / "channel-registration.json"
-    saved = json.loads(registration.read_text()) if registration.exists() else {
+    saved = state_json.read(registration, "channel registration") if registration.exists() else {
         "address": bundle["channel_address"], "pin": bundle["channel_pin"], "token": bundle["channel_token"]}
     if (saved["address"], saved["pin"]) != (bundle["channel_address"], bundle["channel_pin"]):
         raise RecoveryRequired("worker channel destination changed")

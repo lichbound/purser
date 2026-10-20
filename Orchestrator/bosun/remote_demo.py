@@ -23,6 +23,9 @@ PAUSE_RETRIES = (2, 5, 10)
 def coordinate(options):
     service_mode = getattr(options, "service_mode", False)
     config = configuration(options.config) if service_mode else read_bundle(options.config)
+    sample_path = options.directory / "controller" / "metrics.json"
+    if service_mode and sample_path.exists():
+        read_bundle(sample_path)
     coordinator = WireClient(config["address"], config["pin"], config["peer"], decode(config["key"]),
                               effect_seconds=config.get("effect_seconds"))
     coordinator.negotiate()

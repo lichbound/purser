@@ -3,6 +3,7 @@
 from dataclasses import asdict
 
 from .client import Features
+from .state_json import document
 from .fake import FakePurser
 from .workflow import Report, STEPS
 
@@ -27,17 +28,18 @@ def setup(features=Features()):
 def export(service):
     names = ("grants", "objects", "pools", "replays", "decisions", "approvals",
              "invitations", "deliveries", "calls", "losses", "now", "uncertain_next")
-    return {**{name: getattr(service, name) for name in names}, "demo": True,
+    return {**{name: getattr(service, name) for name in names}, "demo": True, "schema": 1,
             "features": asdict(service.features), "peers": sorted(service.peers),
             "people": sorted(service.people)}
 
 
 def restore(state):
+    state = document(state, "simulated service")
     if state.get("demo") is not True:
         raise ValueError("not a demo service snapshot")
     service = FakePurser(Features(**state["features"]))
     for name, value in state.items():
-        if name not in {"features", "demo", "peers", "people"}:
+        if name not in {"features", "demo", "peers", "people", "schema"}:
             setattr(service, name, value)
     service.peers, service.people = set(state["peers"]), set(state["people"])
     return service

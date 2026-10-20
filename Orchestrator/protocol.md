@@ -164,6 +164,84 @@ The additive ledger `events(seq,run,at,kind,subject,state,detail)` records host 
 
 Terminal times require an outbox `status` record owned by the coordinator; mail replies and worker-owned status records cannot establish them, even when they include forged source labels or journal entries. Approval readiness uses coordinator-owned `approval.status` on the run's ancestor handle, recorded as `<run>:sender:<generation>:approval-observation`; legacy `approval-status` commands retain their original identity and are not trusted timing evidence.
 
+## Persistent state formats (slice 9)
+
+These versions describe Bosun's local state, independently of Purser's wire
+`hello.protocol` and advertised features. Bosun already requires wire protocol
+1 and negotiates features; no gateway schema version is inferred from those.
+
+| State | Contents | Opener / writer |
+|---|---|---|
+| `controller/run.sqlite` (demo: `bosun.sqlite`) | `meta`, runs, steps, generations/attempts, durable outbox requests and receipts, artifacts, pauses, attribution evidence, event history and triggers | `Ledger`; coordinator/workflow writes; inspector, metrics and demo status use `Ledger(read_only=True)` |
+| Each worker's `work.sqlite` | Current assignment, command fingerprints/IDs/receipts, independent audit | `WorkerState` in the local or remote worker |
+| `channel/channel.sqlite` | Remote peer names, hashed bootstrap tokens, expiry, consumed flag and registered public keys | `ChannelServer` |
+| `coordinator.json` | Enrolled coordinator address/pin/peer/key, parent handle, optional timing fallback and report scope | Operator setup/lab writes; service runner, schedule, remote demo, inspector and metrics read |
+| `schedule.json` | Monotone next-run counter and active `{run,directory,configuration}` output reservation | `schedule.tick`, under the existing schedule lock |
+| `controller/metrics.json` | Versioned observation/availability envelope and slice-7 metrics | Service runner exports atomically; schedule consumes; intended for a future pane |
+| Worker `identity.json` | Gateway address/pin/peer, own session key, enrollment pending/code, optional timing fallback | `worker.identity`; persisted before enrollment and reused on reconnect |
+| Worker `channel-key.json`, `channel-registration.json` | Separate channel key; destination/pin and unconsumed token or null | `channel_identity` and remote worker startup/reconnect |
+| Bootstrap `bundle.json`, `pairing.json` | Bounded worker bootstrap or operator-published pairing details | Channel/operator shell writes; worker or Mac helper reads |
+| `setup.json`, temporary `enrollment.json` | Fail-closed provisioning phase/known root and pending coordinator enrollment material | Operator setup only; existing setup marker always prevents reissuance |
+| Demo `fake-service.json` | Explicit simulator authority, objects, budgets, effects, deliveries and feature set | Demo CLI via `demo.export/restore`; never a production authority backend |
+
+SQLite **version 0** means state from before slice 9. **Version 1** is each
+store's additive slice-8 baseline. Every migration and its `user_version` bump
+commit together. Migration lists are append-only: never edit/reorder a released
+step or drop/rewrite stored state. Existing ledger `meta.schema` remains `1`;
+it is not the migration counter. Existing unrecognized legacy meta versions
+are refused as well.
+
+Before the first pending migration of an existing database, a complete SQLite
+backup is saved beside it as `NAME.vVERSION.bak`, or
+`NAME.vVERSION-N.bak` if that name exists. It includes committed WAL state,
+is created exclusively with mode 0600, and is synchronized before the action.
+One copy covers a migration chain. Current-version and new databases produce
+none. A failed action/version bump rolls back its entire step, leaving the
+pre-migration copy available. Successfully committed earlier steps are not
+rolled back if a later step fails. A copy failure prevents all migration work.
+
+Newer SQLite state is refused before changing journal settings. Read-only
+openers never migrate or take the controller's writer lock. Version-0 ledgers
+with the core tables can be inspected with missing additive history marked
+unavailable; otherwise they report `migration needed` and ask for a writer
+open. Future versions are refused by the inspector and metrics CLI too.
+Database and saved JSON bytes are unchanged by reading. SQLite's normal
+read-only WAL access may create/use transient `-wal`/`-shm` coordination files.
+
+All Bosun JSON documents now declare an integer **`schema:1`**. Missing schema
+or explicit 0 is the legacy form for configuration, schedule, identities,
+bootstrap/provisioning documents and simulator snapshots: its fields retain
+their existing meaning and the reader explicitly adds schema 1 in memory.
+Read-only reads do not save the conversion. A normal atomic writer save
+persists schema 1. No conversion changes keys, assignment IDs, run IDs, effect
+IDs, counters, destinations or reserved outputs. Coordinator `schema` is
+excluded from schedule configuration fingerprints so the metadata alone cannot
+invalidate a legacy reservation. Unknown newer schemas and malformed version
+values (including booleans) are refused before using them.
+
+**Metrics schema 1** already existed in slice 8 and promises:
+
+- Envelope `{schema:1, run, observed_at, available}`; `observed_at` is host wall
+  time of the export, not a gateway event timestamp.
+- With `available:true`, `metrics` contains `{runs:[...], completion_rate:...}`
+  under the slice-7 contract above. Each run preserves provenance, unavailable
+  reasons, outcome and complete/partial effect evidence. `available` alone
+  does not mean the run completed or that enumeration was complete.
+- With `available:false`, `error` is an exception class and `reason` explains
+  unavailable gateway evidence; no successful metric observation is implied.
+- A reader must refuse unknown newer schema; unsupported or absent schema is
+  never completion/release evidence. A writer refuses to overwrite a future
+  export. Schema 0/unversioned metrics have no supported contract and must be
+  regenerated, rather than guessed from their fields.
+- A schedule releases only on its existing complete outcome, available and
+  complete evidence, with no held reservation. A metrics cache never supplies
+  authority or authorizes replay, refund, renewal or another effect.
+
+No Bosun migration opens Purser state. Purser-owned person-device state and
+mail/model configuration passed into the lab keep their own formats; Bosun
+does not own or migrate them. TLS PEM files, lock files, uploaded input copies,
+operator unit files and the Mac code kit are not databases.
+
 ## Bounds
 
 One run per ledger, one mutable controller, four roles, three compute generations (one automatic replacement per compute step), 512 commands, 64 KiB per UTF-8 input/output and at most 3,600 seconds per grant within ancestors. The run duration comes from the workload. Derivation leaves five seconds below reported remaining time; assignments pause when any handle cannot cover their estimate. Workers receive separate narrow read/write handles; supported views pin input versions. Run and sender share one-send limits. Model generations share a separate per-step allowance. Stop revokes before claiming success and returns the read-only inspection. Prior data and outcomes remain intact.

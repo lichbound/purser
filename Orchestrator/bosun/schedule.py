@@ -17,6 +17,7 @@ import signal
 
 from .channel import read_bundle, secret_file
 from .client import canonical
+from . import state_json
 from .service_run import configuration, execute, execute_remote
 
 VULNERABILITIES = frozenset({"overlapping_runs"})
@@ -46,7 +47,7 @@ def tick(config_path, directory, name, *, vulnerabilities=(), runner=execute):
     # All reports under this coordinator serialize, including differently named timers.
     state_path = config_path.parent / "schedule.json"
     with exclusive(config_path.parent / "schedule.lock"):
-        state = read_bundle(state_path) if state_path.exists() else {"next": 1, "active": None}
+        state = read_bundle(state_path) if state_path.exists() else {"schema": 1, "next": 1, "active": None}
         fingerprint = hashlib.sha256(canonical(config).encode()).hexdigest()
         active = state["active"]
         if active and "overlapping_runs" not in vulnerabilities:
@@ -60,9 +61,11 @@ def tick(config_path, directory, name, *, vulnerabilities=(), runner=execute):
             state.update(next=state["next"] + 1, active=active)
             # Commit reservation BEFORE any invitation, grant or output operation.
             secret_file(state_path, state)
-        result = runner(config_path, target, run)
         sample_path = target / "controller" / "metrics.json"
-        sample = read_bundle(sample_path) if sample_path.exists() else {}
+        if sample_path.exists():
+            read_bundle(sample_path)  # Refuse unsupported state before dispatch.
+        result = runner(config_path, target, run)
+        sample = state_json.document(read_bundle(sample_path), "metrics") if sample_path.exists() else {}
         evidence = sample.get("metrics", {}).get("runs", [{}])[0].get("effects", {})
         terminal = result["state"] in {"complete", "stopped"} and sample.get(
             "metrics", {}).get("runs", [{}])[0].get("outcome", {}).get("status") == "complete"

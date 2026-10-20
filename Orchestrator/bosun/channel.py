@@ -20,18 +20,19 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from .client import Features, ReplyLost, canonical, decode, encode, pinned_socket, receive, transmit
 from .recovery import RecoveryRequired
+from . import migrations, state_json
 from .transport import REPLY_SECONDS, WorkerProxy
 
 PORT = 8744
 VULNERABILITIES = frozenset({"channel_token", "channel_expiry", "channel_challenge", "channel_signature",
-                             "channel_sequence", "channel_key_separation", "bundle_mode"})
+                             "channel_sequence", "channel_key_separation", "bundle_mode"}) | migrations.VULNERABILITIES
 
 
 def secret_file(path, value):
     from .worker import save
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    save(path, value)
+    save(path, state_json.document(value, path.name))
 
 
 def channel_message(challenge, peer):
@@ -129,12 +130,8 @@ class ChannelServer:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = directory / "channel.sqlite"
-        fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
-        os.close(fd)
-        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("CREATE TABLE IF NOT EXISTS workers(peer TEXT PRIMARY KEY, token TEXT, expires REAL, used INTEGER, public TEXT)")
+        self.db, self.migration = migrations.open_database(path, "channel",
+            vulnerabilities=self.vulnerabilities & migrations.VULNERABILITIES, check_same_thread=False)
         self.lock, self.stop, self.proxies, self.threads = threading.Lock(), threading.Event(), {}, []
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -258,7 +255,7 @@ class ChannelServer:
 def channel_identity(directory, client, *, vulnerabilities=()):
     path = directory / "channel-key.json"
     if path.exists():
-        raw = decode(json.loads(path.read_text())["key"])
+        raw = decode(state_json.read(path, "channel identity")["key"])
     else:
         raw = Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
         secret_file(path, {"key": encode(raw)})
@@ -289,7 +286,7 @@ def connect_channel(bundle, key, token=None):
 def read_bundle(path, *, vulnerabilities=()):
     if "bundle_mode" not in vulnerabilities and path.stat().st_mode & 0o077:
         raise RecoveryRequired("bootstrap bundle must be mode 0600")
-    return json.loads(path.read_text())
+    return state_json.document(json.loads(path.read_text()), path.name)
 
 
 def prepare_bundle(ledger, coordinator, server, run, parent, role, path, *, gateway_address, channel_address):

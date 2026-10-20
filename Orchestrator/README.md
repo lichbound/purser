@@ -1,8 +1,28 @@
 # Bosun
 
-Slice 8 joins a standing Purser service, resumes scheduled reports, and exports their metrics. See [the slice 8 report](reports/slice-8.md). Slice 7 added mail evidence and metrics; slice 6 confined local workers.
+Slice 9 versions Bosun's persisted state, migrates legacy databases with a
+saved copy, and refuses state written by newer Bosun versions. See [the slice 9
+report](reports/slice-9.md). Slice 8 joined the standing service and scheduled
+reports; slice 7 added evidence/metrics; slice 6 confined local workers.
 
-> **Handoff (2026-10-19):** setup is operator tooling; execution and timers use only the coordinator's enrolled session. Lab mode remains the default. Service tests use temporary loopback services and synthetic mail, and never query Matt's service. Validation: **274 passed in 498.21s (0:08:18)**; **195** subprocess tests passed three consecutive times; **11 planted bugs caught**. Details are in the slice 8 report. No unit, forwarder, pairing or real mail was run on Matt's behalf.
+> **Handoff (2026-10-19):** all three SQLite stores now use `user_version=1`:
+> coordinator ledger, each worker's assignments/receipts/audit, and the remote
+> channel registry. Writer opens save a mode-0600 sibling copy before migrating
+> existing version-0 state, preserving IDs, keys, held effects and history.
+> Read-only inspection/metrics never migrate. JSON formats declare schema 1;
+> legacy reads are explicit and a schema field alone cannot invalidate an old
+> schedule reservation. Historical fixtures come from slices 5, 7 and reviewed
+> 8. Validation: **331 tests passed**, **252 subprocess-heavy tests passed
+> three consecutive times**, and **12 planted bugs were caught**. No live
+> service, identity, credential, Mac, timer or real provider was operated.
+
+The first writer open upgrades old state; merely inspecting it does not. Copies
+are `NAME.vVERSION.bak` beside each SQLite database (numbered suffixes avoid
+overwriting an existing copy). Keep copies with the corresponding identities
+and configuration. Restoring a database alone cannot undo external effects.
+An unsupported future state version requires the matching newer Bosun or an
+operator-coordinated restore. The full state/version contract is in
+[protocol.md](protocol.md#persistent-state-formats-slice-9).
 
 ## Against the standing service
 

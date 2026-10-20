@@ -1,0 +1,1 @@
+{"address": "fixture.invalid:1", "pin": "0000000000000000000000000000000000000000000000000000000000000000", "peer": "analyst_a", "code": null, "key": "7DPsSQlp9B+irX4Li37lzqLvTJaeAzrmzJ1DbcrBipg=", "pending": false, "effect_seconds": {"http.send": 180, "mail.send": 1, "dispatch.send": 1}}
