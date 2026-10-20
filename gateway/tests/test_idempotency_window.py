@@ -85,6 +85,7 @@ def test_an_older_state_database_gains_the_columns(tmp_path, api):
     old = sqlite3.connect(db)
     old.execute("ALTER TABLE http_credentials DROP COLUMN idem_window")
     old.execute("ALTER TABLE http_exchanges DROP COLUMN sent_at")
+    old.execute("PRAGMA user_version = 0")  # as written before versioned migrations (step 33)
     old.commit()
     old.close()
     b = Broker(VersionedStore(), FakeReceiver(), VirtualClock(), Journal(), db_path=db,

@@ -58,6 +58,7 @@ from .remote import PEER_NAME, approval_message, person_message, verify_signatur
 from .webauthn import check_assertion
 from .clock import ElapsedClock, VirtualClock
 from .journal import Journal
+from . import migrations
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
@@ -111,6 +112,9 @@ VULNERABILITIES = frozenset({
     "absence_refunds",    # an evidence copy not found settles the send as failed (D26)
     "resend_after_window",  # reconciliation resends after the origin may have forgotten the key (D29)
     "sequential_idempotency_keys",  # an Idempotency-Key is the bare decision ID, repeated by any new gateway
+    "ignore_newer_schema",  # state written by a newer Purser is opened anyway (step 33)
+    "migrate_without_transaction",  # a migration that fails partway leaves its changes (step 33)
+    "migrate_without_backup",  # an existing database is migrated without saving a copy first (step 33)
 })
 
 # What `hello` reports, so a client asks instead of guessing.
@@ -154,56 +158,6 @@ def _preview(data: bytes) -> dict:
     return {"text": data[:PREVIEW_BYTES].decode("utf-8", "replace"), "size": len(data),
             "complete": len(data) <= PREVIEW_BYTES,
             "sha256": hashlib.sha256(data).hexdigest()}
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS grants (
-    gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
-    ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
-    expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
-    max_recipients INTEGER, endpoints TEXT NOT NULL DEFAULT '[]', writes TEXT,
-    pins TEXT NOT NULL DEFAULT '{}');
-CREATE TABLE IF NOT EXISTS pools (
-    pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
-    reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS sends (
-    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, recipient TEXT NOT NULL,
-    status TEXT NOT NULL, decision TEXT NOT NULL, pools TEXT NOT NULL,
-    PRIMARY KEY (root, idem));
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS approvals (
-    aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
-    expires_at REAL NOT NULL, decided_by TEXT);
-CREATE TABLE IF NOT EXISTS command_ops (
-    root TEXT NOT NULL, idem TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
-    result TEXT NOT NULL, PRIMARY KEY (root, idem));
-CREATE TABLE IF NOT EXISTS write_ops (
-    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, decision TEXT NOT NULL,
-    status TEXT NOT NULL, version INTEGER, PRIMARY KEY (root, idem));
-CREATE TABLE IF NOT EXISTS persons (peer TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS devices (
-    device TEXT PRIMARY KEY, peer TEXT NOT NULL, kind TEXT NOT NULL, key BLOB NOT NULL,
-    credential_id TEXT, rp_id TEXT, origin TEXT, session_key BLOB,
-    added_at REAL NOT NULL, added_by TEXT NOT NULL, status TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS http_credentials (
-    origin TEXT PRIMARY KEY, header TEXT NOT NULL, value TEXT NOT NULL,
-    idempotent INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS http_exchanges (
-    decision TEXT PRIMARY KEY, request TEXT NOT NULL, response TEXT);
-CREATE TABLE IF NOT EXISTS mail_evidence (
-    decision TEXT PRIMARY KEY, message_id TEXT NOT NULL, raw BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS invites (
-    iid TEXT PRIMARY KEY, code_sha256 TEXT UNIQUE NOT NULL, inviter TEXT NOT NULL,
-    peer TEXT NOT NULL, bounds TEXT NOT NULL, expires_at REAL NOT NULL, status TEXT NOT NULL,
-    redeemed_key TEXT);
-CREATE TABLE IF NOT EXISTS recoveries (
-    rid TEXT PRIMARY KEY, peer TEXT NOT NULL, started_at REAL NOT NULL, ready_at REAL NOT NULL,
-    lapses_at REAL NOT NULL, status TEXT NOT NULL, closed_by TEXT);
-CREATE TABLE IF NOT EXISTS person_actions (
-    nonce TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
-    expires_at REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-"""
 
 # Send statuses. "intent" is internal: recorded, not yet resolved.
 TERMINAL = {"accepted", "failed", "cancelled"}
@@ -326,8 +280,7 @@ class Broker:
         self._writing: set[str] = set()  # objects with a write between intent and publish
         self.db = sqlite3.connect(str(db_path), isolation_level=None, check_same_thread=False)
         self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript(SCHEMA)
-        self._add_columns()
+        self.schema = migrations.migrate(self.db, db_path, vulns)  # versioned (step 33)
         if self._meta("instance") is None:  # this state database's own name, made once
             self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
@@ -1504,14 +1457,6 @@ class Broker:
         if "sequential_idempotency_keys" in self.vulns:
             return did
         return f"purser-{self._meta('instance')}-{did}"
-
-    def _add_columns(self) -> None:
-        """Columns added since a table was first made: an older state database gains them."""
-        for table, column, decl in (("http_credentials", "idem_window", "REAL"),
-                                    ("http_exchanges", "sent_at", "REAL")):
-            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
-            if column not in have:
-                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
     def _http_request(self, method, url, headers, body, peer, op, grant) -> http_tool.HttpRequest:
         try:

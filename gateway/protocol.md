@@ -380,6 +380,19 @@ On a real clock:
 
 All broker state persists in `<root>/broker.db`: handles, revocations, pools, operation IDs, the journal, and the clock. Peers' connections don't persist. After a restart, the harness attaches each peer again under the same name, and that peer's handles still work for it and only for it.
 
+**Schema versions (step 33).** `broker.db` records its schema version in SQLite's `user_version` (0 for databases made before versioning).
+- **Upgrading:** on open, each migration above it runs in order, in its own transaction together with the version bump.
+- **The copy first:** before the first migration of an existing database, a copy is saved as `broker.db.v<N>-<time>.bak` (owner-only, via SQLite's online backup).
+- **Newer state:** a database at a version above this gateway's latest is refused at startup.
+- **Only additions:** migrations only add tables and columns, and never rewrite a grant, a status, or a budget.
+
+| Version | Migration |
+|---|---|
+| 1 | Baseline tables as of step 27, created where missing (a step 24 database gains `mail_evidence`) |
+| 2 | `http_credentials.idem_window` and `http_exchanges.sent_at` (D29), where step 28's own open didn't add them |
+
+The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
+
 | Point | What is durable when it's reached |
 |---|---|
 | `write.admitted` / `send.admitted` | Nothing new |

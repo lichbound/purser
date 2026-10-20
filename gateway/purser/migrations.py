@@ -1,0 +1,166 @@
+"""Versioned migrations for the gateway's state database (step 33).
+
+The database records its schema version in SQLite's `user_version`. On
+open, every migration above it runs in order. Each runs in its own
+transaction, together with the version bump, so a failure leaves the
+database exactly as it was. Before the first migration of an existing
+database, a copy is saved beside it (`broker.db.v<N>-<time>.bak`, owner
+only), made with SQLite's online backup.
+
+A database from a newer Purser (a version above this code's latest) is
+refused: running older code on newer state could misread it, and a
+misread grant is a security bug.
+
+Databases made before versioning have version 0. Migration 1 creates the
+tables they may lack (all `IF NOT EXISTS`), and migration 2 adds the step
+28 columns where step 28's own open didn't already add them.
+Migrations only ever add: they never drop a grant, rewrite a status, or
+reset a budget, so no migration can revive revoked authority (invariant 8).
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Callable
+
+BASELINE = """
+CREATE TABLE IF NOT EXISTS grants (
+    gid TEXT PRIMARY KEY, token TEXT UNIQUE NOT NULL, holder TEXT NOT NULL, parent TEXT,
+    ops TEXT NOT NULL, objects TEXT NOT NULL, recipients TEXT NOT NULL,
+    expires_at REAL NOT NULL, pools TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+    max_recipients INTEGER, endpoints TEXT NOT NULL DEFAULT '[]', writes TEXT,
+    pins TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS pools (
+    pid TEXT PRIMARY KEY, lim INTEGER NOT NULL,
+    reserved INTEGER NOT NULL DEFAULT 0, spent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sends (
+    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, recipient TEXT NOT NULL,
+    status TEXT NOT NULL, decision TEXT NOT NULL, pools TEXT NOT NULL,
+    PRIMARY KEY (root, idem));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS approvals (
+    aid TEXT PRIMARY KEY, requester TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL, preview TEXT NOT NULL, status TEXT NOT NULL, approver TEXT,
+    expires_at REAL NOT NULL, decided_by TEXT);
+CREATE TABLE IF NOT EXISTS command_ops (
+    root TEXT NOT NULL, idem TEXT NOT NULL, op TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL, PRIMARY KEY (root, idem));
+CREATE TABLE IF NOT EXISTS write_ops (
+    root TEXT NOT NULL, idem TEXT NOT NULL, fingerprint TEXT NOT NULL, decision TEXT NOT NULL,
+    status TEXT NOT NULL, version INTEGER, PRIMARY KEY (root, idem));
+CREATE TABLE IF NOT EXISTS persons (peer TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS devices (
+    device TEXT PRIMARY KEY, peer TEXT NOT NULL, kind TEXT NOT NULL, key BLOB NOT NULL,
+    credential_id TEXT, rp_id TEXT, origin TEXT, session_key BLOB,
+    added_at REAL NOT NULL, added_by TEXT NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (peer TEXT PRIMARY KEY, key BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS http_credentials (
+    origin TEXT PRIMARY KEY, header TEXT NOT NULL, value TEXT NOT NULL,
+    idempotent INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS http_exchanges (
+    decision TEXT PRIMARY KEY, request TEXT NOT NULL, response TEXT);
+CREATE TABLE IF NOT EXISTS mail_evidence (
+    decision TEXT PRIMARY KEY, message_id TEXT NOT NULL, raw BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS invites (
+    iid TEXT PRIMARY KEY, code_sha256 TEXT UNIQUE NOT NULL, inviter TEXT NOT NULL,
+    peer TEXT NOT NULL, bounds TEXT NOT NULL, expires_at REAL NOT NULL, status TEXT NOT NULL,
+    redeemed_key TEXT);
+CREATE TABLE IF NOT EXISTS recoveries (
+    rid TEXT PRIMARY KEY, peer TEXT NOT NULL, started_at REAL NOT NULL, ready_at REAL NOT NULL,
+    lapses_at REAL NOT NULL, status TEXT NOT NULL, closed_by TEXT);
+CREATE TABLE IF NOT EXISTS person_actions (
+    nonce TEXT PRIMARY KEY, peer TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL,
+    expires_at REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+def _columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _baseline(db: sqlite3.Connection) -> None:
+    """1: every table as of step 27 (D25, D26), for a new database or one made before them."""
+    for statement in BASELINE.split(";"):
+        if statement.strip():
+            db.execute(statement)
+
+
+def _idempotency_windows(db: sqlite3.Connection) -> None:
+    """2: D29's idempotency window and send time (step 28), unless step 28 already added them."""
+    if "idem_window" not in _columns(db, "http_credentials"):
+        db.execute("ALTER TABLE http_credentials ADD COLUMN idem_window REAL")
+    if "sent_at" not in _columns(db, "http_exchanges"):
+        db.execute("ALTER TABLE http_exchanges ADD COLUMN sent_at REAL")
+
+
+# (version, what it does, how). Append only; never edit or reorder a released migration.
+MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
+    (1, "baseline tables (step 27)", _baseline),
+    (2, "idempotency windows (D29, step 28)", _idempotency_windows),
+]
+LATEST = MIGRATIONS[-1][0]
+
+
+class NewerSchema(RuntimeError):
+    """The state database was written by a newer Purser than this one."""
+
+
+def version(db: sqlite3.Connection) -> int:
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _has_tables(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'grants'").fetchone() is not None
+
+
+def _backup(db: sqlite3.Connection, path: Path, current: int) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.v{current}-{stamp}.bak")
+    n = 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.name}.v{current}-{stamp}-{n}.bak")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    copy = sqlite3.connect(target)
+    try:
+        db.backup(copy)
+    finally:
+        copy.close()
+    return target
+
+
+def migrate(db: sqlite3.Connection, path: str | Path | None, vulns=(), migrations=None) -> dict:
+    """Bring the database up to date. Returns what was done; raises NewerSchema."""
+    steps = MIGRATIONS if migrations is None else migrations
+    latest = steps[-1][0]
+    current = version(db)
+    if current > latest and "ignore_newer_schema" not in vulns:
+        raise NewerSchema(f"this state database is at schema {current}; this Purser knows up to "
+                          f"{latest}. Run the newer Purser, or restore a backup made for this one.")
+    pending = [m for m in steps if m[0] > current]
+    if not pending:
+        return {"from": current, "to": current, "applied": [], "backup": None}
+    backup = None
+    existing = path not in (None, ":memory:") and _has_tables(db)
+    if existing and "migrate_without_backup" not in vulns:
+        backup = str(_backup(db, Path(path), current))
+    applied = []
+    for number, what, step in pending:
+        if "migrate_without_transaction" in vulns:
+            step(db)
+            db.execute(f"PRAGMA user_version = {int(number)}")
+        else:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                step(db)
+                db.execute(f"PRAGMA user_version = {int(number)}")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+        applied.append({"version": number, "what": what})
+    return {"from": current, "to": steps[-1][0], "applied": applied, "backup": backup}

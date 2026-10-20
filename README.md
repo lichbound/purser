@@ -10,7 +10,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **State (2026-10-19):** Purser has 32 steps and 731 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (278 tests); since slice 8 it can run against the service, on a schedule.
+> - **State (2026-10-19):** Purser has 33 steps and 746 tests, with a vulnerable build for every protection. It runs as a standing service in Matt's WSL (systemd, `~/.purser/service`, port 8753, mail through iCloud with evidence). It settles uncertain effects every minute and checks its tools every 5 minutes. Bosun, its untrusted orchestrator client, lives in [`Orchestrator/`](Orchestrator/README.md) (278 tests); since slice 8 it can run against the service, on a schedule.
 >   - **Real runs on the service (2026-10-19):**
 >     - Claude Code acted through `purser_mcp` (`.mcp.json`) and mailed Matt a summary.
 >     - The expense filer created one Stripe test-mode invoice item; an identical rerun did nothing more.
@@ -30,6 +30,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - Step 30, D28 phase 2: views, watch, and the pane.
 >   - [Step 31](gateway/reports/gateway-31-settling-health-buttons.md), D28 phase 3: settling, health, and the pane's buttons.
 >   - [Step 32](gateway/reports/gateway-32-pane-token.md): the pane's token moved from a cookie to a header. Using it showed cookies are shared across localhost ports.
+>   - **D30** (the Locker and accounts) and [step 33](gateway/reports/gateway-33-migrations.md): versioned schema migrations, tested on databases saved by steps 24, 27 and 32.
+>   - **Bosun slice 9** ([brief](docs/bosun-chatgpt-prompt-9.md)): versioned migrations for Bosun's own state, for ChatGPT.
 >   - **Bosun slice 8** ([report](Orchestrator/reports/slice-8.md)), Bosun on the standing service, built by ChatGPT, reviewed and approved:
 >     - operator setup through `purser-admin`, and a client-only coordinator;
 >     - scheduled runs with a durable output reservation, and a systemd user timer;
@@ -40,7 +42,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   - A Windows forwarder for 8753, and pairing the Mac with the service (`purser-admin pair open matt`, or the pane's button), so approvals work on the service.
 >   - Optional: `sudo loginctl enable-linger mryan`; `python3-pytest-xdist`; the folder rename; committing `.mcp.json`.
 > - **Next session:**
->   1. The real two-machine report on the service: `bosun.service_setup`, then `bosun.easy --service ~/.purser/service`, with the 8753 forwarder and the Mac paired.
+>   1. D30, step 34: the Locker. First prove the Windows TPM helper works from WSL, then encrypted, versioned credentials, and import `icloud.json`. Then step 35: the account registry.
+>   2. The real two-machine report on the service: `bosun.service_setup`, then `bosun.easy --service ~/.purser/service`, with the 8753 forwarder and the Mac paired.
 >   2. D28 phase 4: person-signed root grants (D28's caps: 7 days, fresh approval to renew), "the bridge" person pane on the Mac, and notifications; `issue_root` refused in service mode.
 >   3. Then a frozen version for outside review.
 >

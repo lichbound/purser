@@ -33,7 +33,7 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 README.md          gateway-first overview; the handoff block at the top is replaced each session
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D29 so far)
+docs/decisions.md  every decision, dated (D1–D30 so far)
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -130,6 +130,7 @@ If a change would weaken any of these, stop and ask.
 - **Harness code never imports `purser.broker`** or anything behind it. It talks to the broker only through the control channel and the wire protocol.
 - **The SDK (`gateway/sdk/purser_client`) never imports `purser`** at all. It depends only on `cryptography`, and never resends a request or invents an operation ID.
 - **New tests** prefer the existing fixtures: `Office` in `tests/test_approval.py`, `make_setup` in `tests/process/conftest.py`, `Lab` in `harness/lab.py`.
+- **Schema changes go through `purser/migrations.py`:** append a numbered migration, never edit or reorder a released one, and only add (no dropping or rewriting stored state). Save a database written by the previous step's code under `tests/fixtures/` when a migration needs one.
 - **Line endings are LF.** When editing files from Windows, write with `newline="\n"`.
 - **For multi-line edits from a shell**, write a small Python edit script to your scratch space and run it, rather than inline heredocs with nested quotes. Have it assert each old string occurs exactly once.
 
@@ -151,7 +152,7 @@ If a change would weaken any of these, stop and ask.
 
 The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
 
-- **Steps:** 32 are done, 731 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
+- **Steps:** 33 are done, 746 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
 - **On real hardware and services:**
   - Matt approved real mail with Touch ID on his Mac.
   - Purser delivered through iCloud from his custom domain.

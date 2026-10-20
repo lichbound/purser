@@ -241,6 +241,7 @@ class Service:
                 "effect_seconds": self.server.effect_seconds,
                 "mail": "smtp" if self.settings["smtp_config"] else "none",
                 "journal_entries": len(self.server.journal.entries), **self._counts(),
+                "schema": self.server.broker.schema["to"],
                 "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
 
     def _counts(self) -> dict:
@@ -338,6 +339,11 @@ class Service:
     def run(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self.stopping.set())
+        schema = self.server.broker.schema
+        if schema["applied"]:
+            print(f"purser service: migrated state from schema {schema['from']} to {schema['to']} "
+                  f"({', '.join(m['what'] for m in schema['applied'])}); copy saved at {schema['backup']}",
+                  flush=True)
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
               f"certificate {self.fingerprint}", flush=True)
         self.start_background()  # settling and health checks, from the first moment

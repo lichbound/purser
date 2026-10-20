@@ -277,3 +277,19 @@ def test_health_checks_reach_each_tool_without_an_effect(tmp_path):
     finally:
         s.stop()
         api.close()
+
+
+def test_the_service_migrates_an_older_state_and_says_so(tmp_path):
+    """A state directory from step 27 opens under today's service: migrated, copied first, logged."""
+    import shutil
+    from purser import migrations
+    state = tmp_path / "service"
+    state.mkdir(mode=0o700)
+    shutil.copy(GATEWAY / "tests" / "fixtures" / "state-step27" / "broker.db", state / "broker.db")
+    s = Running(state).start()
+    try:
+        assert s.ok("status")["schema"] == migrations.LATEST
+        assert list(state.glob("broker.db.v0-*.bak"))
+    finally:
+        s.stop()
+    assert "migrated state from schema 0" in s.proc.stdout.read()
