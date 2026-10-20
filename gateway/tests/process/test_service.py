@@ -272,13 +272,14 @@ def test_health_checks_reach_each_tool_without_an_effect(tmp_path):
     try:
         for origin in (api.origin, dead):
             s.ok("http.credential", origin=origin, header="Authorization", value="Bearer x")
+        names = {a["config"]["origin"]: a["name"] for a in s.ok("view.accounts")["accounts"]}
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             tools = s.ok("status")["health"]["tools"]
-            if api.origin in tools and dead in tools:
+            if names[api.origin] in tools and names[dead] in tools:
                 break
             time.sleep(0.25)
-        assert tools[api.origin]["ok"] and not tools[dead]["ok"]
+        assert tools[names[api.origin]]["ok"] and not tools[names[dead]]["ok"]
         assert api.log == []  # reached, and no request sent
     finally:
         s.stop()

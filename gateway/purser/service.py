@@ -65,8 +65,9 @@ CERT_DAYS = 825
 OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", "pair.open",
                 "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
                 "root.issue", "root.list", "root.invite", "root.revoke",
+                "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "view.accounts",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
-VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents"}
+VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
              "human.register", "human.revoke", "session.register", "shutdown"}
@@ -134,12 +135,14 @@ class Service:
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
         tls.load_cert_chain(cert, key)
         self.fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-        smtp = load_config(settings["smtp_config"]) if settings["smtp_config"] else None
+        smtp_path = Path(settings["smtp_config"]).expanduser() if settings["smtp_config"] else None
+        smtp = load_config(smtp_path) if smtp_path and smtp_path.exists() else None
         backend = FileBackend(state, vulns) if settings["locker"] == "file" else TpmBackend(state)
         self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
                                    settings["remote_host"], int(settings["remote_port"]),
                                    self.fingerprint, True, float(settings["http_timeout"]),
                                    FEATURES, smtp, locker_backend=backend)
+        self.server.effect_seconds["mail.send"] = 60
         self.started = time.time()
         self.settings = settings
         self.stopping = threading.Event()
@@ -213,11 +216,26 @@ class Service:
             raise Refused("test_only" if op in TEST_ONLY else "unknown_op")
         if op == "status":
             return self.status()
+        if op.startswith("account."):
+            if op == "account.list":
+                with b.lock:
+                    return views.accounts(b, self.health["tools"])
+            if op == "account.add":
+                if args.get("kind") == "mail":
+                    owner, label = args["name"].split("/", 1)
+                    return b.account_import_mail(args["path"], owner, label,
+                                                 policy=args.get("policy"), budget=args.get("budget"))
+                return b.account_add(**args)
+            if op == "account.import-mail":
+                return b.account_import_mail(**args)
+            return getattr(b, op.replace(".", "_"))(**args)
         if op == "view.journal":
             with b.lock:
                 return views.journal_since(b, args.get("after", 0), args.get("limit", 200))
         if op in VIEWS:
             with b.lock:
+                if op == "view.accounts":
+                    return views.accounts(b, self.health["tools"])
                 if op == "view.grants":
                     return views.grants(b, self.vulns)
                 return getattr(views, op.split(".", 1)[1])(b)
@@ -243,11 +261,15 @@ class Service:
                 "remote": f"{self.settings['remote_host']}:{self.server.listener.getsockname()[1]}",
                 "clock": {"certain": clock.certain}, "features": list(self.server.advertise),
                 "effect_seconds": self.server.effect_seconds,
-                "mail": "smtp" if self.settings["smtp_config"] else "none",
+                "mail": "smtp" if self._has_mail_accounts() else "none",
                 "journal_entries": len(self.server.journal.entries), **self._counts(),
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
                 "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
+
+    def _has_mail_accounts(self):
+        with self.server.broker.lock:
+            return any(a.kind == "mail" for a in self.server.broker.accounts.all())
 
     def _counts(self) -> dict:
         b = self.server.broker
@@ -264,7 +286,7 @@ class Service:
                                   recipients=a.get("recipients", ()), expires_in=a["expires_in"],
                                   pools=a.get("pools"), max_recipients=a.get("max_recipients"),
                                   endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                  pins=a.get("pins"))
+                                  pins=a.get("pins"), accounts=a.get("accounts", ()))
             with b.lock:
                 gid = b._grant_by_token(handle).gid
                 b.journal.record("operator", action="root.issue", grant=gid, holder=a["holder"],
@@ -273,14 +295,14 @@ class Service:
         if op == "root.list":
             with b.lock:
                 now = b.clock.now()
-                rows = b.db.execute("SELECT gid, holder, ops, expires_at, revoked, pools FROM grants "
+                rows = b.db.execute("SELECT gid, holder, ops, expires_at, revoked, pools, accounts FROM grants "
                                     "WHERE parent IS NULL ORDER BY rowid").fetchall()
             return {"roots": [{"grant": gid, "holder": holder, "ops": json.loads(ops),
                                "expires_in": round(max(0.0, expires_at - now), 1),
                                "status": "revoked" if revoked else
                                ("expired" if expires_at <= now else "active"),
-                               "pools": json.loads(pools)}
-                              for gid, holder, ops, expires_at, revoked, pools in rows]}
+                               "pools": json.loads(pools), "accounts": json.loads(accounts)}
+                              for gid, holder, ops, expires_at, revoked, pools, accounts in rows]}
         with b.lock:
             row = b.db.execute("SELECT 1 FROM grants WHERE gid = ? AND parent IS NULL",
                                (a.get("grant"),)).fetchone()
@@ -299,7 +321,7 @@ class Service:
                               max_recipients=a.get("max_recipients"),
                               invite_seconds=a.get("invite_seconds", INVITE_TTL),
                               endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                              pins=a.get("pins"))
+                              pins=a.get("pins"), accounts=a.get("accounts"))
         with b.lock:
             b.journal.record("operator", action="root.invite", grant=grant.gid, name=a["name"],
                              invite=invitation["invite"], interim=True)
@@ -322,12 +344,20 @@ class Service:
     def check_health(self) -> dict:
         b = self.server.broker
         with b.lock:
-            origins = [o for (o,) in b.db.execute("SELECT origin FROM http_credentials ORDER BY origin")]
-        try:
-            smtp = self.server.receiver.cfg if self.smtp_cfg else None
-            tools = health.check_all(smtp, origins)
-        except Locked:
-            tools = {"locker": {"ok": False, "detail": "locker_locked", "seconds": 0}}
+            accounts = b.accounts.all()
+        tools = {}
+        for a in accounts:
+            try:
+                with b.lock:
+                    b.locker.check(a.credential_ref)
+                if a.kind == "http":
+                    tools[a.name] = health.check_origin(a.config["origin"])
+                else:
+                    cfg = self.server.broker._receiver_for_account(a).cfg
+                    checks = health.check_all(cfg, [])
+                    tools[a.name] = {"ok": all(v["ok"] for v in checks.values()), "checks": checks}
+            except Locked as exc:
+                tools[a.name] = {"ok": False, "detail": exc.reason, "seconds": 0}
         self.health.update(checked=time.time(), tools=tools)
         return tools
 

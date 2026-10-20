@@ -80,6 +80,7 @@ class MailRequest:
     subject: str
     body: str
     attachments: tuple[tuple[str, int], ...]  # (object id, pinned version)
+    account: str | None = None
 
     @property
     def recipients(self) -> frozenset[str]:
@@ -89,6 +90,8 @@ class MailRequest:
         h = hashlib.sha256()
         for part in (self.to, self.cc, self.bcc, (self.subject,), (self.body,), self.attachments):
             h.update(repr(part).encode())
+        if self.account is not None:
+            h.update(repr(("account", self.account)).encode())
         return "mail:" + h.hexdigest()
 
     def summary(self) -> dict:
@@ -96,7 +99,8 @@ class MailRequest:
         return {"to": list(self.to), "cc": list(self.cc), "bcc": list(self.bcc),
                 "subject": self.subject,
                 "body_sha256": hashlib.sha256(self.body.encode()).hexdigest(),
-                "attachments": [list(a) for a in self.attachments]}
+                "attachments": [list(a) for a in self.attachments],
+                **({"account": self.account} if self.account is not None else {})}
 
 
 def normalize_fields(to, cc, bcc, subject, body, check_subject: bool = True) -> tuple:

@@ -33,6 +33,7 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Gateway 21. Real mail | **Done 2026-10-16.** `--smtp-config` delivers mail through a real provider (iCloud for Matt's custom domain): STARTTLS required, certificate checked, configurable sender; honest failed/uncertain outcomes. `device/mail_config.py` and `device/mail_demo.py`. 536 tests pass. See [the report](reports/gateway-21-real-mail.md) |
 | Gateway 22. Review 65's findings | **Done 2026-10-17.** A resend needs live authority (D24); connecting comes before the final check and outside the lock (new pause point `send.connected`, mail too); redaction uses the credential sent and runs before truncation; an uncertain request is settled once. 557 tests pass. See [the report](reports/gateway-22-review-65-fixes.md) |
 | Gateway 23. Deadlines, durability, adapter sender | **Done 2026-10-17.** HTTP and mail each have a setup and a reply deadline, enforced by shutting the connection; `hello` reports `effect_seconds`. Versions are synced before `publish` returns. The mail adapter renders from the configured sender. 574 tests pass. See [the report](reports/gateway-23-deadlines-durability-sender.md) |
+| Gateway 35. Accounts | **Done 2026-10-20.** 825 tests pass. D30: owner-bound named accounts, service policies and shared pools, account-bound approvals/replays, CLI administration, per-account health and a read-only Accounts pane. Optional SDK/MCP selection; legacy state preserved. See [the report](reports/gateway-35-accounts.md) |
 | Gateway 34. Locker | **Done 2026-10-20.** D30: AES-256-GCM credential versions, TPM wrapping proved from WSL, explicit file backend for labs, locked startup without authority changes, revocation and original-version redaction. Schema 3 scrubs active plaintext and retains the pre-upgrade copy. 774 tests. See [the report](reports/gateway-34-locker.md) and [operator notes](locker/README.md) |
 | Gateway 33. Schema migrations | **Done 2026-10-19.** D30's first step: `broker.db` carries a schema version; migrations run in order, each in a transaction, with a copy saved first; newer state is refused. Tested against databases written by steps 24, 27 and 32's own code. 746 tests pass. See [the report](reports/gateway-33-migrations.md) |
 | Gateway 32. Pane token without cookies | **Done 2026-10-19.** Found in use: cookies are scoped to a host, not a port, so every localhost server got the pane's cookie. The token now travels in the link's fragment, lives in the tab's sessionStorage, and is sent as an Authorization header; no cookie is ever set or accepted. 731 tests pass. See [the report](reports/gateway-32-pane-token.md) |
@@ -50,6 +51,55 @@ All processes talk through the wire protocol in [protocol.md](protocol.md). The 
 | Gateway 4. Human approval | **Done 2026-10-16.** One exact effect outside a grant, approved by the delegating person: single-use, bound, expiring. 236 tests pass. See [the approval report](reports/gateway-4-approval.md) |
 | Gateway 3. Concurrency | **Done 2026-10-15.** One thread per connection, one broker lock released while waiting. A lost-update bug from earlier phases was found and fixed. 211 tests pass. See [the concurrency report](reports/gateway-3-concurrency.md) |
 | Gateway 2. Remote sessions | **Done 2026-10-15.** 200 tests pass. Remote agents sign every request with a session key; stolen handles, forged proofs, and replayed or tampered requests are refused, and both controls are caught. See [the remote sessions report](reports/gateway-2-remote.md) |
+
+## Accounts (D30)
+
+Credentials stay in [Locker](locker/README.md). The operator manages accounts with
+`purser-admin`; the Accounts pane observes their policy, budget, status and health.
+Person-account additions are marked interim operator work until D28 phase 4.
+
+```bash
+# Prompts for the credential without echo; no secret in command-line arguments.
+purser-admin account add matt/api --origin https://api.example --idempotent --window 86400
+purser-admin account list
+purser-admin account rotate matt/api
+purser-admin account revoke matt/api
+
+# This command is for Matt to run; Purser reads the owner-only file and keeps it.
+purser-admin account import-mail --owner matt --from ~/.purser/icloud.json
+```
+
+New service accounts require an explicit policy JSON file and finite budget:
+
+```json
+{"people":["matt"],"ops":["http"],"endpoints":["POST https://api.example/v1/"]}
+```
+
+```bash
+purser-admin account add service/api --origin https://api.example --policy policy.json --budget 100
+purser-admin account policy service/api --policy policy.json --budget 50
+```
+
+The budget counts effects, not currency. Changing the limit preserves spent and
+held amounts. Mail service policy uses `"ops":["send"]` and `"endpoints":[]`;
+`account add service/mail --kind mail --config FILE --policy FILE --budget N`
+reads its configuration inside Purser. New mail accounts require IMAP evidence.
+Mail rotation prompts for username and password, both encrypted.
+
+Person grants must name the account, for example `root issue --holder matt
+--ops http,derive --accounts matt/api --endpoints "POST https://api.example/v1/"
+--expires-in 3600 --pool report=10`. Root/agent invitations inherit account names
+when omitted; `--accounts ""` narrows them away. The SDK and MCP take optional
+`account="matt/api"`; omission selects one matching named account, then a unique
+eligible service account. Unknown, unauthorized or ambiguous choices deny.
+
+Legacy HTTP credentials migrate to `service/legacy-http-<origin hash>` with their
+old behavior and maximum SQLite pool, as Matt approved. Existing SMTP remains
+`service/legacy-mail` until matching owner import retires it. After import, issue
+new roots/invites naming the person's account, then verify before deleting the
+source yourself. Imported accounts persist without it. No live service is changed
+by these source changes or tests; review [both step reports](reports/gateway-35-accounts.md)
+and the plaintext-backup handling before an upgrade.
 
 ## Running it (WSL2, Ubuntu 24.04)
 

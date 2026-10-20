@@ -117,11 +117,45 @@ def _locker(db, backend=None, vulns=()):
     db.execute("UPDATE http_credentials SET value=zeroblob(length(CAST(value AS BLOB)))")
 
 
+def _accounts(db):
+    """4: accounts and grant account scope, preserving old credentials as service policy."""
+    import json
+    from .accounts import legacy_name, legacy_policy, MAX_POOL
+    db.execute("CREATE TABLE IF NOT EXISTS accounts(name TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, config TEXT NOT NULL, credential_ref TEXT NOT NULL, header TEXT, idempotent INTEGER NOT NULL, idem_window REAL, policy TEXT, pool TEXT, legacy INTEGER NOT NULL, actor TEXT NOT NULL, interim INTEGER NOT NULL, auth_schema INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS http_credential_uses(decision TEXT NOT NULL, ref TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY(decision,ref,version))")
+    # Before per-attempt metadata, any retained version may have authenticated a
+    # reconciliation whose answer was lost. Redact that conservative superset.
+    db.execute("INSERT OR IGNORE INTO http_credential_uses SELECT e.decision,v.ref,v.version FROM http_exchanges e JOIN credential_versions v ON v.ref=e.credential_ref")
+    if "accounts" not in _columns(db, "grants"):
+        db.execute("ALTER TABLE grants ADD COLUMN accounts TEXT NOT NULL DEFAULT '[]'")
+    for table in ("http_exchanges", "mail_evidence"):
+        if "account" not in _columns(db, table):
+            db.execute(f"ALTER TABLE {table} ADD COLUMN account TEXT")
+    for origin, header, idem, window in db.execute("SELECT origin, header, idempotent, idem_window FROM http_credentials").fetchall():
+        name = legacy_name(origin)
+        if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
+            continue
+        pool = "account:" + name
+        db.execute("INSERT INTO pools(pid,lim) VALUES(?,?)", (pool, MAX_POOL))
+        db.execute("INSERT INTO accounts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (name, "service", "http", json.dumps({"origin": origin}), "http:" + origin, header, idem, window, json.dumps(legacy_policy(origin)), pool, 1, "migration-4", 0, 1))
+    # Old decisions/fingerprints stay byte-for-byte intact. New side metadata binds
+    # outstanding HTTP exchanges to their original legacy account, never a fallback.
+    from urllib.parse import urlsplit
+    for did, raw in db.execute("SELECT decision,request FROM http_exchanges WHERE account IS NULL").fetchall():
+        request = json.loads(raw)
+        url = urlsplit(request["url"])
+        origin = url.scheme + "://" + url.netloc
+        name = legacy_name(origin)
+        if db.execute("SELECT 1 FROM accounts WHERE name=?", (name,)).fetchone():
+            db.execute("UPDATE http_exchanges SET account=? WHERE decision=?", (name, did))
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
     (2, "idempotency windows (D29, step 28)", _idempotency_windows),
     (3, "envelope-encrypted credential versions (D30, step 34)", _locker),
+    (4, "account registry and grant account scope (D30, step 35)", _accounts),
 ]
 LATEST = MIGRATIONS[-1][0]
 

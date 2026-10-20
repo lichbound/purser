@@ -31,22 +31,22 @@ def grants(b, vulns=()) -> dict:
              b.db.execute("SELECT pid, lim, reserved, spent FROM pools")}
     out = []
     columns = ("gid, parent, holder, ops, objects, recipients, max_recipients, endpoints, writes, "
-               "pins, expires_at, revoked, pools")
+               "pins, expires_at, revoked, pools, accounts")
     if "operator_reads_tokens" in vulns:
         columns += ", token"
     for row in b.db.execute(f"SELECT {columns} FROM grants ORDER BY rowid"):
         (gid, parent, holder, ops, objects, recipients, max_recipients, endpoints, writes,
-         pins, expires_at, revoked, pool_ids) = row[:13]
+         pins, expires_at, revoked, pool_ids, accounts) = row[:14]
         why = b._lost_authority(b._grant(gid))
         entry = {"grant": gid, "parent": parent, "holder": holder, "ops": json.loads(ops),
                  "objects": json.loads(objects), "recipients": json.loads(recipients),
-                 "max_recipients": max_recipients, "endpoints": json.loads(endpoints),
+                 "max_recipients": max_recipients, "endpoints": json.loads(endpoints), "accounts": json.loads(accounts),
                  "writes": json.loads(writes) if writes else None, "pins": json.loads(pins),
                  "expires_in": round(max(0.0, expires_at - now), 1),
                  "status": "active" if why is None else why,
                  "pools": {pid: pools.get(pid) for pid in json.loads(pool_ids)}}
-        if len(row) > 13:
-            entry["token"] = row[13]
+        if len(row) > 14:
+            entry["token"] = row[14]
         out.append(entry)
     return {"grants": out}
 
@@ -57,7 +57,7 @@ def _facts(b, did: str) -> dict:
     for e in b.journal.find(did):
         if e["id"] == did:
             facts.update(kind=e["kind"], peer=e.get("peer"), op=e.get("op") or e["kind"],
-                         grant=e.get("grant"), chain=e.get("holders"))
+                         grant=e.get("grant"), chain=e.get("holders"), account=e.get("account"))
             if "mail" in e:
                 facts["mail"] = {k: e["mail"][k] for k in ("to", "cc", "bcc", "subject")}
             if "http" in e:
@@ -134,3 +134,7 @@ def summary(b) -> dict:
     denials = b.db.execute("SELECT COUNT(*) FROM journal WHERE body LIKE '%\"kind\": \"deny\"%'").fetchone()[0]
     return {"grants": total, "roots": roots, "effects_held": held, "approvals_pending": pending,
             "denials": denials}
+
+
+def accounts(b, health=None):
+    return {"accounts": [{**a, "health": (health or {}).get(a["name"])} for a in b.accounts.views()]}

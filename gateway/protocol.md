@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft, updated for display binding, person keys, and TLS, 2026-10-16. Expected to change through phases 1–3. Bump `v` on any incompatible change.
+**Status:** draft v1, updated through D30 accounts and Locker, 2026-10-20. Optional account support is advertised as `accounts`; clients explicitly using it check that feature. Bump `v` on an incompatible wire change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite. The agent-side SDK (`sdk/purser_client`, D27) is a client of this document too: it shares no code with the gateway.
 
@@ -87,29 +87,69 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 
 | `op` | `args` | Result | Notes |
 |---|---|---|---|
-| `hello` | `{}` | `{"peer", "protocol": 1, "features": [...], "effect_seconds"?: {op: seconds}}` | Returns the identity the broker bound, the features this gateway supports (see "Recoverable commands"), and, with the `effect_seconds` feature, how long each effect may take once it reaches the gateway's handoff: `http.send` twice the HTTP timeout, `mail.send` twice the mail server's timeout (or the receiver's acknowledgment timeout), `dispatch.send` the acknowledgment timeout. Queueing behind the broker comes on top |
-| `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
+| `hello` | `{}` | `{"peer", "protocol": 1, "features": [...], "effect_seconds"?: {op: seconds}}` | Returns the identity the broker bound, the features this gateway supports (see "Recoverable commands"), and, with the `effect_seconds` feature, how long each effect may take once it reaches the gateway's handoff: `http.send` twice the HTTP timeout, `mail.send` twice the mail server's timeout (or the receiver's acknowledgment timeout), `dispatch.send` the acknowledgment timeout. Service mode advertises 60 seconds for mail, including accounts imported later. Queueing behind the broker comes on top |
+| `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?, "accounts"?: [name]}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
 | `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
-| `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "sends_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
+| `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "accounts", "sends_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
 | `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46). A pinned object (below) reads at its pinned version; any other version is `out_of_scope` |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64, "idem"?: key}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict`. With `idem`, repeating the same write returns the version it published, from any connection and after a restart; the same `idem` with another object, expected version, or data is `conflict`/`replay_mismatch`. IDs are scoped to the root lineage. After a crash, a retry is `conflict`/`in_progress` until recovery settles the first attempt; if it never published, the retry runs |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
-| `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
-| `http.send` | `{"method", "url", "headers"?, "body"?, "idem", "approval"?}` | `{"status", "response": {"status", "service", "headers", "body", "truncated"} \| null}` | The HTTP tool; see below. Requires `http`. `body` is base64 both ways |
-| `approval.request` | `{"op", "args", "idem"?}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
+| `mail.send` | `{"to": […], "cc"?: […], "bcc"?: […], "subject": s, "body": s, "attachments"?: [{"object": id, "version"?: n}], "idem": key, "account"?: name, "approval"?: id}` | `{"status": …}` | The mail tool; see below. Requires `send`, plus `read` for attachments. Shares the dispatch path, pools, and recovery of `dispatch.send` |
+| `http.send` | `{"method", "url", "headers"?, "body"?, "idem", "approval"?, "account"?}` | `{"status", "response": {"status", "service", "headers", "body", "truncated"} \| null}` | The HTTP tool; see below. Requires `http`. `body` is base64 both ways |
+| `approval.request` | `{"op", "args", "idem"?}` | `{"approval", "op", "request", "expires_in"}` | Ask a person to approve one exact effect outside this grant: `op` is `mail.send`, `http.send`, `dispatch.send`, or `obj.write`, and `args` are that effect's arguments (without `idem`); see below |
 | `approval.status` | `{"approval"}` | `{"approval", "op", "status", "fingerprint", "expires_in"}` | For the requester (its handle or above): `pending`, `approved`, `declined`, `used`, `voided`, or `expired` |
 | `approval.show` | `{"approval"}` | `{"approval", "op", "status", "request", "preview", "fingerprint", "display", "requested_by", "expires_in"}` | For the approving person: the request as the gateway recorded it |
 | `approval.decide` | `{"approval", "approve": true\|false, "display_sha256", "signature"?, "passkey"?}` | `{"status": "approved"\|"declined"}` | The person's decision, signed with their key or their passkey (below) |
-| `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "endpoints"?, "writes"?, "pins"?, "invite_seconds"?, "idem"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
+| `agent.invite` | `{"name", "ops", "expires_in", "objects"?, "recipients"?, "max_sends"?, "max_recipients"?, "endpoints"?, "writes"?, "pins"?, "invite_seconds"?, "idem"?, "accounts"?}` | `{"invite", "code", "peer", "expires_in", "certificate_sha256"}` | Invite a remote agent as a delegate of this handle (below). Needs `derive` |
 | `agent.invite_cancel` | `{"invite"}` | `{"status": "cancelled"}` | Withdraw an unused invitation; the inviting handle or one above it |
 | `agent.invite_reissue` | `{"invite"}` | as `agent.invite` | A fresh code for a still-pending invitation (inviter or above); the old code stops working; the deadline doesn't move |
 | `device.list` | `{}` | `{"devices": [{"device", "kind", "added_by", "status", "current"}], "recoveries": [{"recovery", "ready_in"}]}` | For a person: their devices (`active`, `revoked`, or `retired`), which one is asking, and any recovery waiting on them |
 | `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
 | `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
 | `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
-| `handle.tree` | `{}` | `{"chain": [holder names above, root first], "grants": [{"grant", "parent", "holder", "ops", "objects", "writes", "pins", "recipients", "endpoints", "max_recipients", "sends_left", "expires_in", "status"}, ...]}` | The lineage view (D25). The first grant is the caller's own (`parent: null`), then every grant derived below it, parents first. For the holder of the handle, even revoked or expired; never a handle, never anything above but holder names |
-| `effects.list` | `{"after"?, "limit"?}` | `{"effects": [{"decision", "op", "grant", "holder", "requester_grant"?, "idem"?, "target", "status", "reservation"}, ...], "next"}` | Every effect decision made by a grant in the caller's subtree, plus approved effects it requested, in decision order, `limit` 1–200 (default 100). `status`: `in_flight`, `uncertain`, `accepted`, `failed`, `cancelled`, `published`, `not_published`; `reservation`: `held`, `spent`, `released` (`null` for writes). `after` outside the lineage is `unknown_decision` |
+| `handle.tree` | `{}` | `{"chain": [holder names above, root first], "grants": [{"grant", "parent", "holder", "ops", "objects", "writes", "pins", "recipients", "endpoints", "accounts", "max_recipients", "sends_left", "expires_in", "status"}, ...]}` | The lineage view (D25). The first grant is the caller's own (`parent: null`), then every grant derived below it, parents first. For the holder of the handle, even revoked or expired; never a handle, never anything above but holder names |
+| `effects.list` | `{"after"?, "limit"?}` | `{"effects": [{"decision", "op", "grant", "holder", "requester_grant"?, "idem"?, "target", "status", "reservation", "account"?}, ...], "next"}` | Every effect decision made by a grant in the caller's subtree, plus approved effects it requested, in decision order, `limit` 1–200 (default 100). `status`: `in_flight`, `uncertain`, `accepted`, `failed`, `cancelled`, `published`, `not_published`; `reservation`: `held`, `spent`, `released` (`null` for writes). `after` outside the lineage is `unknown_decision` |
 | `status.get` | exactly one of `{"decision": id}` or `{"idem": key}` | `{"entries": [the decision's record, its outcomes, any `http_answer` or `mail_answer`]}` | Lets a caller reconcile after a crash or a lost acknowledgment. `idem` finds the send, mail, HTTP request, or write with that ID in the presented handle's root lineage. Either way, only for a handle held by the caller whose grant is the acting grant or above it (for an approved effect, the requester's or above); a revoked or expired handle still works. Anything else, real or not, is `denied`/`unknown_decision` |
+
+## Accounts (D30, step 35)
+
+Account names are `owner/label`: owner uses `[A-Za-z0-9_-]{1,64}`, label
+`[A-Za-z0-9_.-]{1,80}`. `service` is reserved for service ownership. Kinds are
+`http` with an immutable origin, or `mail` with fixed server/from/evidence
+metadata. Each has a current versioned credential in Locker. Mail authentication
+is an encrypted username/password pair; neither is public account metadata.
+
+- `issue_root`/`root.issue` take `accounts` (default `[]`). `handle.derive`,
+  `agent.invite` and `root.invite` inherit when omitted; `[]` narrows away all
+  names (`null` also means omission). New names must be a subset, nameable for the root holder; invalid names,
+  another owner's account, or an uncovered service policy deny `out_of_scope`.
+  Invitations repeat this check against current policy at redemption.
+- A person account requires a lineage rooted in its owner and the name in the
+  acting grant. A service account's policy is `{people: "everyone" | [peer],
+  ops: ["http"] | ["send"], endpoints: [endpoint]}` (subsets, including empty,
+  allowed). `send` means mail here. HTTP endpoints follow the same method/path
+  rules as grants and must belong to the account's origin; mail endpoints are `[]`.
+- `http.send`, `mail.send` and their `approval.request.args` accept optional
+  `account: "owner/label"` (wire `null` is omission). Explicit selection must satisfy account scope and
+  current policy. Unknown and unauthorized accounts both deny `out_of_scope`.
+- Without selection, one matching named account wins; else exactly one eligible
+  service account; else `out_of_scope`. Multiple mail names need explicit choice
+  unless the service fallback is unique. An unusable single named account never
+  falls through. HTTP without an account is denied; synthetic lab mail has none.
+- Account policy and credential version are rechecked at admission, commit and
+  after connecting. A service account pool is charged atomically with the other
+  pools, once per effect, shared across all people. Budget reductions keep held
+  and spent counts. Resends also need the original account's current policy.
+- New decision records and signed approval displays name the resolved account;
+  fingerprints include it. Retries/resends retain that binding. Old matching
+  pre-account fingerprints replay only with omitted selection; old unbound pending
+  approvals require a fresh approval. No old journal or fingerprint is rewritten.
+  Mail decisions put `account` alongside the existing `mail` content summary;
+  that nested summary retains its exact pre-account fields for client recovery.
+- Idempotency and window are properties of the HTTP account. Every transmitted
+  credential version is durably associated with the exchange before handoff;
+  cached replies are redacted with all of them, including intermediate retries.
+  Pre-Locker uncertain requests without reliable version metadata stay held.
 
 ## The mail tool
 
@@ -124,9 +164,9 @@ Agents never supply a raw message. The broker composes it from the structured fi
 - **Every recipient** in `to`, `cc`, and `bcc` must be in the grant's recipients, or the request is `out_of_scope`.
 - **Attachments** must be in scope and are pinned to an exact version at admission. If `version` is omitted, the latest at admission is used. The message carries that version even if the object changes before commit.
 - **Bcc** exists only in the envelope. The message has no Bcc header; the journal still records the Bcc recipients.
-- **Message-ID** is `<decision-id@gateway.invalid>`.
+- **Message-ID** is `<decision-id@sender-domain>` without evidence, using the selected sender's domain; with evidence it includes the random part below.
 - **Before handoff**, the broker reads the composed message back with a standard mail parser. Its recipient headers must name exactly To and Cc, with no Bcc or Resent headers. If they don't, the send is cancelled (`compose_mismatch`) and its reservation released. Any other failure while composing is also a cancellation (`prepare_failed`). A failure *during* handoff is `uncertain`.
-- **Receipt and evidence (D26), through a mail server only.** The server's reply to the message is the receipt, journaled as `mail_answer` (`{"receipt": "250 …"}`, up to 500 characters) beside an `accepted` outcome. When the mail config names an IMAP server:
+- **Receipt and evidence (D26), through a mail server only.** The server's reply to the message is the receipt, journaled as `mail_answer` (`{"receipt": "250 …"}`, up to 500 characters) beside an `accepted` outcome. The authentication username/password sent are redacted before the receipt is truncated. When the mail config names an IMAP server:
   - the envelope gains one recipient, the configured sender itself (the **evidence copy**). It's never in the headers, never an agent's choice, and doesn't count toward the grant's recipients or cap;
   - the `Message-ID` is `<decision.R@domain>`, where `R` is 32 random hex digits; nothing an agent can read carries it before handoff;
   - the composed message and its `Message-ID` are stored durably before handoff;
@@ -143,7 +183,7 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
   - no user or password, no fragment, no backslash (`bad_url`);
   - no `.`, `..`, or empty path segments, and no percent-encoded `.`, `/`, or `\` (`bad_path`);
   - plain `http` only to `127.0.0.1` or `localhost` (`plaintext_not_loopback`).
-- **Headers.** An agent may send only `Content-Type` and `Accept` (`header_not_allowed`), with no control characters (`header_injection`). The gateway adds the origin's credential, which the operator stores with `http.credential`; the agent never sees it. It also adds `Idempotency-Key: purser-<instance>-<decision ID>`. The instance is 16 random hex digits made once per state database, so two gateways (a test and a service, or a reset state directory) never send the same key to one account (D29).
+- **Headers.** An agent may send only `Content-Type` and `Accept` (`header_not_allowed`), with no control characters (`header_injection`). The gateway adds the selected account's credential, stored through account administration (`http.credential` remains a legacy-service compatibility command); the agent never sees it. It also adds `Idempotency-Key: purser-<instance>-<decision ID>`. The instance is 16 random hex digits made once per state database, so two gateways (a test and a service, or a reset state directory) never send the same key to one account (D29).
 - **Commit path.** The same as a send:
   - one unit from every pool;
   - a durable intent;
@@ -154,7 +194,7 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
   - Any HTTP response is `accepted` (delivered), and the response goes back to the agent. Its `service` field says what the service said: `succeeded` (2xx), `redirected` (3xx), `refused` (4xx), or `failed` (5xx). **`accepted` is not success.** The answer is journaled as `http_answer` beside the outcome, so `status.get` shows both.
   - No response is `uncertain`, and the reservation is kept.
 - **The response** carries the status, `Content-Type`, `Location`, and `Retry-After`, and the body up to 64,000 bytes. The credential is replaced with `[redacted]`, as is each part of it 8 characters or longer (the token in `Bearer <token>`). Redaction uses the credential that request carried, even if the operator has replaced it since, and runs before the body is cut to its limit, so a credential crossing the limit is removed whole. **Redirects are never followed:** the agent sees the 3xx and its `Location`.
-- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only to an origin the operator marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. **Nor after the origin's idempotency window (D29):** a credential may carry `window` seconds (Stripe: 86400). A resend happens only while the time since the original send, by the clock's larger estimate, is less than the window. The send time is recorded with the request before handoff; with no recorded time, nothing is resent. An uncertain request is settled at most once, even by concurrent reconcilers.
+- **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only using its original HTTP account marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. **Nor after the account's idempotency window (D29):** an HTTP account may carry `window` seconds (Stripe: 86400). A resend happens only while the time since the original send, by the clock's larger estimate, is less than the window. The send time is recorded with the request before handoff; with no recorded time, nothing is resent. An uncertain request is settled at most once, even by concurrent reconcilers.
 - **Deadlines.** Setting up (connect, TLS) and sending plus the whole reply each have a deadline of the HTTP timeout; at it the gateway shuts the connection. Missing the first is `failed`, the second `uncertain`. Mail is the same with the mail server's timeout, setup including login, sender, and recipients.
 - **Connecting comes before the final check.** The gateway opens the connection (and TLS) without holding its lock, then runs the final check, then sends the request. Authority that ends while connecting stops the request, and a slow server doesn't hold up other requests. A connection that fails is `failed`: nothing was sent. Mail does the same: connecting, TLS, login, sender, and recipients come first; `DATA` and the message follow the final check.
 - **Approvals.** `http.send` is approvable like the other effects. The request must hold `http`, and the approver's grant must cover the endpoint.
@@ -200,7 +240,7 @@ Within a window, a device connects to the remote port, reads the challenge frame
 
 ## Recoverable commands
 
-Every mutating operation can be found again by its ID, and only by the lineage that made it. `hello` lists these as `features`: `object_views`, `write_idem`, `requester_pools`, `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution`, `http_service_outcome`, `effect_seconds`, `lineage_view`.
+Every mutating operation can be found again by its ID, and only by the lineage that made it. `hello` lists these as `features`: `object_views`, `write_idem`, `requester_pools`, `send_decision`, `status_by_idem`, `command_idem`, `invite_reissue`, `approval_status`, `read_attribution`, `http_service_outcome`, `effect_seconds`, `lineage_view`, `accounts`.
 
 - **Decisions in replies:** `dispatch.send`, `mail.send`, and `http.send` return `"decision"`, the same on a repeat with the same `idem`. `obj.write` returns `{"version", "decision"}`.
 - **Issuance IDs:** `handle.derive`, `agent.invite`, and `approval.request` take an optional `idem`, scoped to the root lineage and bound to the issuing grant and every argument. A repeat returns the original result; anything else is `conflict`/`replay_mismatch`. A repeated `agent.invite` returns `"code": null`, because codes are stored only as hashes: use `agent.invite_reissue`.
@@ -310,33 +350,61 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 
 ## Operator socket (service mode, D28)
 
-`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off).
+`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; see [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
 
 **In the background (phase 3):**
 - **Settling:** at start and every `settle_seconds`, the service runs `reconcile` as the operator's command does.
-- **Health:** at start and every `health_seconds`, it checks each tool without an effect.
+- **Health:** at start and every `health_seconds`, it checks each account without an effect; locked/revoked credentials report failure without authenticating.
   - The mail server: STARTTLS with the certificate checked, login, quit; never `MAIL`.
   - The IMAP mailbox: TLS, login, `EXAMINE`, logout.
-  - Each HTTP origin with a credential: TCP and, for https, a checked TLS handshake; no request.
-- `status` gains `settling` (`every`, `last`, `settled`, `error`) and `health` (`every`, `checked`, and per tool `{ok, detail, seconds}`). It always uses the real clock and TLS 1.3, with a certificate made once in `DIR/tls` and kept, so its SHA-256 pin doesn't change across restarts. One process per state directory, by an exclusive lock on `DIR/service.lock`. SIGTERM or SIGINT stops it: the operator socket is removed and connections close, and recovery on the next start resolves anything the stop interrupted.
+  - Each HTTP account: TCP and, for https, a checked TLS handshake; no request.
+- `status` gains `settling` (`every`, `last`, `settled`, `error`) and `health` (`every`, `checked`, and a `tools` map keyed by account name: HTTP `{ok, detail, seconds}`, mail `{ok, checks: {"mail server": check, "mailbox (IMAP)"?: check}}`; a credential failure is `{ok: false, detail: reason, seconds: 0}`). It always uses the real clock and TLS 1.3, with a certificate made once in `DIR/tls` and kept, so its SHA-256 pin doesn't change across restarts. One process per state directory, by an exclusive lock on `DIR/service.lock`. SIGTERM or SIGINT stops it: the operator socket is removed and connections close, and recovery on the next start resolves anything the stop interrupted.
 
 The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 in a 0700 directory. The kernel's peer credentials (`SO_PEERCRED`) must name the service's own user; anyone else's connection is closed without a reply. Frames are as on the wire: request `{"id", "op", "args"}`, reply `{"re", "ok": true, "result"}` or `{"re", "ok": false, "error": {"code", "reason"}}`. `code` is `refused` (`test_only`, `unknown_op`, `unknown_root`) or `failed` (the operator's request was wrong).
 
 | `op` | `args` | Result |
 |---|---|---|
-| `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries"}` |
+| `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries", "schema", "locker", "settling", "health"}` |
 | `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
 | `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
 | `root.issue` | as `issue_root` | `{"grant": id}`. **Interim** until person-signed grants (D28, phase 4). The handle never leaves the gateway |
-| `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools"}]}` |
+| `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools", "accounts"}]}` |
 | `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Interim |
 | `root.revoke` | `{"grant"}` | Revokes a root grant and everything under it; journaled as a `revoke` `by: "operator"` |
 | `view.journal` | `{"after"?: seq, "limit"?: n}` | `{"entries": [{"seq", ...entry}], "last", "more"}`: entries after `after` (default 0), at most `limit` (default 200, up to 500) |
-| `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
-| `view.effects` | `{}` | `{"effects": [{"decision", "idem", "status", "reservation", ...}]}`: sends (with `target` and `pools`) and writes (with `version`). The journal adds `kind`, `peer`, `op`, `grant`, `chain`, the mail's `to`/`cc`/`bcc`/`subject` or the request's `method`/`url`, and any `receipt`, `service`, `evidence`, `approval` |
+| `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "accounts", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
+| `view.effects` | `{}` | `{"effects": [{"decision", "idem", "status", "reservation", ...}]}`: sends (with `target` and `pools`) and writes (with `version`). The journal adds `kind`, `peer`, `op`, `grant`, `chain`, the mail's `to`/`cc`/`bcc`/`subject` or the request's `method`/`url`, the resolved `account` for HTTP/mail, and any `receipt`, `service`, `evidence`, `approval` |
 | `view.approvals` | `{}` | `{"approvals": [{"approval", "requester", "op", "status", "approver", "decided_by", "expires_in", "request"}]}`. A pending approval past its window shows as `expired`, as `approval.status` answers it |
 | `view.agents` | `{}` | `{"sessions": [peer], "persons": [peer], "devices": [{"device", "person", "kind", "status", "added_by"}], "invites": [{"invite", "peer", "inviter", "status", "expires_in"}], "recoveries": [{"recovery", "person", "status", "ready_in"}]}`. Never a key or code hash |
+
+**Account administration (operator socket only):**
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `account.add` (HTTP) | `{name, kind: "http", config: {origin}, credential, header, idempotent?, window?, policy?, budget?}` | `{account}`; person policy/budget must be absent; service policy and finite integer budget (0..9223372036854775807) required |
+| `account.add` (mail) | `{name, kind: "mail", path, policy?, budget?}` | Reads an owner-only mail config inside Purser; same as import under the name's owner/label |
+| `account.import-mail` | `{path, owner, label?: "icloud-mail", policy?, budget?}` | `{account, source_retained: true, interim}`; new mail accounts require IMAP evidence; source is not deleted |
+| `account.rotate` | `{name, credential, idempotent?, window?}` | `{account, credential_version}`; mail credential is exactly `{username,password}`, HTTP a string; HTTP settings omitted retain current values (`window: null` clears it) |
+| `account.revoke` | `{name}` | `{account, status: "revoked"}`; credential use refuses, held effects are never refunded |
+| `account.policy` | `{name, policy, budget?}` | `{account}`; service only; new limit preserves held/spent counters |
+| `account.list`, `view.accounts` | `{}` | `{accounts: [{name, owner, kind, config, policy, pool: {name,limit,reserved,spent} | null, credential_version, status, idempotent, window, legacy, actor, interim, health}]}` |
+
+Account status is `available`, `locked`, `revoked` or `missing`. Public mail config
+contains server/from/evidence fields, never username/password. Configuration is
+fixed after creation. Every operator change is journaled with owner/actor/interim,
+current version, policy, budget and nonsecret configuration. Person records are
+interim operator actions, not person signatures. Account eligibility must already
+hold for an approval requester; approvals retain their existing recipient/endpoint
+widening, and never bypass account ownership, named scope or service policy. Migration 4 records legacy HTTP
+provenance in the account without rewriting the old journal.
+
+Legacy HTTP names are `service/legacy-http-<first 20 SHA256(origin) hex>`, policy
+everyone/all methods at that origin's `/`, with the old idempotency settings.
+Matt approved maximum pool 9223372036854775807 for these legacy accounts, and
+`service/legacy-mail` for existing SMTP until matching owner import. Matching
+host/port/from import retires that fallback policy and credential. Existing grants
+are not widened; issue new roots/invites naming the imported account.
 
 **Refused in service mode** (`test_only`, journaled as `operator_refused` with the op): `peer.attach`, `receiver.attach`, `adapter.attach`, `clock.advance`, `clock.certain`, `pause.arm`, `resume`, `journal`, `journal.room`, `issue_root`, `revoke_grant`, `human.register`, `human.revoke`, `session.register`, `shutdown`. Any other unknown op is `unknown_op`, also journaled.
 
@@ -347,7 +415,7 @@ Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the so
 **The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
 - **Signing in:** the link printed at start is `http://localhost:PORT/#token=T`. The fragment is never sent to a server; the page keeps `T` in `sessionStorage` and sends `Authorization: Bearer T` with every `/api/...` request, or the answer is `401`. The page itself (`/`, `/app.js`, `/style.css`) holds no data and needs no token. **No cookie is used**, because cookies are scoped to a host name, not a port (step 32).
 - **Host:** must be `localhost`, `127.0.0.1`, or `[::1]` with the pane's port, or the answer is `403`.
-- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals` and `/api/agents` return the views, and `/api/journal?after=N` the journal.
+- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals`, `/api/agents` and `/api/accounts` return the views, and `/api/journal?after=N` the journal.
 - **Actions (phase 3):** `POST /api/act/<action>` with a JSON object body (up to 4 KiB). It needs the token header, `Origin: http://<the Host>`, and `X-Purser-Pane: act`; otherwise `401` or `403`. Bad input is `400`, and an operator socket refusal is `409`.
   - `settle {}` gives `{"settled": [records]}`;
   - `pair {"person"}` gives the `pair.open` result;
@@ -357,7 +425,13 @@ Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the so
   Any other method or path gets `405`.
 - **Headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a Content Security Policy allowing only the pane's own script and style.
 
-Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`, and `pane_no_origin_check`.
+Account management is CLI-only: the pane has no account actions. For exact
+display in JavaScript, pane GET JSON encodes integers outside ±9007199254740991
+as decimal strings, recursively, including journal budgets. The operator socket
+retains JSON integers and the budget arithmetic remains SQLite/Python integers.
+
+Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
+`pane_no_origin_check`, `pane_account_mutation`, `pane_rounded_budgets`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 
@@ -391,6 +465,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 1 | Baseline tables as of step 27, created where missing (a step 24 database gains `mail_evidence`) |
 | 2 | `http_credentials.idem_window` and `http_exchanges.sent_at` (D29), where step 28's own open didn't add them |
 | 3 | Locker: wrapped data key and encrypted credential versions; exchange credential reference/version for redaction; overwrite retired plaintext HTTP values |
+| 4 | Accounts and shared pools; grant account scope; effect-account associations; all transmitted credential versions for reply redaction |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 

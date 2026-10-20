@@ -41,7 +41,7 @@ from .admin import AdminError, request
 
 ASSETS = Path(__file__).resolve().parent / "pane_assets"
 API = {"/api/status": "status", "/api/grants": "view.grants", "/api/effects": "view.effects",
-       "/api/approvals": "view.approvals", "/api/agents": "view.agents"}
+       "/api/approvals": "view.approvals", "/api/agents": "view.agents", "/api/accounts": "view.accounts"}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8")}
@@ -53,9 +53,22 @@ VULNERABILITIES = frozenset({
     "pane_no_token",  # any data request is served, with the token or without it
     "pane_any_host",  # any Host header is accepted (DNS rebinding reaches the pane)
     "pane_no_origin_check",  # an action is taken without checking its Origin or header (CSRF)
+    "pane_account_mutation",  # expose an account mutation outside the CLI (D30 control)
+    "pane_rounded_budgets",  # send integers beyond JavaScript's exact range as numbers
 })
 ACTIONS = {"settle", "pair", "stop", "revoke_session"}
 BODY_LIMIT = 4096
+
+
+def _browser_numbers(value):
+    """Keep SQLite's full integer range exact when a browser parses the JSON."""
+    if type(value) is int and abs(value) > 9007199254740991:
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _browser_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_browser_numbers(v) for v in value]
+    return value
 
 
 def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
@@ -114,7 +127,8 @@ def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
                 result = request(state, op, **args)
             except AdminError as exc:
                 return self._send(503, json.dumps({"error": str(exc)}).encode(), "application/json")
-            return self._send(200, json.dumps(result).encode(), "application/json")
+            shown = result if "pane_rounded_budgets" in vulns else _browser_numbers(result)
+            return self._send(200, json.dumps(shown).encode(), "application/json")
 
         def _refuse(self):
             self._send(405, b"The pane only reads, and stops.", headers=[("Allow", "GET, POST")])
@@ -132,7 +146,8 @@ def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
                 return self._send(403, b"Not here.")
             url = urlparse(self.path)
             action = url.path.removeprefix("/api/act/")
-            if not url.path.startswith("/api/act/") or action not in ACTIONS:
+            actions = ACTIONS | ({"revoke_account"} if "pane_account_mutation" in vulns else set())
+            if not url.path.startswith("/api/act/") or action not in actions:
                 return self._refuse()
             if not self._signed_in():
                 return self._send(401, b"Not signed in.")
@@ -148,7 +163,7 @@ def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
             except ValueError:
                 return self._send(400, b"A JSON object, please.")
             try:
-                result = act(state, action, body)
+                result = act(state, action, body, vulns)
             except ValueError as exc:
                 return self._send(400, json.dumps({"error": str(exc)}).encode(), "application/json")
             except AdminError as exc:
@@ -158,10 +173,15 @@ def make_handler(state: Path, token: str, port_box: list, vulns=frozenset()):
     return Handler
 
 
-def act(state: Path, action: str, body: dict) -> dict:
+def act(state: Path, action: str, body: dict, vulns=()) -> dict:
     """One stop-or-observe action, through the operator socket (which journals it)."""
     if action == "settle":
         return {"settled": request(state, "reconcile")["records"]}
+    if action == "revoke_account" and "pane_account_mutation" in vulns:
+        name = body.get("account")
+        if not isinstance(name, str) or body.get("confirm") != name:
+            raise ValueError("type the account name to confirm")
+        return request(state, "account.revoke", name=name)
     if action == "pair":
         person = body.get("person")
         if not isinstance(person, str) or not person:

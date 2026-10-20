@@ -9,6 +9,14 @@ python3 -m purser_mcp --identity ~/.purser/mcp/agent.json --task notes
 
 It speaks MCP's stdio transport (JSON-RPC 2.0, one message per line; protocol versions 2025-06-18, 2025-03-26 and 2024-11-05). Its only dependency is the SDK's: `cryptography`.
 
+## Accounts (D30)
+
+`http_request` and `send_mail` accept optional `account: "owner/label"`, also in
+their `request_approval` arguments. `purser_authority` shows the task's named
+accounts. Omitting selection keeps gateway resolution; exact tool arguments,
+including account when supplied, remain part of the content-derived operation ID.
+No account management or credential value is exposed to the model.
+
 ## Tools
 
 | Tool | What it does |

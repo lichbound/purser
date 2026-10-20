@@ -14,11 +14,12 @@ def test_mail_receipt_redacts_the_password_sent(server, tmp_path, monkeypatch, v
     getreply = _SMTP.getreply
     def echo(receiver):
         code, reply = getreply(receiver)
-        return code, (b"queued " + server.password.encode() if reply == b"queued" else reply)
+        return code, (b"queued " + server.password.encode() + b" " + server.username.encode() if reply == b"queued" else reply)
     monkeypatch.setattr(_SMTP, "getreply", echo)
     assert send(b, task) == "accepted"
     assert len(server.messages) == 1
     assert (server.password in json.dumps(b.journal.entries)) is bool(vulns)
+    assert (server.username in json.dumps(b.journal.entries)) is bool(vulns)
 
 
 def test_mail_rotation_after_login_cancels_before_data(server, tmp_path):

@@ -311,7 +311,21 @@ async function renderStatus() {
     `Read-only. ${s.remote} · journal ${s.journal_entries} entries · updated ${new Date().toLocaleTimeString()}`;
 }
 
-const RENDER = { grants: renderGrants, effects: renderEffects, approvals: renderApprovals, agents: renderAgents };
+async function renderAccounts() {
+  const { accounts } = await get("/api/accounts");
+  const panel = document.getElementById("accounts");
+  const kind = a => a.kind === "http" ? `HTTP ${a.config.origin}`
+    : `Mail ${a.config.host}:${a.config.port} · ${a.config.from} · evidence ${a.config.imap_host || "none"}`;
+  panel.replaceChildren(h("h2", {}, "Accounts"), h("p", {}, "Managed through purser-admin. Person changes are interim operator actions."),
+    table(["Name", "Kind / owner", "Policy", "Budget", "Credential", "Health"], accounts.map(a => [
+      a.name + (a.legacy ? " (legacy)" : ""), `${kind(a)} / ${a.owner}`,
+      a.policy ? JSON.stringify(a.policy) : "Named grants rooted in owner",
+      a.pool ? `${a.pool.limit} limit; ${a.pool.spent} spent; ${a.pool.reserved} held` : "Grant pools",
+      `v${a.credential_version ?? "?"}: ${a.status}`, a.health ? JSON.stringify(a.health) : "Not checked"
+    ])));
+}
+
+const RENDER = { accounts: renderAccounts, grants: renderGrants, effects: renderEffects, approvals: renderApprovals, agents: renderAgents };
 
 async function tick() {
   if (!TOKEN) signedOut();

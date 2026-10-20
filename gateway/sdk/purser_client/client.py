@@ -45,7 +45,7 @@ VULNERABILITIES = frozenset({
 FEATURE_OF = {"status.get#idem": "status_by_idem", "handle.tree": "lineage_view",
               "effects.list": "lineage_view", "approval.status": "approval_status",
               "obj.write#idem": "write_idem", "handle.derive#idem": "command_idem",
-              "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem"}
+              "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem", "accounts": "accounts"}
 _ID_PART = re.compile(r"[A-Za-z0-9._-]{1,80}")
 STATUSES = {"accepted", "failed", "uncertain", "cancelled"}
 
@@ -317,6 +317,8 @@ class Client:
                **bounds) -> str:
         """A narrower handle for `for_peer` (this agent included). Returns the new handle."""
         self._need("handle.derive#idem")
+        if "accounts" in bounds:
+            self._need("accounts")
         args = {"for": for_peer, "ops": sorted(ops), "expires_in": expires_in, **bounds}
         return self.call("handle.derive", self._handle(handle), idem=_require_id(idem), **args)["handle"]
 
@@ -361,7 +363,7 @@ class Client:
                        checked="accepted_is_success" not in self.vulnerabilities)
 
     def mail(self, *, to, subject: str, body: str, idem: str, cc=(), bcc=(), attachments=(),
-             approval: str | None = None, handle: str | None = None) -> Outcome:
+             approval: str | None = None, handle: str | None = None, account: str | None = None) -> Outcome:
         """Mail the gateway composes from these fields. Attachments: [{"object", "version"?}]."""
         args = {"to": list(to), "subject": subject, "body": body}
         if cc:
@@ -372,14 +374,20 @@ class Client:
             args["attachments"] = list(attachments)
         if approval is not None:
             args["approval"] = approval
+        if account is not None:
+            self._need("accounts")
+            args["account"] = account
         return self._outcome(self.call("mail.send", self._handle(handle), idem=_require_id(idem), **args))
 
     def http(self, method: str, url: str, *, idem: str, headers: dict | None = None,
-             body: bytes = b"", approval: str | None = None, handle: str | None = None) -> Outcome:
+             body: bytes = b"", approval: str | None = None, handle: str | None = None, account: str | None = None) -> Outcome:
         """A request the gateway makes, adding the credential it holds. Check `.succeeded`."""
         args = {"method": method, "url": url, "headers": dict(headers or {}), "body": _b64(body)}
         if approval is not None:
             args["approval"] = approval
+        if account is not None:
+            self._need("accounts")
+            args["account"] = account
         return self._outcome(self.call("http.send", self._handle(handle), idem=_require_id(idem), **args))
 
     def send(self, recipient: str, body: bytes, *, idem: str, approval: str | None = None,
@@ -394,6 +402,8 @@ class Client:
     def request_approval(self, op: str, args: dict, *, idem: str, handle: str | None = None) -> dict:
         """Ask the delegating person to approve one exact effect outside this grant."""
         self._need("approval.request#idem")
+        if "account" in args:
+            self._need("accounts")
         return self.call("approval.request", self._handle(handle), idem=_require_id(idem),
                          op=op, args=args)
 

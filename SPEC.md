@@ -1,6 +1,6 @@
 # Purser: the specification
 
-*Formerly note 61.* **2026-10-15.** This is the starting point for a new reader. It brings together everything Matt has decided (D1–D17 and the earlier decisions), the agent-gateway direction, and what the prototype has shown. Where an older note disagrees with this one, this one is current. The detailed notes stay as the reasoning behind it; links point to them.
+*Formerly note 61; updated through D30.* **2026-10-20.** This is the starting point for a new reader. It brings together everything Matt has decided (D1–D30 and the earlier decisions), the agent-gateway direction, and what the prototype has shown. Where an older note disagrees with this one, this one is current. The detailed notes stay as the reasoning behind it; links point to them.
 
 ## 1. What this is
 
@@ -17,7 +17,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 290 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 825 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -227,6 +227,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Remote sessions: a key-bound identity; stolen handles, forged proofs, and replayed or tampered requests refused | Enforced over TLS 1.3 with a pinned gateway certificate; a relay in the middle reads nothing |
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
 | Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
+| Accounts (D30): person ownership and named grants; narrowing; service people/operation/endpoint policy and one shared pool across people; account-bound approvals and effects; CLI-only management and readonly account health/pane | Enforced against synthetic providers and disposable services; saved pre-account requests retain their IDs and reservations ([step 35](gateway/reports/gateway-35-accounts.md)). Live service not upgraded |
 | The Locker (D30): encrypted credential versions; revocation and locked startup without changed authority; owner-only file keys; old-version HTTP and SMTP reply redaction | Enforced against synthetic providers and disposable service state; actual Windows TPM round trip from WSL ([step 34](gateway/reports/gateway-34-locker.md)). Pre-upgrade backups retain plaintext |
 | Versioned migrations (step 33): state from steps 24, 27 and 32, written by their own code, opens under today's gateway with a copy saved first; nothing old is lost or revived (handles work, revocations hold, spent budgets stay spent, the old send replays without acting); a failed migration changes nothing; state from a newer gateway is refused | Enforced against saved databases ([report](gateway/reports/gateway-33-migrations.md)) |
 | The pane's sign-in carries no cookie (step 32): the token travels in a link fragment and an Authorization header, kept in the tab's own storage, so no other local server receives it | Enforced against the pane process; checked in a browser on the live service ([report](gateway/reports/gateway-32-pane-token.md)) |
@@ -273,11 +274,12 @@ How the evidence was checked:
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers. For mail, only a copy found in the sending account answers; a provider that drops the evidence copy, or files it out of the configured folder, leaves the send uncertain.
 - **Mail evidence shows acceptance, not delivery.** The copy proves the provider took the message and relayed it to the sender's own mailbox. It says nothing about the other recipients' servers. Each send also leaves a copy in the sender's inbox.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
+- **Interim person accounts.** The operator adds them on behalf of the named owner, recorded as operator/interim until D28 phase 4. Old unbound pending approvals require fresh account-bound approval. Account-aware clients use `hello` features; the database schema is a storage contract.
 - **Interim root grants.** In service mode, root grants still come from the operator (`root.issue`), journaled as interim, until the person signs them (D28, phase 4). Approvals need a person in the chain, so a root the operator issues to a person stands in for that person's grant.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
 - **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.
-- **Migrations add, never reshape.** A future change that must rewrite or drop stored state would need its own reversible procedure (step 33 has only additions).
+- **Migrations add, never reshape.** Migrations 1–4 add tables/columns and preserve authority. The explicit exception is migration 3 retiring plaintext credential bytes after encryption; old plaintext backups still need operator handling. A future authority reshape needs its own reversible procedure.
 - **Power loss.** The file store now syncs each version before it's recorded (step 23), but that is argued from the order of calls, and is only as good as the disk's write cache. No power was cut.
 - **Model agents can still be steered by what they read.** A planted instruction in a document can change what an agent writes. Purser bounds what the agent can do (no tool or grant could act on the instruction, and the person sees the exact email), not what it says.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
@@ -327,8 +329,10 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |
 | D25 | A holder may see its own lineage, read-only: grants below it and effects decided under it |
 | D26 | Mail gets a receipt and an evidence contract: the provider's copy to the sending account, read back in full, settles an uncertain send; absence settles nothing; never resent |
-| D29 | An MCP frontend on the SDK (content-derived IDs, minimal stdio); Stripe test mode for the expense filer; idempotency windows on HTTP credentials |
 | D27 | An agent-side Python SDK with required caller-supplied operation IDs; an expense filer as its second client; Bosun keeps its own client for now |
+| D28 | Standing service and owner-only operator socket; observe/stop pane; interim operator roots until person-signed grants and notifications in phase 4 |
+| D29 | An MCP frontend on the SDK (content-derived IDs, minimal stdio); Stripe test mode for the expense filer; idempotency windows on HTTP credentials |
+| D30 | Envelope-encrypted Locker, TPM/file wrapping, versioned/revocable credentials; owner-bound person accounts and policy/budget-bound service accounts; named grants, account-bound effects and approvals, CLI management and readonly health views |
 
 The earlier decisions (the collapse rule and its exceptions, owner-only actions, leases and requests, group A, held leases, sessions, the app model, the agent never-list, ratification, and S1–S7) are summarized in sections 2–5. Batch A's foundation proposals are accepted ([note 57](docs/design/57-decision-sheet.md)).
 

@@ -48,7 +48,7 @@ import sqlite3
 import threading
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
@@ -60,12 +60,13 @@ from .clock import ElapsedClock, VirtualClock
 from .journal import Journal
 from . import migrations
 from . import locker as credential_store
+from . import accounts as account_store
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = credential_store.VULNERABILITIES | frozenset({
+VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -121,7 +122,7 @@ VULNERABILITIES = credential_store.VULNERABILITIES | frozenset({
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
-            "http_service_outcome", "effect_seconds", "lineage_view")
+            "http_service_outcome", "effect_seconds", "lineage_view", "accounts")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -138,10 +139,10 @@ PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery"}
 
 # Effects a person can approve: (required args, optional args, operation the requester must hold).
 APPROVABLE = {
-    "mail.send": ({"to", "subject", "body"}, {"cc", "bcc", "attachments"}, "send"),
+    "mail.send": ({"to", "subject", "body"}, {"cc", "bcc", "attachments", "account"}, "send"),
     "dispatch.send": ({"recipient", "body"}, set(), "send"),
     "obj.write": ({"object", "expect_version", "data"}, set(), "write"),
-    "http.send": ({"method", "url"}, {"headers", "body"}, "http"),
+    "http.send": ({"method", "url"}, {"headers", "body", "account"}, "http"),
 }
 
 
@@ -203,16 +204,17 @@ class Grant:
     # `pins`: objects readable only at one version, and never writable.
     writes: frozenset[str] | None = None
     pins: dict[str, int] = field(default_factory=dict)
+    accounts: frozenset[str] = frozenset()
 
     @classmethod
     def from_row(cls, row) -> Grant:
         (gid, token, holder, parent, ops, objects, recipients, expires_at, pools, revoked,
-         max_recipients, endpoints, writes, pins) = row
+         max_recipients, endpoints, writes, pins, accounts) = row
         return cls(gid, token, holder, parent, frozenset(json.loads(ops)),
                    frozenset(json.loads(objects)), frozenset(json.loads(recipients)),
                    expires_at, tuple(json.loads(pools)), bool(revoked), max_recipients,
                    frozenset(json.loads(endpoints)),
-                   None if writes is None else frozenset(json.loads(writes)), json.loads(pins))
+                   None if writes is None else frozenset(json.loads(writes)), json.loads(pins), frozenset(json.loads(accounts)))
 
     @property
     def writable(self) -> frozenset[str]:
@@ -224,7 +226,7 @@ class Grant:
         return {"ops": sorted(self.ops), "objects": sorted(self.objects),
                 "recipients": sorted(self.recipients), "endpoints": sorted(self.endpoints),
                 "writes": None if self.writes is None else sorted(self.writes),
-                "pins": dict(sorted(self.pins.items())),
+                "pins": dict(sorted(self.pins.items())), "accounts": sorted(self.accounts),
                 "expires_at": self.expires_at, "pools": list(self.pools),
                 "max_recipients": self.max_recipients}
 
@@ -293,12 +295,14 @@ class Broker:
         if self._meta("instance") is None:  # this state database's own name, made once
             self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
+        self.accounts = account_store.Registry(self)
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
         # Devices revoked under the `forget_revocations` control: memory only.
         self._forgotten: set[str] = set()
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
+        self._legacy_mail_account()
 
     # ---- persistence helpers --------------------------------------------
 
@@ -361,13 +365,13 @@ class Broker:
 
     def _insert_grant(self, g: Grant) -> None:
         self.db.execute(
-            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (g.gid, g.token, g.holder, g.parent, json.dumps(sorted(g.ops)),
              json.dumps(sorted(g.objects)), json.dumps(sorted(g.recipients)),
              g.expires_at, json.dumps(list(g.pools)), int(g.revoked), g.max_recipients,
              json.dumps(sorted(g.endpoints)),
              None if g.writes is None else json.dumps(sorted(g.writes)),
-             json.dumps(dict(sorted(g.pins.items())))))
+             json.dumps(dict(sorted(g.pins.items()))), json.dumps(sorted(g.accounts))))
 
     def _new_pool(self, pid: str, limit: int) -> None:
         self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
@@ -790,6 +794,7 @@ class Broker:
         endpoints: Iterable[str] = (),
         writes: Iterable[str] | None = None,
         pins: Mapping[str, int] | None = None,
+        accounts: Iterable[str] = (),
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -802,6 +807,7 @@ class Broker:
         endpoints = frozenset(endpoints)
         for e in endpoints:
             http_tool.parse_endpoint(e)  # raises on a malformed endpoint
+        accounts = self._account_names(None, accounts, holder, holder, "root.issue")
         self.register_peer(holder)
         with self._tx():
             for pid, limit in (pools or {}).items():
@@ -814,7 +820,7 @@ class Broker:
                           frozenset(recipients), self.clock.now() + expires_in,
                           tuple((pools or {}).keys()), max_recipients=max_recipients,
                           endpoints=endpoints, writes=None if writes is None else frozenset(writes),
-                          pins=dict(pins or {}))
+                          pins=dict(pins or {}), accounts=accounts)
             self._insert_grant(grant)
         return grant.token
 
@@ -863,12 +869,13 @@ class Broker:
         writes: Iterable[str] | None = None,
         pins: Mapping[str, int] | None = None,
         idem: str | None = None,
+        accounts: Iterable[str] | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         command = self._command(parent, peer, "derive", idem, lambda: [
             for_peer, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
             max_recipients, sorted(endpoints), None if writes is None else sorted(writes),
-            dict(sorted((pins or {}).items()))])
+            dict(sorted((pins or {}).items()))] + ([sorted(accounts)] if accounts is not None else []))
         if command and command.get("result") is not None:
             return command["result"]["handle"]
         if not self._known_peer(for_peer):
@@ -876,12 +883,13 @@ class Broker:
         ops, objects, recipients = frozenset(ops), frozenset(objects), frozenset(recipients)
         endpoints = frozenset(endpoints)
         expires_at = self.clock.now() + expires_in
+        accounts = self._account_names(parent, accounts, self.accounts.person(parent), peer, "derive")
         writes, pins = self._view(parent, objects, writes, pins, peer, "derive")
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
                              max_sends, max_recipients, endpoints, writes, pins)
         with self._tx():
             child = self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
-                                       max_sends, max_recipients, endpoints, writes, pins)
+                                       max_sends, max_recipients, endpoints, writes, pins, accounts)
             self._record_command(command, {"handle": child.token})
             return child.token
 
@@ -954,7 +962,7 @@ class Broker:
 
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
                       expires_at: float, max_sends, max_recipients,
-                      endpoints=frozenset(), writes=None, pins=None) -> Grant:
+                      endpoints=frozenset(), writes=None, pins=None, accounts=None) -> Grant:
         """Inside a transaction."""
         child_gid = self._next_gid()
         if "per_grant_budget" in self.vulns:
@@ -969,7 +977,8 @@ class Broker:
         child = Grant(child_gid, _new_token(), for_peer, parent.gid, ops, objects,
                       recipients, expires_at, pools, max_recipients=cap,
                       endpoints=frozenset(endpoints),
-                      writes=None if writes is None else frozenset(writes), pins=dict(pins or {}))
+                      writes=None if writes is None else frozenset(writes), pins=dict(pins or {}),
+                      accounts=parent.accounts if accounts is None else frozenset(accounts))
         self._insert_grant(child)
         self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
                             bounds=child.bounds())
@@ -995,7 +1004,8 @@ class Broker:
                max_sends: int | None = None, max_recipients: int | None = None,
                invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = (),
                writes: Iterable[str] | None = None,
-               pins: Mapping[str, int] | None = None, idem: str | None = None) -> dict:
+               pins: Mapping[str, int] | None = None, idem: str | None = None,
+               accounts: Iterable[str] | None = None) -> dict:
         """Invite a remote agent under this handle. Returns the invitation and its code.
 
         A repeat with the same `idem` returns the invitation without its code,
@@ -1006,7 +1016,8 @@ class Broker:
         command = self._command(parent, peer, op, idem, lambda: [
             name, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
             max_recipients, invite_seconds, sorted(endpoints),
-            None if writes is None else sorted(writes), dict(sorted((pins or {}).items()))])
+            None if writes is None else sorted(writes), dict(sorted((pins or {}).items()))]
+            + ([sorted(accounts)] if accounts is not None else []))
         if command and command.get("result") is not None:
             return {**command["result"], "code": None}
         if (not isinstance(name, str) or not PEER_NAME.fullmatch(name)
@@ -1018,6 +1029,7 @@ class Broker:
         endpoints = frozenset(endpoints)
         now = self.clock.now()
         expires_at = now + expires_in
+        accounts = self._account_names(parent, accounts, self.accounts.person(parent), peer, op)
         writes, pins = self._view(parent, objects, writes, pins, peer, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
@@ -1027,7 +1039,7 @@ class Broker:
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
                   "writes": None if writes is None else sorted(writes), "pins": pins,
                   "expires_at": expires_at,
-                  "max_sends": max_sends, "max_recipients": max_recipients}
+                  "max_sends": max_sends, "max_recipients": max_recipients, "accounts": sorted(accounts)}
         with self._tx():
             n = self._meta("invite_seq", 0) + 1
             self._set_meta("invite_seq", n)
@@ -1112,6 +1124,7 @@ class Broker:
         endpoints = frozenset(b.get("endpoints", ()))
         writes = None if b.get("writes") is None else frozenset(b["writes"])
         pins = b.get("pins") or {}
+        accounts = self._account_names(parent, b.get("accounts"), self.accounts.person(parent), name, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
                                  b["max_sends"], b["max_recipients"], endpoints, writes, pins)
@@ -1122,7 +1135,7 @@ class Broker:
                             (name, session_key))
             child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
                                        b["max_sends"], b["max_recipients"], endpoints,
-                                       writes, pins)
+                                       writes, pins, accounts)
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)
@@ -1163,7 +1176,7 @@ class Broker:
             "ops": sorted(grant.ops),
             "objects": sorted(grant.objects),
             "recipients": sorted(grant.recipients),
-            "endpoints": sorted(grant.endpoints),
+            "endpoints": sorted(grant.endpoints), "accounts": sorted(grant.accounts),
             "writes": sorted(grant.writable) if "write" in grant.ops else [],
             "pins": dict(sorted(grant.pins.items())),
             "max_recipients": grant.max_recipients,
@@ -1212,7 +1225,7 @@ class Broker:
                 "holder": g.holder, "ops": sorted(g.ops), "objects": sorted(g.objects),
                 "writes": sorted(g.writable) if "write" in g.ops else [],
                 "pins": dict(sorted(g.pins.items())), "recipients": sorted(g.recipients),
-                "endpoints": sorted(g.endpoints), "max_recipients": g.max_recipients,
+                "endpoints": sorted(g.endpoints), "accounts": sorted(g.accounts), "max_recipients": g.max_recipients,
                 "sends_left": min(p.available() for p in pools) if pools else None,
                 "expires_in": max(0.0, min(c.expires_at for c in chain) - now),
                 "status": self._lost_authority(g) or "active",
@@ -1245,6 +1258,8 @@ class Broker:
         did = e["id"]
         entry = {"decision": did, "grant": e["grant"],
                  "holder": (e.get("holders") or [None])[-1]}
+        if "account" in e:
+            entry["account"] = e["account"]
         if "requester_grant" in e:
             entry["requester_grant"] = e["requester_grant"]
             entry["holder"] = (e.get("requested_by") or [entry["holder"]])[-1]
@@ -1433,6 +1448,191 @@ class Broker:
             also_live=grant, admit=use.still_usable, in_tx=use.mark_used,
         )
 
+    # ---- account scope and operator-only administration (D30) ----------------------
+
+    def _account_names(self, parent, names, person, peer, op):
+        try:
+            return self.accounts.names(parent, names, person)
+        except account_store.OutOfScope:
+            self._deny("denied", "out_of_scope", peer=peer, op=op)
+
+    def _resolve_account(self, grant, kind, request, name, peer, op):
+        from .smtp import SmtpReceiver
+        if (kind == "mail" and name is None and not isinstance(self.receiver, SmtpReceiver)
+                and not any(a.kind == "mail" for a in self.accounts.all())):
+            return None  # The lab's synthetic receiver has no provider credential.
+        try:
+            return self.accounts.resolve(grant, kind, request, name)
+        except account_store.OutOfScope:
+            self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
+
+    def _account_scope(self, name, grant, kind, request):
+        account = self.accounts.get(name)
+        if grant is None or not self.accounts.eligible(account, grant, kind, request):
+            return "out_of_scope"
+        pool = self.pool_or_none(account.pool) if account.pool else None
+        return "budget_exhausted" if pool and pool.spent + pool.reserved > pool.limit else None
+
+    def _account_credential_guard(self, account, version=None):
+        try:
+            self.locker.check(account.credential_ref, version)
+        except credential_store.Locked as exc:
+            return exc.reason
+        return None
+
+    def _account_fingerprint(self, req):
+        return replace(req, account=None).fingerprint() if "account_unbound_fingerprint" in self.vulns else req.fingerprint()
+
+    def _account_effect_fingerprint(self, req, grant, idem, explicit):
+        fingerprint = self._account_fingerprint(req)
+        if explicit is None and isinstance(idem, str):
+            prior = self._send_row((self._chain(grant)[0].gid, idem))
+            if prior:
+                entry = next((e for e in self.journal.find(prior["decision"]) if e["id"] == prior["decision"]), {})
+                base = replace(req, account=None).fingerprint()
+                if "account" not in entry and prior["fingerprint"] == base:
+                    return base
+        return fingerprint
+
+    def _prior_account(self, grant, idem, kind):
+        if not isinstance(idem, str):
+            return None
+        prior = self._send_row((self._chain(grant)[0].gid, idem))
+        if prior is None:
+            return None
+        entry = next((e for e in self.journal.find(prior["decision"]) if e["id"] == prior["decision"]), {})
+        if kind == "http":
+            exchange = self._http_exchange(prior["decision"])
+            return exchange.get("account") if exchange else None
+        return entry.get("account") if entry.get("kind") == "mail" else None
+
+    def _receiver_for_account(self, account):
+        if account is None:
+            return self.receiver
+        from .smtp import SmtpReceiver
+        # Preserve the configured legacy transport (timeouts, deadline controls
+        # and setup hooks). Only reuse it for this exact immutable account;
+        # person accounts always get their own receiver and credential binding.
+        if account.name == "service/legacy-mail" and isinstance(self.receiver, SmtpReceiver):
+            public = {k: v for k, v in self.receiver._cfg.items() if k not in {"username", "password"}}
+            if (public == account.config and self.receiver.sender == account.config["from"]
+                    and self.receiver.credential_ref in (None, account.credential_ref)
+                    and self.locker.metadata(account.credential_ref) is not None):
+                self.receiver.protect(self.locker, account.credential_ref)
+                return self.receiver
+        timeout = self.receiver.timeout if isinstance(self.receiver, SmtpReceiver) else 30
+        receiver = SmtpReceiver(account.config, timeout=timeout,
+                                deadlines="no_effect_deadline" not in self.vulns)
+        receiver.locker, receiver.credential_ref = self.locker, account.credential_ref
+        return receiver
+
+    def _legacy_mail_account(self):
+        from .smtp import SmtpReceiver
+        if not isinstance(self.receiver, SmtpReceiver):
+            return
+        with self._tx():
+            existing = self.accounts.get("service/legacy-mail")
+            self.receiver.protect(self.locker, "mail:legacy", upgrade=existing is None or existing.auth_schema < 2)
+            if existing is not None:
+                if self.receiver.auth_schema > existing.auth_schema:
+                    self.db.execute("UPDATE accounts SET auth_schema=? WHERE name=?",
+                                    (self.receiver.auth_schema, existing.name))
+                    self.accounts.audit("account.auth-upgrade", existing)
+                return
+            pool = "account:service/legacy-mail"
+            self._new_pool(pool, account_store.MAX_POOL)
+            self.db.execute("INSERT INTO accounts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("service/legacy-mail", "service", "mail", json.dumps(self.receiver._cfg),
+                 "mail:legacy", None, 0, None, json.dumps(account_store.legacy_policy()), pool, 1, "legacy-import", 0,
+                 self.receiver.auth_schema))
+            self.accounts.audit("account.legacy-import", self.accounts.get("service/legacy-mail"))
+
+    @_locked
+    def account_add(self, name, kind, config, credential, **options):
+        if kind == "mail":
+            raise ValueError("mail accounts are read inside Purser with account import-mail or add --config")
+        with self._tx():
+            account = self.accounts.add(name, kind, config, credential, **options)
+        return {"account": account.name}
+
+    @_locked
+    def account_import_mail(self, path, owner, label="icloud-mail", policy=None, budget=None):
+        from .smtp import load_config
+        cfg = load_config(path)
+        if "imap_host" not in cfg:
+            raise ValueError("a new mail account needs its evidence mailbox")
+        auth = {"username": cfg.pop("username"), "password": cfg.pop("password")}
+        if "account_public_auth" in self.vulns:
+            cfg.update(auth)
+        with self._tx():
+            account = self.accounts.add(owner + "/" + label, "mail", cfg, auth,
+                                        policy=policy, budget=budget)
+            legacy = self.accounts.get("service/legacy-mail")
+            if (owner != "service" and legacy and all(legacy.config.get(k) == cfg.get(k)
+                    for k in ("host", "port", "from"))):
+                # Matt: legacy SMTP remains until owner-named import. Retire its
+                # fallback at that explicit boundary; do not change any grant.
+                self.db.execute("UPDATE accounts SET policy=? WHERE name=?",
+                    (json.dumps({**legacy.policy, "ops": []}), legacy.name))
+                if self.locker.metadata(legacy.credential_ref):
+                    self.locker.revoke(legacy.credential_ref)
+                self.accounts.audit("account.legacy-retired", legacy)
+        return {"account": account.name, "source_retained": True, "interim": account.interim}
+
+    @_locked
+    def account_rotate(self, name, credential, **options):
+        account = self.accounts.get(name)
+        if account is None:
+            raise ValueError("unknown account")
+        if account.kind == "http":
+            if not isinstance(credential, str) or not credential:
+                raise ValueError("empty credential")
+        elif (not isinstance(credential, dict) or set(credential) != {"username", "password"}
+              or not all(isinstance(v, str) and v for v in credential.values())):
+            raise ValueError("mail rotation needs username and password")
+        if set(options) - {"idempotent", "window"} or (options and account.kind != "http"):
+            raise ValueError("only HTTP accounts have idempotency settings")
+        idempotent = options.get("idempotent", account.idempotent)
+        window = options.get("window", account.window)
+        if account.kind == "http":
+            self.accounts.validate_http(account.config["origin"], account.header, credential, idempotent, window)
+        with self._tx():
+            version = self.locker.rotate(account.credential_ref, credential)
+            self.db.execute("UPDATE accounts SET idempotent=?,idem_window=?,auth_schema=? WHERE name=?",
+                            (int(idempotent), window, 2 if account.kind == "mail" else 1, name))
+            self.accounts.audit("account.rotate", account)
+        return {"account": name, "credential_version": version}
+
+    @_locked
+    def account_revoke(self, name):
+        account = self.accounts.get(name)
+        if account is None:
+            raise ValueError("unknown account")
+        with self._tx():
+            self.locker.revoke(account.credential_ref)
+            self.accounts.audit("account.revoke", account)
+        return {"account": name, "status": "revoked"}
+
+    @_locked
+    def account_policy(self, name, policy, budget=None):
+        account = self.accounts.get(name)
+        if account is None or account.owner != "service":
+            raise ValueError("policy requires a service account")
+        policy = self.accounts.validate_policy(policy, account.kind, account.config.get("origin"))
+        if budget is not None and (type(budget) is not int or not 0 <= budget <= account_store.MAX_POOL):
+            raise ValueError("budget must be a finite pool limit")
+        with self._tx():
+            self.db.execute("UPDATE accounts SET policy=? WHERE name=?", (json.dumps(policy), name))
+            if budget is not None:
+                self.db.execute("UPDATE pools SET lim=? WHERE pid=?", (budget, account.pool))
+            self.accounts.audit("account.policy", account)
+        return {"account": name}
+
+    def _decision_grant(self, did):
+        entry = next((e for e in self.journal.find(did) if e["id"] == did), None)
+        return self._grant(entry.get("requester_grant", entry["grant"])) if entry else None
+
+
     # ---- the HTTP tool ------------------------------------------------------------
 
     def set_http_credential(self, origin: str, header: str, value: str,
@@ -1457,8 +1657,27 @@ class Broker:
             self.locker.rotate("http:" + origin, value)
             if "locker_log_credential" in self.vulns:
                 self.journal.record("credential", value=value)
+            name = account_store.legacy_name(origin)
+            account = self.accounts.get(name)
+            if account is None:
+                pool = "account:" + name
+                self._new_pool(pool, account_store.MAX_POOL)
+                self.db.execute("INSERT INTO accounts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (name, "service", "http", json.dumps({"origin": origin}), "http:" + origin,
+                     header, int(idempotent), window, json.dumps(account_store.legacy_policy(origin)),
+                     pool, 1, "legacy-operator", 0, 1))
+            else:
+                self.db.execute("UPDATE accounts SET header=?,idempotent=?,idem_window=? WHERE name=?",
+                    (header, int(idempotent), window, name))
+            self.accounts.audit("account.legacy-credential", self.accounts.get(name))
 
-    def _credential(self, origin: str) -> http_tool.Credential | None:
+    def _credential(self, origin: str, account=None) -> http_tool.Credential | None:
+        if account is not None:
+            a = self.accounts.get(account)
+            if a is None or a.kind != "http" or a.config["origin"] != origin:
+                raise credential_store.Locked("credential_missing")
+            return http_tool.Credential(a.header, self.locker.read(a.credential_ref), a.idempotent,
+                                       a.window, a.credential_ref, self.locker.metadata(a.credential_ref)["version"])
         row = self.db.execute("SELECT header, value, idempotent, idem_window FROM http_credentials "
                               "WHERE origin = ?", (origin,)).fetchone()
         if row is None:
@@ -1499,9 +1718,9 @@ class Broker:
         return getattr(self.receiver, "evidence_address", None)
 
     def _mail_evidence(self, did: str) -> dict | None:
-        row = self.db.execute("SELECT message_id, raw FROM mail_evidence WHERE decision = ?",
+        row = self.db.execute("SELECT message_id, raw, account FROM mail_evidence WHERE decision = ?",
                               (did,)).fetchone()
-        return None if row is None else {"message_id": row[0], "raw": row[1]}
+        return None if row is None else {"message_id": row[0], "raw": row[1], "account": row[2]}
 
     def _mail_reconcile(self, did: str, evidence: dict) -> str | None:
         """Settle an uncertain mail send by the copy the provider delivered to the sender (D26).
@@ -1510,11 +1729,13 @@ class Broker:
         it. Not finding one settles nothing: delivery can lag, and a lookup
         can't prove a negative. Mail is never resent.
         """
-        if not hasattr(self.receiver, "find_mail"):
+        account = self.accounts.get(evidence.get("account")) if evidence.get("account") else None
+        receiver = self._receiver_for_account(account)
+        if not hasattr(receiver, "find_mail"):
             return None
         try:
             with self._unlocked():
-                copies = self.receiver.find_mail(evidence["message_id"])
+                copies = receiver.find_mail(evidence["message_id"])
         except credential_store.Locked:
             return None
         if copies is None:
@@ -1527,11 +1748,11 @@ class Broker:
         return None
 
     def _http_exchange(self, did: str) -> dict | None:
-        row = self.db.execute("SELECT request, response, sent_at, credential_ref, credential_version FROM http_exchanges "
+        row = self.db.execute("SELECT request, response, sent_at, credential_ref, credential_version, account FROM http_exchanges "
                               "WHERE decision = ?", (did,)).fetchone()
         return None if row is None else {"request": json.loads(row[0]),
                                          "response": json.loads(row[1]) if row[1] else None,
-                                         "sent_at": row[2], "credential_ref": row[3], "credential_version": row[4]}
+                                         "sent_at": row[2], "credential_ref": row[3], "credential_version": row[4], "account": row[5]}
 
     def _http_result(self, got: dict, origin: str, sent: http_tool.Credential | None) -> dict:
         """What the agent sees, redacted with the credential this exchange carried.
@@ -1544,61 +1765,84 @@ class Broker:
                                  truncate_first="truncate_then_redact" in self.vulns)
         return {**shown, "body": base64.b64encode(shown["body"]).decode()}
 
+    def _credential_used(self, did, credential):
+        # Durable before transmission, including retries whose replies may be
+        # lost. An old key may be echoed by a provider's cached idempotent reply.
+        with self._tx():
+            self.db.execute("INSERT OR IGNORE INTO http_credential_uses VALUES(?,?,?)",
+                            (did, credential.reference, credential.version))
+
     def _http_reconcile(self, did: str, exchange: dict) -> dict | None:
-        """Resend with the same Idempotency-Key, only to an origin that honors it."""
+        """Resend only under the original account's current authority and window."""
         r = exchange["request"]
-        req = http_tool.parse_request(r["method"], r["url"], r["headers"],
-                                      base64.b64decode(r["body"]))
+        req = http_tool.parse_request(r["method"], r["url"], r["headers"], base64.b64decode(r["body"]))
+        name = exchange.get("account")
+        account = self.accounts.get(name)
+        # Pre-Locker requests have no reliable record of the authentication
+        # version sent. A cached answer could echo a key no longer available
+        # for redaction. Keep the reservation rather than publish such a reply.
+        if account is None or not exchange.get("credential_ref") or exchange.get("credential_version") is None:
+            return None
+        grant = self._decision_grant(did)
         try:
-            cred = self._credential(req.origin)
+            version = self.locker.check(account.credential_ref)
         except credential_store.Locked:
             return None
-        if cred is None or not cred.idempotent:
-            return None  # a resend could do it twice: stay uncertain
-        # The origin keeps the key only so long (D29). Ending a resend's
-        # permission may rest on estimated time; it's the larger estimate,
-        # and an uncertain clock or an unknown send time allows no resend.
-        if cred.window is not None and "resend_after_window" not in self.vulns:
-            sent = exchange.get("sent_at")
-            if sent is None or not self.clock.certain or self.clock.now() - sent >= cred.window:
-                return None
-        # A resend may be the first time the effect reaches the service (the
-        # original may never have arrived), so it needs authority now, as the
-        # original handoff did (D24). Without it, the effect stays uncertain.
-        if "reconcile_unauthorized" not in self.vulns and self._authority_lost(did):
+
+        def permitted(final=False):
+            current = self.accounts.get(name)
+            if current is None or not current.idempotent:
+                return False
+            if not (final and "account_skip_recheck" in self.vulns):
+                if self._account_scope(name, grant, "http", req):
+                    return False
+            if not (final and "locker_skip_recheck" in self.vulns):
+                if self._account_credential_guard(current, version):
+                    return False
+            if "reconcile_unauthorized" not in self.vulns and self._authority_lost(did):
+                return False
+            if current.window is not None and "resend_after_window" not in self.vulns:
+                sent = exchange.get("sent_at")
+                if sent is None or not self.clock.certain or self.clock.now() - sent >= current.window:
+                    return False
+            return True
+
+        if not permitted():
             return None
         try:
             if hasattr(self.http, "transmit"):
                 with self._unlocked():
                     conn = self.http.connect(req)
-                if (self._credential_guard(req.origin, cred.version)
-                        or ("reconcile_unauthorized" not in self.vulns and self._authority_lost(did))
-                        or (cred.window is not None and "resend_after_window" not in self.vulns
-                            and (not self.clock.certain or self.clock.now() - exchange["sent_at"] >= cred.window))):
+                if not permitted(final=True):
                     conn.close()
                     return None
-                wait = self.http.transmit(conn, req, self._credential(req.origin), self._idempotency_key(did))
+                credential = self._credential(req.origin, name)
+                self._credential_used(did, credential)
+                wait = self.http.transmit(conn, req, credential, self._idempotency_key(did))
             else:
-                wait = self.http.send(req, cred, self._idempotency_key(did))
+                credential = self._credential(req.origin, name)
+                self._credential_used(did, credential)
+                wait = self.http.send(req, credential, self._idempotency_key(did))
             with self._unlocked():
                 got = wait()
         except (Rejected, LostAck, credential_store.Locked):
             return None
         if self._send_status(did) != "uncertain" and "settle_twice" not in self.vulns:
-            return None  # settled by another reconciler while this one waited
-        if exchange.get("credential_ref") and "redact_current_credential" not in self.vulns:
-            try:
-                previous = self.locker.read(exchange["credential_ref"], exchange["credential_version"], redaction=True)
-            except credential_store.Locked:
-                return None  # Cannot safely publish an answer without its original redaction key.
-            got = {**got, "body": http_tool.redact(got["body"], previous),
-                   "headers": {k: http_tool.redact(v.encode(), previous).decode("latin-1")
-                               for k, v in got["headers"].items()}}
-        result = self._http_result(got, req.origin, cred)
-        self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
-                        (json.dumps(result), did))
+            return None
+        if "redact_current_credential" not in self.vulns:
+            for ref, used in self.db.execute("SELECT ref,version FROM http_credential_uses WHERE decision=?", (did,)).fetchall():
+                try:
+                    previous = self.locker.read(ref, used, redaction=True)
+                except credential_store.Locked:
+                    return None
+                got = {**got, "body": http_tool.redact(got["body"], previous),
+                       "headers": {k: http_tool.redact(v.encode(), previous).decode("latin-1")
+                                   for k, v in got["headers"].items()}}
+        result = self._http_result(got, req.origin, credential)
+        self.db.execute("UPDATE http_exchanges SET response=? WHERE decision=?", (json.dumps(result), did))
         self._record_http_answer(did, result)
         return result
+
 
     def _authority_lost(self, did: str) -> str | None:
         """Why the grants behind a decision can't act now, or None if they all still can."""
@@ -1616,7 +1860,7 @@ class Broker:
 
     @_locked
     def http_send(self, peer: str, token: str, *, method: str, url: str, headers=None,
-                  body: bytes = b"", idem: str, approval: str | None = None) -> dict:
+                  body: bytes = b"", idem: str, approval: str | None = None, account: str | None = None) -> dict:
         """The gateway makes an HTTP request for the agent, adding the origin's credential.
 
         Returns the effect's status and, when there is one, the response, with
@@ -1625,12 +1869,15 @@ class Broker:
         grant = self._grant_for(peer, token, "http")
         req = self._http_request(method, url, headers if headers is not None else {}, body,
                                  peer, "http.send", grant)
-        fingerprint = req.fingerprint()
+        bound = account if account is not None else self._prior_account(grant, idem, "http")
+        selected = self._resolve_account(grant, "http", req, bound, peer, "http.send")
+        req = replace(req, account=selected.name)
+        fingerprint = self._account_effect_fingerprint(req, grant, idem, account)
         seen: dict = {}
-        metadata = self.locker.metadata("http:" + req.origin)
+        metadata = self.locker.metadata(selected.credential_ref)
         expected_version = metadata["version"] if metadata else None
         def validate_credential():
-            return self._credential_guard(req.origin, expected_version)
+            return self._account_credential_guard(selected, expected_version)
 
         def prepare(did: str):
             seen["did"] = did
@@ -1640,9 +1887,11 @@ class Broker:
                                  "body": base64.b64encode(req.body).decode()}), self.clock.now()))
             if metadata:
                 self.db.execute("UPDATE http_exchanges SET credential_ref=?, credential_version=? WHERE decision=?",
-                                ("http:" + req.origin, expected_version, did))
+                                (selected.credential_ref, expected_version, did))
+            self.db.execute("UPDATE http_exchanges SET account=? WHERE decision=?", (selected.name, did))
             def credential():
-                seen["cred"] = self._credential(req.origin)
+                seen["cred"] = self._credential(req.origin, selected.name)
+                self._credential_used(did, seen["cred"])
                 return seen["cred"]
             if not hasattr(self.http, "transmit"):  # a client with only send(): one phase
 
@@ -1662,14 +1911,18 @@ class Broker:
             if not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
                 self._deny("denied", "out_of_scope", peer=peer, op="http.send", grant=grant.gid)
             status = self._dispatch(peer, grant, idem, fingerprint, attempt,
-                                    record={"http": req.summary()}, prepare=prepare, validate=validate_credential)
+                                    record={"http": req.summary(), "account": selected.name}, prepare=prepare, validate=validate_credential,
+                                    account_validate=lambda: self._account_scope(selected.name, grant, "http", req),
+                                    account_pools=[selected.pool] if selected.pool else ())
         else:
             use = self._use_approval(peer, grant, approval, "http.send", fingerprint)
             status = self._dispatch(peer, use.approver, idem, fingerprint,
                                     Attempt("send", peer, use.approver, req.url),
-                                    record={"http": req.summary(), **use.extra},
+                                    record={"http": req.summary(), "account": selected.name, **use.extra},
                                     prepare=prepare, also_live=grant, admit=use.still_usable,
-                                    in_tx=use.mark_used, validate=validate_credential)
+                                    in_tx=use.mark_used, validate=validate_credential,
+                                    account_validate=lambda: self._account_scope(selected.name, grant, "http", req),
+                                    account_pools=[selected.pool] if selected.pool else ())
         if "got" in seen:
             response = self._http_result(seen["got"], req.origin, seen["cred"])
             self.db.execute("UPDATE http_exchanges SET response = ? WHERE decision = ?",
@@ -1685,7 +1938,7 @@ class Broker:
 
     @_locked
     def mail_send(self, peer: str, token: str, *, to, cc=(), bcc=(), subject: str, body: str,
-                  attachments=(), idem: str, approval: str | None = None) -> str:
+                  attachments=(), idem: str, approval: str | None = None, account: str | None = None) -> str:
         """Send mail the broker composes from structured fields (the mail tool).
 
         With `approval`, the recipients may lie outside this grant: a person
@@ -1694,11 +1947,15 @@ class Broker:
         grant = self._grant_for(peer, token, "send")
         req = self._mail_request(grant, peer, to, cc, bcc, subject, body, attachments,
                                  scope_recipients=approval is None)
+        bound = account if account is not None else self._prior_account(grant, idem, "mail")
+        selected = self._resolve_account(grant, "mail", req, bound, peer, "mail.send")
+        req = replace(req, account=selected.name if selected else None)
+        fingerprint = self._account_effect_fingerprint(req, grant, idem, account)
         if approval is None:
-            return self._send_mail(peer, grant, req, idem)
-        use = self._use_approval(peer, grant, approval, "mail.send", req.fingerprint())
+            return self._send_mail(peer, grant, req, idem, fingerprint=fingerprint)
+        use = self._use_approval(peer, grant, approval, "mail.send", fingerprint)
         return self._send_mail(peer, use.approver, req, idem, also_live=grant,
-                               admit=use.still_usable, in_tx=use.mark_used, extra=use.extra)
+                               admit=use.still_usable, in_tx=use.mark_used, extra=use.extra, fingerprint=fingerprint)
 
     # ---- approvals: one exact effect, approved by the delegating person ----
 
@@ -1836,7 +2093,9 @@ class Broker:
             req = self._mail_request(grant, peer, args["to"], args.get("cc", ()),
                                      args.get("bcc", ()), args["subject"], args["body"],
                                      args.get("attachments", ()), scope_recipients=False, op=where)
-            return req.fingerprint(), req.summary(), {"body": req.body}
+            account = self._resolve_account(grant, "mail", req, args.get("account"), peer, where)
+            req = replace(req, account=account.name if account else None)
+            return self._account_fingerprint(req), req.summary(), {"body": req.body}
         if op == "dispatch.send":
             recipient, body = args["recipient"], args["body"]
             if not isinstance(recipient, str) or not isinstance(body, bytes):
@@ -1847,7 +2106,9 @@ class Broker:
         if op == "http.send":
             req = self._http_request(args["method"], args["url"], args.get("headers", {}),
                                      args.get("body", b""), peer, where, grant)
-            return req.fingerprint(), req.summary(), {"body": _preview(req.body)}
+            account = self._resolve_account(grant, "http", req, args.get("account"), peer, where)
+            req = replace(req, account=account.name)
+            return self._account_fingerprint(req), req.summary(), {"body": _preview(req.body)}
         # obj.write
         oid = self._resolve_any(args["object"], peer, where, grant)
         expect, data = args["expect_version"], args["data"]
@@ -1902,7 +2163,10 @@ class Broker:
         """The exact text a person is shown for this approval."""
         return display.render(row["op"], row["summary"], row["preview"],
                               [g.holder for g in self._chain(requester)],
-                              evidence_copy=self._evidence_address())
+                              evidence_copy=(self.accounts.get(row["summary"]["account"]).config.get("from")
+                                  if row["summary"].get("account") and row["op"] == "mail.send"
+                                  and "imap_host" in self.accounts.get(row["summary"]["account"]).config
+                                  else self._evidence_address() if not row["summary"].get("account") else None))
 
     def _resolve_any(self, ref, peer: str, op: str, grant: Grant) -> str:
         """Resolve an object outside this grant's scope; unknown looks like out of scope."""
@@ -2028,17 +2292,21 @@ class Broker:
         return pin
 
     def _send_mail(self, peer: str, grant: Grant, req: mail.MailRequest, idem: str, *,
-                   also_live: Grant | None = None, admit=None, in_tx=None, extra=None) -> str:
+                   also_live: Grant | None = None, admit=None, in_tx=None, extra=None, fingerprint=None) -> str:
         naive = "naive_mail" in self.vulns
-        ref = getattr(self.receiver, "credential_ref", None)
+        account = self.accounts.get(req.account) if req.account else None
+        receiver = self._receiver_for_account(account)
+        sender = account.config["from"] if account else self.mail_from
+        requester = also_live or grant
+        ref = getattr(receiver, "credential_ref", None)
         metadata = self.locker.metadata(ref) if ref else None
         version = metadata["version"] if metadata else None
 
         def prepare(did: str) -> Callable[[], None]:
             if naive:
                 raw, envelope = mail.compose_naive(req, did)
-                return lambda: self.receiver.deliver_mail(envelope, raw, did)
-            evidence = self._evidence_address()
+                return lambda: receiver.deliver_mail(envelope, raw, did)
+            evidence = getattr(receiver, "evidence_address", None)
             # With an evidence copy (D26), the Message-ID gets a part nobody sees
             # before handoff: decision IDs are sequential, and agents learn theirs.
             mid = did
@@ -2047,33 +2315,40 @@ class Broker:
             files = [(oid, v, self.store.get(oid, v).data) for oid, v in req.attachments]
             adapter = self.adapters.get("mail")
             if adapter is None:
-                raw = mail.compose(req, files, mid, self.mail_from)
+                raw = mail.compose(req, files, mid, sender)
             else:
                 # An untrusted renderer gets only what this send is allowed to
                 # contain, and runs without the lock: it may be slow or stuck.
-                sender = mail.FROM if "adapter_lab_sender" in self.vulns else self.mail_from
+                render_sender = mail.FROM if "adapter_lab_sender" in self.vulns else sender
                 with self._unlocked():
-                    raw = adapter.render(req, files, mid, sender)
+                    raw = adapter.render(req, files, mid, render_sender)
             if adapter is None or "trust_adapter" not in self.vulns:
-                if (problem := mail.verify_full(raw, req, files, mid, self.mail_from)) is not None:
+                if (problem := mail.verify_full(raw, req, files, mid, sender)) is not None:
                     raise ComposeMismatch(problem)
             # The envelope is always the broker's, never the renderer's. The
             # evidence copy goes to the sending account itself, never an agent's choice.
             envelope = sorted(req.recipients | ({evidence} if evidence else set()))
             if evidence is not None:
                 with self._tx():
-                    self.db.execute("INSERT INTO mail_evidence VALUES (?, ?, ?)",
-                                    (did, mail.message_id_header(mid, self.mail_from), raw))
-            if hasattr(self.receiver, "stage_mail"):  # setup (connect, TLS, login) is its own phase
-                return self.receiver.stage_mail(envelope, raw, did)
-            return lambda: self.receiver.deliver_mail(envelope, raw, did)
+                    self.db.execute("INSERT INTO mail_evidence(decision,message_id,raw,account) VALUES (?, ?, ?, ?)",
+                                    (did, mail.message_id_header(mid, sender), raw, req.account))
+            if hasattr(receiver, "stage_mail"):  # setup (connect, TLS, login) is its own phase
+                return receiver.stage_mail(envelope, raw, did)
+            return lambda: receiver.deliver_mail(envelope, raw, did)
 
+        # Existing clients compare the content summary exactly during recovery.
+        # The account belongs to the decision alongside this unchanged summary;
+        # approval summaries and fingerprints still include it.
+        content_summary = req.summary()
+        content_summary.pop("account", None)
         return self._dispatch(
-            peer, grant, idem, req.fingerprint(),
+            peer, grant, idem, fingerprint or self._account_fingerprint(req),
             Attempt("send", peer, grant, ",".join(sorted(req.recipients))),
-            record={"op": "mail.send", "mail": req.summary(), **(extra or {})},
+            record={"op": "mail.send", "account": req.account, "mail": content_summary, **(extra or {})},
             prepare=prepare, kind="mail", also_live=also_live, admit=admit, in_tx=in_tx,
-            validate=lambda: self._mail_credential_guard(version),
+            validate=lambda: self._account_credential_guard(account, version) if account else None,
+            account_validate=(lambda: self._account_scope(account.name, requester, "mail", req)) if account else None,
+            account_pools=[account.pool] if account and account.pool else (),
         )
 
     def _mail_credential_guard(self, version=None):
@@ -2090,7 +2365,8 @@ class Broker:
                   kind: str = "send", also_live: Grant | None = None,
                   admit: Callable[[], None] | None = None,
                   in_tx: Callable[[], None] | None = None,
-                  validate: Callable[[], str | None] | None = None) -> str:
+                  validate: Callable[[], str | None] | None = None,
+                  account_validate=None, account_pools=()) -> str:
         """The commit path shared by every external effect.
 
         Admit, pause point, recheck, reserve every pool and record the durable
@@ -2114,6 +2390,8 @@ class Broker:
         charged = list(grant.pools)
         if also_live is not None and "approver_pays_alone" not in self.vulns:
             charged += [pid for pid in also_live.pools if pid not in charged]
+        if "account_unshared_budget" not in self.vulns:
+            charged += [pid for pid in account_pools if pid not in charged]
         # An operation ID must actually identify one operation.
         if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
             self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
@@ -2123,6 +2401,8 @@ class Broker:
             return prior
 
         if validate and (why := validate()):
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
+        if account_validate and (why := account_validate()):
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
         self._point("send.admitted", attempt)
 
@@ -2138,6 +2418,8 @@ class Broker:
         if any(p.available() < 1 for p in pools):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
         if validate and (why := validate()):
+            self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
+        if account_validate and (why := account_validate()):
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
         if admit is not None:
             admit()
@@ -2190,6 +2472,8 @@ class Broker:
             why = next((w for g in live if (w := self._lost_authority(g))), None)
         if validate and "locker_skip_recheck" not in self.vulns:
             why = why or validate()
+        if account_validate and "account_skip_recheck" not in self.vulns:
+            why = why or account_validate()
         if why:
             if connect is not None:
                 handoff.abort()

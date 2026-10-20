@@ -181,7 +181,9 @@ def test_the_mailbox_certificate_is_checked_before_the_password(lab):
     assert send(b, task) == "uncertain"
     (lab.tmp / "other").mkdir()
     other, _ = make_certificate(lab.tmp / "other", "other")
-    b.receiver.cfg["ca_file"] = str(other)  # not the mailbox's certificate
+    account = b.accounts.get("service/legacy-mail")
+    cfg = {**account.config, "ca_file": str(other)}  # not the mailbox's certificate
+    b.db.execute("UPDATE accounts SET config=? WHERE name=?", (json.dumps(cfg), account.name))
     assert b.reconcile() == [] and pool(b) == (1, 0)
     assert lab.imap.logins == 0
 

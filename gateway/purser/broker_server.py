@@ -87,14 +87,14 @@ ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
                       {"objects", "recipients", "max_sends", "max_recipients", "endpoints",
-                       "writes", "pins", "idem"}),
-    "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval"}),
+                       "writes", "pins", "idem", "accounts"}),
+    "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval", "account"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, {"approval", "idem"}),
     "dispatch.send": ({"recipient", "body", "idem"}, {"approval"}),
-    "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval"}),
+    "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval", "account"}),
     "approval.request": ({"op", "args"}, {"idem"}),
     "approval.status": ({"approval"}, set()),
     "agent.invite_reissue": ({"invite"}, set()),
@@ -106,7 +106,7 @@ ARGS = {
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
-                      "endpoints", "writes", "pins", "idem"}),
+                      "endpoints", "writes", "pins", "idem", "accounts"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": (set(), {"decision", "idem"}),
     "handle.tree": (set(), set()),
@@ -296,7 +296,7 @@ class BrokerServer:
         # Queueing behind the broker's lock comes on top; clients add a margin.
         self.effect_seconds = {
             "http.send": self.broker.http.effect_seconds,
-            "mail.send": self.receiver.effect_seconds if smtp else ack_timeout,
+            "mail.send": 60 if any(a.kind == "mail" for a in self.broker.accounts.all()) else ack_timeout,
             **({} if smtp else {"dispatch.send": ack_timeout})}
         if smtp:
             with self.broker._tx():
@@ -418,7 +418,7 @@ class BrokerServer:
                                            expires_in=a["expires_in"], pools=a.get("pools"),
                                            max_recipients=a.get("max_recipients"),
                                            endpoints=a.get("endpoints", ()),
-                                           writes=a.get("writes"), pins=a.get("pins"))}
+                                           writes=a.get("writes"), pins=a.get("pins"), accounts=a.get("accounts", ()))}
         if op == "http.credential":
             b.set_http_credential(a["origin"], a["header"], a["value"],
                                   bool(a.get("idempotent", False)), a.get("window"))
@@ -780,7 +780,7 @@ class BrokerServer:
                                        expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                        max_recipients=a.get("max_recipients"),
                                        endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                       pins=a.get("pins"), idem=a.get("idem"))}
+                                       pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -791,7 +791,7 @@ class BrokerServer:
                                   max_recipients=a.get("max_recipients"),
                                   invite_seconds=a.get("invite_seconds", INVITE_TTL),
                                   endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                  pins=a.get("pins"), idem=a.get("idem"))
+                                  pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":
@@ -824,13 +824,13 @@ class BrokerServer:
             status = b.mail_send(name, handle, to=a["to"], cc=a.get("cc", ()),
                                  bcc=a.get("bcc", ()), subject=a["subject"], body=a["body"],
                                  attachments=a.get("attachments", ()), idem=a["idem"],
-                                 approval=a.get("approval"))
+                                 approval=a.get("approval"), account=a.get("account"))
             return {"status": status, "decision": b.decision_for(handle, a["idem"])}
         if op == "http.send":
             return b.http_send(name, handle, method=a["method"], url=a["url"],
                                headers=a.get("headers", {}),
                                body=base64.b64decode(a.get("body", ""), validate=True),
-                               idem=a["idem"], approval=a.get("approval"))
+                               idem=a["idem"], approval=a.get("approval"), account=a.get("account"))
         if op == "approval.request":
             effect, args = a["op"], a["args"]
             if not isinstance(args, dict):

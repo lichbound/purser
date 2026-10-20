@@ -147,6 +147,7 @@ class HttpRequest:
     query: str
     headers: dict = field(default_factory=dict)
     body: bytes = b""
+    account: str | None = None
 
     @property
     def origin(self) -> str:
@@ -163,11 +164,14 @@ class HttpRequest:
     def fingerprint(self) -> str:
         fields = [self.method, self.url, sorted(self.headers.items()),
                   hashlib.sha256(self.body).hexdigest()]
+        if self.account is not None:
+            fields.append(self.account)
         return "http:" + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
     def summary(self) -> dict:
         return {"method": self.method, "url": self.url, "headers": dict(sorted(self.headers.items())),
-                "body_sha256": hashlib.sha256(self.body).hexdigest(), "size": len(self.body)}
+                "body_sha256": hashlib.sha256(self.body).hexdigest(), "size": len(self.body),
+                **({"account": self.account} if self.account is not None else {})}
 
 
 def parse_request(method, url, headers, body, *, loose: bool = False) -> HttpRequest:

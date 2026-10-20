@@ -35,6 +35,7 @@ def api():
 def test_a_reply_trickling_in_cant_outlast_the_deadline(api, deadlines):
     b = Broker(VersionedStore(), FakeReceiver(), VirtualClock(), Journal(),
                http_client=HttpClient(0.5, deadlines=deadlines))
+    b.set_http_credential(api.origin, "Authorization", "synthetic-deadline-account")
     b.register_peer("agent")
     task = b.issue_root("agent", ops={"http"}, expires_in=600, pools={"policy:api": 3},
                         endpoints={f"POST {api.origin}/trickle"})

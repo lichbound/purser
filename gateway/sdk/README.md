@@ -18,6 +18,17 @@ with Client.remote(Identity.load("agent.json")) as purser:
         ...  # delivered, but the service said no (filed.response.service)
 ```
 
+## Account selection (D30)
+
+`client.http(..., account="matt/api")` and `client.mail(..., account="matt/icloud-mail")`
+select an account without exposing its credential. Omit `account` for gateway
+resolution: a single matching named account, then an eligible service account.
+Person accounts must be named in the grant and rooted in their owner. New grants
+can narrow `accounts` through `derive(..., accounts=[...])`; omission inherits.
+Explicit account calls require the gateway's `accounts` feature. Resolved accounts
+are bound to approval displays, fingerprints and stored decisions. Keep the same
+operation ID on retry; selecting a different account with that ID is a mismatch.
+
 ## The rules it keeps
 
 - **Effects return an `Outcome`:** `accepted`, `failed`, `uncertain`, or `cancelled`. `uncertain` is a value, not an error: the effect may have happened, and its allowance stays held. For HTTP, `accepted` means delivered, and `succeeded` also needs the service's 2xx.

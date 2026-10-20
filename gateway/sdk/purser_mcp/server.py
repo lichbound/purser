@@ -61,7 +61,7 @@ _ADDRESSES = {"type": "array", "items": {"type": "string"}}
 
 TOOLS = [
     {"name": "purser_authority", "description": "What this task may do: operations, documents, "
-     "recipients, web endpoints, sends left, and time left.", "inputSchema": _schema({})},
+     "recipients, accounts, web endpoints, sends left, and time left.", "inputSchema": _schema({})},
     {"name": "read_document", "description": "Read a document by its object ID (latest, or a version).",
      "inputSchema": _schema({"object": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
                             ["object"])},
@@ -77,13 +77,13 @@ TOOLS = [
                              "attachments": {"type": "array", "items": _schema(
                                  {"object": {"type": "string"}, "version": {"type": "integer"}},
                                  ["object"])},
-                             "approval": {"type": "string"}, "repeat": _REPEAT},
+                             "account": {"type": "string"}, "approval": {"type": "string"}, "repeat": _REPEAT},
                             ["to", "subject", "body"])},
     {"name": "http_request", "description": "Call a web API endpoint the grant allows. Purser adds "
      "the credential; you never see it. 'accepted' means delivered; check service for the answer.",
      "inputSchema": _schema({"method": {"type": "string"}, "url": {"type": "string"},
                              "headers": {"type": "object", "additionalProperties": {"type": "string"}},
-                             "body": {"type": "string"}, "approval": {"type": "string"},
+                             "body": {"type": "string"}, "account": {"type": "string"}, "approval": {"type": "string"},
                              "repeat": _REPEAT}, ["method", "url"])},
     {"name": "request_approval", "description": "Ask the person to approve one exact effect outside "
      "the grant. op is send_mail, http_request, or write_document; args are that tool's arguments "
@@ -140,7 +140,7 @@ class PurserMCP:
         d = self.client.describe()
         shown = {k: d.get(k) for k in ("ops", "objects", "writes", "pins", "recipients",
                                        "max_recipients", "endpoints", "sends_left", "expires_in",
-                                       "status")}
+                                       "status", "accounts")}
         if "handles_in_output" in self.vulns:
             shown["handle"] = self.client.handle
         return shown
@@ -168,13 +168,14 @@ class PurserMCP:
         out = self.client.mail(to=a["to"], cc=a.get("cc", ()), bcc=a.get("bcc", ()),
                                subject=a["subject"], body=a["body"],
                                attachments=a.get("attachments", ()), approval=a.get("approval"),
-                               idem=idem)
+                               idem=idem, **({"account": a["account"]} if "account" in a else {}))
         return self._outcome(out, idem)
 
     def _http(self, a):
         idem = self.operation_id("http_request", a)
         out = self.client.http(a["method"], a["url"], headers=a.get("headers"),
-                               body=a.get("body", "").encode(), approval=a.get("approval"), idem=idem)
+                               body=a.get("body", "").encode(), approval=a.get("approval"), idem=idem,
+                               **({"account": a["account"]} if "account" in a else {}))
         return self._outcome(out, idem)
 
     def _outcome(self, out, idem) -> dict:

@@ -10,14 +10,15 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Source state (2026-10-20):** gateway step 34, the Locker, is implemented; schema 3 encrypts credentials and scrubs the active database. Windows TPM wrapping was proved from WSL. See [report](gateway/reports/gateway-34-locker.md) and [build/restore notes](gateway/locker/README.md). Services default to TPM; lab services explicitly select `"locker":"file"`.
-> - **Live service:** not touched, queried or migrated in this work. Previous real runs used Claude Code through MCP, Stripe test mode, iCloud mail and Touch ID. Upgrade only after building the helper and reviewing the plaintext-backup handling in the Locker notes.
-> - **Bosun:** slice 9 remains in `Orchestrator/`; gateway work changes no Bosun implementation.
-> - **Validation:** 774 gateway tests; process suite 274 three consecutive times; Bosun 339 against this gateway; nine planted Locker bugs caught.
-> - **Next in this authorized task:** step 35, account names and policies (D30), optional account selection through SDK/MCP, and a read-only Accounts pane. Matt clarified: migrated legacy HTTP accounts use the maximum SQLite pool, adjustable by the operator; legacy service SMTP remains until owner-named import.
-> - **After D30:** Claude's review, then D28 phase 4 (person-signed root grants and person account actions), the real two-machine report, and outside review. Existing open questions include trusted time/display, notifications, certificate lifecycle and code attestation.
+> - **Source state (2026-10-20):** gateway steps **34–35** are done, schema **4**. [Locker report](gateway/reports/gateway-34-locker.md), [accounts report](gateway/reports/gateway-35-accounts.md). TPM wrapping was proved from WSL before step 34; services default to TPM, labs explicitly select file wrapping.
+> - **Accounts:** owner-bound named grants, service people/operation/endpoint policies and shared pools, account-bound approvals/replays, `purser-admin account ...`, per-account health, and a read-only Accounts pane. SDK/MCP accept optional account selection. All transmitted credential versions redact cached replies, including intermediate retries.
+> - **Validation:** **825** gateway tests; **281** process tests three consecutive times; **339** Bosun tests against the result, on unchanged code/test sources. **22** planted account bugs and **9** Locker bugs caught. Released migrations and saved fixtures checked. Claude's review is next.
+> - **Matt's compatibility decisions:** migrated legacy accounts use maximum SQLite pool **9223372036854775807**, operator-adjustable; existing SMTP remains a marked legacy service account until matching owner import. Person accounts require new roots/invites naming them after import. Operator additions remain explicitly interim until D28 phase 4.
+> - **Live service:** not touched, queried, restarted or migrated. Previous real runs used Claude Code through MCP, Stripe test mode and iCloud mail. Build the [Windows helper](gateway/locker/README.md), review plaintext-backup handling and the [account CLI guide](gateway/README.md#accounts-d30) before an upgrade. Import is a command Matt runs; Purser keeps its source file for him to delete after verification.
+> - **Bosun:** slice 9 remains in `Orchestrator/`; no source edits. From there, tests against disposable services use `PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests` for an explicit file backend. This profile cannot target state outside the named test directory.
+> - **Next:** Claude's isolated review (one suite, independent planted bugs), then D28 phase 4 person-signed root/account actions, the real two-machine report, and outside review. OAuth, TPM recovery/rewrap, trusted time/display, notifications and certificate lifecycle remain separate work.
 >
-> Keep SPEC.md and gateway/protocol.md exact. Never read credential files or change the live service during tests.
+> Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
 
 ## What Purser adds
 

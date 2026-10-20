@@ -137,6 +137,8 @@ def _bounds(args) -> dict:
     for key in ("objects", "recipients", "endpoints"):
         if getattr(args, key):
             bounds[key] = _list(getattr(args, key))
+    if args.accounts is not None:
+        bounds["accounts"] = _list(args.accounts)
     return bounds
 
 
@@ -157,6 +159,33 @@ def main(argv=None) -> int:
                       help="the service honors Idempotency-Key, so an uncertain request may be resent")
     cred.add_argument("--window", type=float,
                       help="seconds the service keeps a key (Stripe: 86400); no resend after it")
+    account = sub.add_parser("account").add_subparsers(dest="sub", required=True)
+    add = account.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("--kind", choices=["http", "mail"], default="http")
+    add.add_argument("--origin")
+    add.add_argument("--header", default="Authorization")
+    add.add_argument("--config", type=Path, help="mail config read inside Purser")
+    add.add_argument("--policy", type=Path, help="service policy JSON: people, ops, endpoints")
+    add.add_argument("--budget", type=int, help="required finite shared pool for a new service account")
+    add.add_argument("--idempotent", action="store_true")
+    add.add_argument("--window", type=float)
+    account.add_parser("list")
+    rotate = account.add_parser("rotate")
+    rotate.add_argument("name")
+    rotate.add_argument("--idempotent", action=argparse.BooleanOptionalAction, default=None)
+    rotate.add_argument("--window", type=float)
+    rotate.add_argument("--clear-window", action="store_true")
+    revoke_account = account.add_parser("revoke")
+    revoke_account.add_argument("name")
+    policy_account = account.add_parser("policy")
+    policy_account.add_argument("name")
+    policy_account.add_argument("--policy", type=Path, required=True)
+    policy_account.add_argument("--budget", type=int)
+    import_mail = account.add_parser("import-mail")
+    import_mail.add_argument("--owner", required=True)
+    import_mail.add_argument("--from", dest="source", type=Path, required=True)
+    import_mail.add_argument("--label", default="icloud-mail")
     pair = sub.add_parser("pair").add_subparsers(dest="sub", required=True).add_parser("open")
     pair.add_argument("person")
     root = sub.add_parser("root").add_subparsers(dest="sub", required=True)
@@ -168,6 +197,7 @@ def main(argv=None) -> int:
     for p in (issue, invite):
         p.add_argument("--ops", required=True)
         p.add_argument("--expires-in", type=float, required=True)
+        p.add_argument("--accounts", help="comma-separated owner/label names; omitted on invite inherits")
         p.add_argument("--objects")
         p.add_argument("--recipients")
         p.add_argument("--endpoints", help="comma-separated, each like 'POST https://api.example/v1/x'")
@@ -208,6 +238,48 @@ def main(argv=None) -> int:
                     **({"window": args.window} if args.window is not None else {}))
             result = {"stored": args.origin, "header": args.header, "idempotent": args.idempotent,
                       "window": args.window}
+        elif args.cmd == "account":
+            if args.sub == "list":
+                result = request(state, "account.list")
+            elif args.sub == "import-mail":
+                result = request(state, "account.import-mail", path=str(args.source.expanduser().absolute()),
+                                 owner=args.owner, label=args.label)
+            elif args.sub == "add":
+                policy = json.loads(args.policy.read_text()) if args.policy else None
+                if args.kind == "mail":
+                    if args.config is None:
+                        raise AdminError("mail account add requires --config (read by Purser)")
+                    result = request(state, "account.add", name=args.name, kind="mail",
+                                     path=str(args.config.expanduser().absolute()), policy=policy, budget=args.budget)
+                else:
+                    if not args.origin:
+                        raise AdminError("HTTP account add requires --origin")
+                    secret = getpass.getpass("Credential value (not shown): ")
+                    result = request(state, "account.add", name=args.name, kind="http",
+                                     config={"origin": args.origin}, header=args.header,
+                                     credential=secret, idempotent=args.idempotent, window=args.window,
+                                     policy=policy, budget=args.budget)
+            elif args.sub == "rotate":
+                options = {}
+                if args.idempotent is not None:
+                    options["idempotent"] = args.idempotent
+                if args.window is not None or args.clear_window:
+                    options["window"] = None if args.clear_window else args.window
+                listed = request(state, "account.list")["accounts"]
+                account = next((a for a in listed if a["name"] == args.name), None)
+                if account is None:
+                    raise AdminError("unknown account")
+                if account["kind"] == "mail":
+                    secret = {"username": getpass.getpass("SMTP username (not shown): "),
+                              "password": getpass.getpass("New SMTP password (not shown): ")}
+                else:
+                    secret = getpass.getpass("New credential value (not shown): ")
+                result = request(state, "account.rotate", name=args.name, credential=secret, **options)
+            elif args.sub == "revoke":
+                result = request(state, "account.revoke", name=args.name)
+            else:
+                result = request(state, "account.policy", name=args.name,
+                                 policy=json.loads(args.policy.read_text()), budget=args.budget)
         elif args.cmd == "pair":
             result = request(state, "pair.open", peer=args.person)
         elif args.cmd == "root" and args.sub == "issue":

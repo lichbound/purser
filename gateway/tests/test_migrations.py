@@ -24,12 +24,15 @@ from purser.receiver import FakeReceiver
 from purser.store import VersionedStore
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-ERAS = ["step24", "step27", "step32", "step33"]
+ERAS = ["step24", "step27", "step32", "step33", "step34"]
 ACCT = "acct@firm.example"
 
 
 def copy_of(era, tmp_path):
     shutil.copytree(FIXTURES / f"state-{era}", tmp_path / era)
+    key = tmp_path / era / "locker.kek"
+    if key.exists():
+        key.chmod(0o600)  # Public synthetic fixture key; git doesn't preserve mode 0600.
     return tmp_path / era / "broker.db", json.loads((tmp_path / era / "handles.json").read_text())
 
 
@@ -42,7 +45,7 @@ def open_broker(db, vulns=()):
 def test_an_older_database_is_brought_up_to_date(era, tmp_path):
     db, handles = copy_of(era, tmp_path)
     b, _ = open_broker(db)
-    start = 2 if era == "step33" else 0
+    start = {"step33": 2, "step34": 3}.get(era, 0)
     assert (b.schema["from"], b.schema["to"]) == (start, migrations.LATEST)
     assert [m["version"] for m in b.schema["applied"]] == list(range(start + 1, migrations.LATEST + 1))
     assert migrations.version(b.db) == migrations.LATEST

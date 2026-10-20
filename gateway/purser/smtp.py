@@ -88,20 +88,30 @@ class SmtpReceiver:
         self.locker, self.credential_ref = None, None
         self.sender = cfg["from"]
 
-    def protect(self, locker, ref):
+    def protect(self, locker, ref, *, upgrade=False):
+        self.auth_schema = getattr(self, "auth_schema", 2)
         if "password" in self._cfg:
-            if locker.metadata(ref) is None:
-                try:
-                    locker.rotate(ref, self._cfg["password"])
-                except Locked:
-                    pass  # Start locked; never keep a plaintext fallback in the receiver.
-            self._cfg.pop("password")
+            auth = {"username": self._cfg.pop("username"), "password": self._cfg.pop("password")}
+            self.auth_schema = 1 if upgrade else 2
+            try:
+                if locker.metadata(ref) is None:
+                    locker.rotate(ref, auth)
+                    self.auth_schema = 2
+                elif upgrade:
+                    old = locker.read(ref)
+                    if isinstance(old, str):  # Step 34 encrypted only the password.
+                        locker.rotate(ref, {**auth, "password": old})
+                    self.auth_schema = 2
+            except Locked:
+                pass  # Keep a revoked/locked credential that way; no plaintext fallback.
         self.locker, self.credential_ref = locker, ref
 
     @property
     def cfg(self):
-        return ({**self._cfg, "password": self.locker.read(self.credential_ref)}
-                if self.locker else self._cfg)
+        if not self.locker:
+            return self._cfg
+        auth = self.locker.read(self.credential_ref)
+        return {**self._cfg, **(auth if isinstance(auth, dict) else {"password": auth})}
 
     @property
     def effect_seconds(self) -> float:
@@ -236,7 +246,7 @@ class _Submission:
             server.starttls(context=context)
             server.ehlo()
             server.login(cfg["username"], cfg["password"])
-            self.sent_secret = cfg["password"]  # Retain this version only to redact its reply.
+            self.sent_auth = (cfg["username"], cfg["password"])  # This version only, for reply redaction.
             code, reply = server.mail(self.receiver.sender)
             if code != 250:
                 raise Rejected(f"sender refused: {code}")
@@ -292,7 +302,10 @@ class _Submission:
                 raise Rejected(f"message refused: {code}")
             # The receipt: what the server said on accepting (often a queue ID).
             leaking = self.receiver.locker and "leak_credentials" in self.receiver.locker.vulns
-            shown = (reply if leaking else http_tool.redact(reply, self.sent_secret)).decode('utf-8', 'replace')
+            if not leaking:
+                for secret in self.sent_auth:
+                    reply = http_tool.redact(reply, secret)
+            shown = reply.decode('utf-8', 'replace')
             return {"receipt": f"{code} {shown}"[:RECEIPT_LIMIT]}
         return wait
 

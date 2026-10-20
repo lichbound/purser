@@ -1,0 +1,11 @@
+{
+  "commit": "8e1befef91467b301d0999aa6a6475240421e1cf",
+  "source_state": "state-step33",
+  "synthetic_key": "locker.kek is a PUBLIC TEST KEY, never use outside fixtures",
+  "files": {
+    "broker.db": "edc23e2d247c2dc5697ec17ec4cfbfda4c2b614d449012e95eb86bc79352446e",
+    "handles.json": "2d02ea412cb0d4b6c9f8a1247755d3f1c5a45c06eea1b95bc595d5d154a6747f",
+    "http.json": "02acc4efc7d94ee9d63c85dca345643b6bb666417a62f75487508e2c69da6e61",
+    "locker.kek": "2e24c1e2a16a4bd11ac0f5c46cd8e4f1a8062bdd8feee5882b2ff49e8a47880b"
+  }
+}

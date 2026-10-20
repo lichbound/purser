@@ -68,6 +68,8 @@ def render(op: str, summary: dict, preview: dict, requested_by: list[str],
             lines += ["Changes:", preview["diff"] or "(no change to the text)"]
         else:
             lines += ["New content:", _content(preview["data"])]
+    if summary.get("account"):
+        lines.insert(3, "Account: " + summary["account"])
     return "\n".join(lines)
 
 
