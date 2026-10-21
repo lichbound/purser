@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Purser approvals on your own device: a passkey with Touch ID.
+"""Purser approvals on your own device: browser passkeys and waiting-work notices.
 
 Standalone: needs only Python 3 and the `cryptography` package.
 
@@ -7,14 +7,15 @@ Standalone: needs only Python 3 and the `cryptography` package.
     python3 purser_person.py run
 
 `pair` shows the gateway certificate's fingerprint for you to compare with
-the one on the gateway's screen, pins that certificate, creates a passkey in
-this device's secure hardware (Touch ID) through a page on localhost, and
+the one on the gateway's screen, pins that certificate, creates a passkey with
+the browser's local-device or nearby-phone chooser through localhost, and
 enrolls with the one-time code. `run` serves a page on localhost listing the
 approvals waiting for you. It shows the gateway's exact description of each,
-and Approve or Decline asks Touch ID to sign that decision.
+and Approve or Decline asks for user-verified passkey authentication to sign it.
 
-The passkey's private key never leaves this device. The page is served only
-on localhost. State is kept in ~/.purser-person.json (readable only by you).
+Private passkey material stays with its authenticator/provider, outside Purser.
+The page is served only on localhost. The helper's separate session state is
+kept in ~/.purser-person.json (readable only by you).
 """
 
 from __future__ import annotations
@@ -30,8 +31,10 @@ import os
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -42,6 +45,122 @@ STATE = Path.home() / ".purser-person.json"
 REMOTE_PREFIX = b"purser-remote-v1\n"
 APPROVAL_PREFIX = b"purser-approval-v1\n"
 PERSON_PREFIX = b"purser-person-v1\n"
+NOTICE_VULNERABILITIES = frozenset({"notice_private", "notice_script_data", "notice_repeat",
+                                    "notice_ack_failure", "notice_ignore_recovery", "notice_partial",
+                                    "notice_keep_dead_handles"})
+PAGE_VULNERABILITIES = frozenset({"device_any_host", "device_any_origin", "device_framed", "device_stale_display"})
+NOTICE_SCRIPT = '''on run argv
+display notification (item 2 of argv) with title (item 1 of argv)
+end run'''
+PENDING_NOTICE = ("Purser: review needed", "Requests are waiting. Review the Purser approvals page.")
+RECOVERY_NOTICE = ("Purser: account recovery", "A recovery is waiting. Open the Purser approvals page to review it.")
+
+
+class MacNotices:
+    """Only presentation data reaches osascript; no shell or approval action."""
+    def __init__(self, vulns=()):
+        self.vulns = set(vulns)
+
+    def send(self, title, body):
+        if sys.platform != "darwin":
+            return "unsupported"
+        command = ["/usr/bin/osascript", "-e", NOTICE_SCRIPT, title, body]
+        if "notice_script_data" in self.vulns:
+            command = ["/usr/bin/osascript", "-e", f'display notification "{body}" with title "{title}"']
+        try:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=5, check=False, shell=False)
+            return "submitted" if result.returncode == 0 else "failed"
+        except (OSError, subprocess.TimeoutExpired):
+            return "failed"
+
+
+class NoticeMonitor:
+    """Read-only polling, independent of whether a browser page is open."""
+    def __init__(self, device, sink=None, *, vulns=(), now=time.monotonic):
+        flags = set(vulns)
+        if flags - NOTICE_VULNERABILITIES:
+            raise ValueError("unknown notification test control")
+        self.device, self.vulns = device, flags
+        self.sink = sink or MacNotices(flags)
+        self.now = now
+        self.seen, self.recoveries = set(), set()
+        self.waiting = set()
+        self.retry_at = 0
+        self.stopping = threading.Event()
+        self.lock = threading.Lock()
+        self.state = {"stale": True, "pending": 0, "recoveries": 0, "delivery": "not_started",
+                      "message": "Checking the gateway for waiting work."}
+        self.last_printed = None
+
+    def publish(self, **fields):
+        with self.lock:
+            self.state.update(fields)
+            message = self.state["message"]
+            delivery = self.state["delivery"]
+        if (message, delivery) != self.last_printed:
+            suffix = (" Desktop notification failed; the helper will retry." if delivery == "failed" else
+                      " Desktop notifications are unavailable on this platform." if delivery == "unsupported" else "")
+            print(message + suffix, flush=True)
+            self.last_printed = (message, delivery)
+
+    def status(self):
+        with self.lock:
+            return dict(self.state)
+
+    def step(self):
+        try:
+            snapshot = self.device.notice_snapshot(partial="notice_partial" in self.vulns,
+                                                  keep_dead="notice_keep_dead_handles" in self.vulns)
+            stale = snapshot["pending"] is None
+            waiting = self.waiting if stale else {p["approval"] for p in snapshot["pending"]}
+            recoveries = {r["recovery"] for r in snapshot["recoveries"]}
+        except Exception:
+            # Exception text may contain untrusted fields or transport details.
+            self.publish(stale=True, message=("RECOVERY WAITING (last checked): the gateway is unavailable."
+                         if self.recoveries else "Purser cannot check the gateway. Waiting work may be unseen."))
+            return False
+        if "notice_ignore_recovery" in self.vulns:
+            recoveries = set()
+        new_recovery = recoveries - self.recoveries
+        new_pending = set() if stale else waiting - self.seen
+        if "notice_repeat" in self.vulns:
+            new_pending = waiting
+        self.waiting = waiting
+        self.publish(stale=stale, pending=len(waiting), recoveries=len(recoveries),
+                     message=("RECOVERY WAITING: open the Purser page and review it." if recoveries else
+                              "Purser cannot check all requests. Waiting work may be unseen." if stale else
+                              "Purser requests are waiting for your review." if waiting else
+                              "Purser has no waiting requests or recoveries."))
+        if new_recovery or new_pending:
+            if self.now() < self.retry_at:
+                return False
+            title, body = RECOVERY_NOTICE if new_recovery else PENDING_NOTICE
+            if "notice_private" in self.vulns and snapshot["pending"]:
+                body = json.dumps(snapshot["pending"])
+            try:
+                delivery = self.sink.send(title, body)
+            except Exception:
+                delivery = "failed"
+            self.publish(delivery=delivery)
+            if delivery == "failed":
+                self.retry_at = self.now() + 30
+                if "notice_ack_failure" not in self.vulns:
+                    return False
+        if not stale:
+            self.seen = waiting
+        self.recoveries = recoveries
+        return not stale
+
+    def run(self, interval=4):
+        while not self.stopping.is_set():
+            self.step()
+            self.stopping.wait(interval)
+
+    def start(self):
+        thread = threading.Thread(target=self.run, daemon=True)
+        thread.start()
+        return thread
 
 
 # ---- the gateway protocol (the parts a person's device needs) ---------------
@@ -180,6 +299,13 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
  .code { font:600 22px ui-monospace, Menlo, monospace; letter-spacing:1px; }
 </style></head><body><main>
 <h1>Purser approvals</h1><p class="sub" id="who"></p>
+<label>Passkey location <select id="passkey-location">
+<option value="any">Choose in the browser</option>
+<option value="phone">iPhone or another phone (QR)</option>
+<option value="device">This device</option>
+</select></label>
+<p class="sub">Your browser provides the passkey prompt and any QR code. Review the request here before authenticating.</p>
+<p id="notice" role="alert"></p>
 <div id="view"></div>
 <script>
 const MODE = "__MODE__";
@@ -188,11 +314,28 @@ const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const b64url = buf => b64(buf).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');
 const view = document.getElementById('view');
 function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+function passkeyCreationOptions() {
+  const location = document.getElementById('passkey-location').value;
+  const options = {userVerification: 'required', residentKey: 'preferred'};
+  if (location === 'phone') options.authenticatorAttachment = 'cross-platform';
+  if (location === 'device') options.authenticatorAttachment = 'platform';
+  return options;
+}
+function passkeyRequestOptions(challenge, credentialId) {
+  const options = {challenge: b64u(challenge), rpId: 'localhost',
+    allowCredentials: [{type: 'public-key', id: b64u(credentialId)}],
+    userVerification: 'required', timeout: 60000};
+  if (document.getElementById('passkey-location').value === 'phone') {
+    options.hints = ['hybrid'];
+    options.allowCredentials[0].transports = ['hybrid'];
+  }
+  return options;
+}
 
 async function enroll() {
   const info = await (await fetch('/info')).json();
-  document.getElementById('who').textContent = 'Create a passkey for ' + info.person + ' on this device.';
-  const b = el('button', 'Create passkey with Touch ID', 'yes'); view.append(b);
+  document.getElementById('who').textContent = 'Create a passkey for ' + info.person + '. You can save it on this device or use your phone.';
+  const b = el('button', 'Create passkey', 'yes'); view.append(b);
   const msg = el('p', '', 'msg'); view.append(msg);
   b.onclick = async () => {
     try {
@@ -201,7 +344,7 @@ async function enroll() {
         user: {id: crypto.getRandomValues(new Uint8Array(16)), name: info.person, displayName: info.person},
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         pubKeyCredParams: [{type: 'public-key', alg: -7}],
-        authenticatorSelection: {authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred'},
+        authenticatorSelection: passkeyCreationOptions(),
         attestation: 'none', timeout: 120000}});
       const r = await fetch('/enrolled', {method: 'POST', body: JSON.stringify({
         credential_id: b64url(cred.rawId), public_key: b64(cred.response.getPublicKey())})});
@@ -242,7 +385,7 @@ async function list() {
   for (const g of mine.grants) {
     const row = el('div', '', 'item');
     row.append(el('strong', g.grant), el('pre', JSON.stringify(g.bounds, null, 2)));
-    const stop = el('button', 'Revoke with Touch ID');
+    const stop = el('button', 'Revoke with passkey');
     stop.onclick = () => act('revoke_root', g.grant);
     row.append(stop); view.append(row);
   }
@@ -255,7 +398,7 @@ async function devices() {
     const w = el('div', '', 'item warn');
     w.append(el('strong', 'Someone asked the operator to add a device for you'),
              el('div', 'It can complete in ' + (rec.ready_in / 3600).toFixed(1) + ' hours. If this was not you, cancel it.', 'sub'));
-    const c = el('button', 'Cancel it with Touch ID', 'yes');
+    const c = el('button', 'Cancel it with passkey', 'yes');
     c.onclick = () => act('cancel_recovery', rec.recovery);
     w.append(c); box.prepend(w);
   }
@@ -279,14 +422,13 @@ async function act(action, target) {
   const c = await (await fetch('/action?action=' + action + '&target=' + encodeURIComponent(target))).json();
   if (!c.nonce) { view.replaceChildren(el('p', c.message, 'msg err')); return; }
   view.replaceChildren(el('pre', c.display));
-  const yes = el('button', 'Confirm with Touch ID', 'yes'), back = el('button', 'Back');
+  const yes = el('button', 'Confirm with passkey', 'yes'), back = el('button', 'Back');
   const msg = el('p', '', 'msg');
   view.append(yes, back, msg);
   back.onclick = () => { list(); timer = setInterval(list, 4000); };
   yes.onclick = async () => {
     try {
-      const a = await navigator.credentials.get({publicKey: {challenge: b64u(c.challenge), rpId: 'localhost',
-        allowCredentials: [{type: 'public-key', id: b64u(c.credential_id)}], userVerification: 'required', timeout: 60000}});
+      const a = await navigator.credentials.get({publicKey: passkeyRequestOptions(c.challenge, c.credential_id)});
       const res = await (await fetch('/act', {method: 'POST', body: JSON.stringify({nonce: c.nonce,
         client_data_json: b64(a.response.clientDataJSON), authenticator_data: b64(a.response.authenticatorData),
         signature: b64(a.response.signature)})})).json();
@@ -299,16 +441,21 @@ async function act(action, target) {
 async function show(id) {
   clearInterval(timer);
   const r = await (await fetch('/approval?id=' + encodeURIComponent(id))).json();
+  if (typeof r.display !== 'string' || !r.display) {
+    const back = el('button', 'Back');
+    back.onclick = () => { list(); timer = setInterval(list, 4000); };
+    view.replaceChildren(el('p', 'Request unavailable. Reload it before approving.', 'msg err'), back);
+    return;
+  }
   view.replaceChildren(el('pre', r.display));
-  const yes = el('button', 'Approve with Touch ID', 'yes'), no = el('button', 'Decline'), back = el('button', 'Back');
+  const yes = el('button', 'Approve with passkey', 'yes'), no = el('button', 'Decline'), back = el('button', 'Back');
   const msg = el('p', '', 'msg');
   view.append(yes, no, back, msg);
   back.onclick = () => { list(); timer = setInterval(list, 4000); };
   const decide = async approve => {
     try {
       const c = await (await fetch('/challenge?id=' + encodeURIComponent(id) + '&approve=' + approve)).json();
-      const a = await navigator.credentials.get({publicKey: {challenge: b64u(c.challenge), rpId: 'localhost',
-        allowCredentials: [{type: 'public-key', id: b64u(c.credential_id)}], userVerification: 'required', timeout: 60000}});
+      const a = await navigator.credentials.get({publicKey: passkeyRequestOptions(c.challenge, c.credential_id)});
       const res = await (await fetch('/decide', {method: 'POST', body: JSON.stringify({id, approve,
         client_data_json: b64(a.response.clientDataJSON), authenticator_data: b64(a.response.authenticatorData),
         signature: b64(a.response.signature)})})).json();
@@ -319,7 +466,22 @@ async function show(id) {
 }
 
 let timer;
-if (MODE === 'enroll') enroll(); else { list(); timer = setInterval(list, 4000); }
+async function noticeStatus() {
+  const banner = document.getElementById('notice');
+  try {
+    const r = await (await fetch('/notices')).json();
+    banner.textContent = r.message + (r.delivery === 'failed' ? ' Desktop notification failed; it will retry.' :
+      r.delivery === 'unsupported' ? ' Desktop notifications are unavailable here.' : '');
+    banner.className = r.stale || r.recoveries || r.delivery === 'failed' ? 'msg err' : 'sub';
+  } catch (e) {
+    banner.textContent = 'Purser cannot check for warnings. The helper may be offline.';
+    banner.className = 'msg err';
+  }
+}
+if (MODE === 'enroll') enroll(); else {
+  list(); timer = setInterval(list, 4000);
+  noticeStatus(); setInterval(noticeStatus, 4000);
+}
 </script></main></body></html>"""
 
 
@@ -334,10 +496,18 @@ class Pages(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if "device_framed" not in self.device.vulns:
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; "
+                             "base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
+        if not self._local_request():
+            return
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         try:
@@ -348,6 +518,8 @@ class Pages(http.server.BaseHTTPRequestHandler):
         self._send(status, body, kind)
 
     def do_POST(self):
+        if not self._local_request(post=True):
+            return
         length = int(self.headers.get("Content-Length", 0))
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -356,22 +528,74 @@ class Pages(http.server.BaseHTTPRequestHandler):
             status, body = 500, {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
         self._send(status, body)
 
+    def _local_request(self, *, post=False):
+        host = f"localhost:{self.server.server_address[1]}"
+        if self.headers.get("Host") != host and "device_any_host" not in self.device.vulns:
+            self._send(403, {"ok": False, "message": "Use the local Purser page."})
+            return False
+        if post and self.headers.get("Origin") != "http://" + host and "device_any_origin" not in self.device.vulns:
+            self._send(403, {"ok": False, "message": "Use the local Purser page."})
+            return False
+        return True
+
 
 class Device:
     """The person's side: pairing, then showing and deciding approvals."""
 
-    def __init__(self, state: dict | None = None, port: int = PAGE_PORT):
+    def __init__(self, state: dict | None = None, port: int = PAGE_PORT, *, vulns=()):
         self.state = state or {}
         self.port = port
+        self.vulns = set(vulns)
+        if self.vulns - PAGE_VULNERABILITIES:
+            raise ValueError("unknown device page test control")
         self.shown: dict[str, dict] = {}  # approval id -> exactly what the page displayed
         self.actions: dict[str, dict] = {}  # nonce -> the action the page displayed
         self.approval_handles: dict[str, str] = {}
         self.enrolled = threading.Event()
         self.enrollment: dict = {}
         self.gateway = Gateway(self.state) if "session_key" in self.state else None
+        self.monitor = None
+
+    def notice_snapshot(self, *, partial=False, keep_dead=False):
+        def read(op, handle=None):
+            reply = self.gateway.call(op, handle)
+            if (op == "approval.pending" and not reply.get("ok")
+                    and reply.get("error", {}).get("code") == "denied"
+                    and reply.get("error", {}).get("reason") in {"expired", "revoked"}):
+                if not keep_dead:
+                    self.state["handles"] = [h for h in self.state.get("handles", []) if h["handle"] != handle]
+                return {"pending": []}
+            field = {"hello": "features", "root.mine": "grants", "device.list": "recoveries"}.get(op, "pending")
+            result = reply.get("result")
+            if not reply.get("ok") or not isinstance(result, dict) or not isinstance(result.get(field), list):
+                if partial:
+                    return {field: []}
+                raise RuntimeError("notice status unavailable")
+            return result
+        # Recovery discovery never depends on effect grants still being live.
+        devices = read("device.list")
+        try:
+            features = read("hello").get("features", [])
+            if "root_requests" in features:
+                self.state["handles"] = read("root.mine").get("grants", [])
+            pending = {}
+            for handle in list(self.state.get("handles", [])):
+                for item in read("approval.pending", handle["handle"]).get("pending", []):
+                    pending[item["approval"]] = item
+            for feature, op in (("root_requests", "root.pending"), ("account_changes", "account.pending")):
+                if feature in features:
+                    for item in read(op).get("pending", []):
+                        pending[item["request"]] = {**item, "approval": item["request"]}
+            return {"pending": list(pending.values()), "recoveries": devices.get("recoveries", [])}
+        except Exception:
+            return {"pending": None, "recoveries": devices.get("recoveries", [])}
 
     # Pages ask for these.
     def get(self, path, q):
+        if path == "/notices":
+            return 200, (self.monitor.status() if self.monitor else
+                         {"stale": True, "pending": 0, "recoveries": 0, "delivery": "not_started",
+                          "message": "Background monitoring is not running."})
         if path == "/":
             return 200, PAGE.replace("__MODE__", "run" if self.gateway else "enroll")
         if path == "/info":
@@ -407,6 +631,8 @@ class Device:
             return 200, {"grants": [{"grant": g["grant"], "bounds": {k: v for k, v in g.items()
                                     if k not in {"handle", "grant"}}} for g in handles]}
         if path == "/approval":
+            if "device_stale_display" not in self.vulns:
+                self.shown.pop(q["id"], None)
             root = q["id"].startswith("root-")
             account = q["id"].startswith("account-")
             handle = None if root or account else self.approval_handles.get(q["id"]) or self.gateway.handle
@@ -571,7 +797,9 @@ def main() -> None:
     p.add_argument("--gateway", required=True, help="host:port of the gateway")
     p.add_argument("--code", required=True, help="the one-time code the gateway showed")
     p.add_argument("--name", default="you", help="your name, for the passkey")
-    sub.add_parser("run")
+    run = sub.add_parser("run")
+    run.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
+    sub.add_parser("notify-test", help="submit a generic local notification; no gateway or saved identity")
     account = sub.add_parser("account")
     account.add_argument("action", choices=["add", "rotate", "adopt", "revoke"])
     account.add_argument("name", help="label, or your owner/label name")
@@ -581,6 +809,10 @@ def main() -> None:
     account.add_argument("--idempotent", action="store_true")
     account.add_argument("--window", type=float)
     args = ap.parse_args()
+    if args.cmd == "notify-test":
+        result = MacNotices().send(*PENDING_NOTICE)
+        print("Notification submission: " + result + ". macOS settings determine whether it appears.")
+        return
     if not ssl.HAS_TLSv1_3:
         sys.exit(f"This Python's TLS library ({ssl.OPENSSL_VERSION}) can't do TLS 1.3, which the "
                  "gateway requires. Use a Python from python.org or Homebrew.")
@@ -611,8 +843,13 @@ def main() -> None:
             return
         device.serve()
         print(f"Approvals page: {ORIGIN}  (Ctrl-C to stop)")
+        device.monitor = NoticeMonitor(device, vulns=filter(None, args.vulns.split(",")))
+        device.monitor.start()
         webbrowser.open(ORIGIN)
-        threading.Event().wait()
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            device.monitor.stopping.set()
 
 
 if __name__ == "__main__":

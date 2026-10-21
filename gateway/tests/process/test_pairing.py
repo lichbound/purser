@@ -222,7 +222,7 @@ def test_the_pages_are_served_only_on_localhost(gateway):
         host, port = server.server_address
         assert host == "127.0.0.1"
         with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
-            c.sendall(b"GET /pending HTTP/1.0\r\n\r\n")
+            c.sendall(f"GET /pending HTTP/1.0\r\nHost: localhost:{port}\r\n\r\n".encode())
             data = b""
             while chunk := c.recv(65536):
                 data += chunk

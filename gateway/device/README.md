@@ -1,4 +1,70 @@
-# Approving from your own device: the Mac passkey demo
+# Approving from your own device: PC, Mac or a nearby phone
+
+## Approving on this PC
+
+Run the helper locally and open **http://localhost:8790** in this PC's browser.
+The helper can run in WSL while Edge/Chrome on Windows supplies the passkey UI.
+It can also run in Python on Windows with `cryptography` installed. The browser
+offers a local passkey (for example Windows Hello) or a nearby phone. Select
+**iPhone or another phone (QR)** to request the phone flow, then scan the
+**browser's** QR code and authenticate on the phone. Bluetooth proximity and
+browser/OS support are required for that flow; Purser does not generate its QR.
+
+Pair this PC as its own device; don't copy the Mac's session file. From an
+already paired person's page, choose **Add a device** and sign that action to
+get a one-use code. Then, from `gateway/` on this PC:
+
+```bash
+python3 device/purser_person.py pair --gateway GATEWAY:PORT --code PAIRING-CODE
+python3 device/purser_person.py run
+```
+
+For a person with **no enrolled device yet**, the operator can get the first
+code with `purser-admin pair open matt`. Once enrolled, use the person's signed
+Add a device action; the operator's replacement path is the existing 72-hour
+recovery, not immediate enrollment.
+
+Compare the certificate fingerprint at pairing. If the browser doesn't open
+automatically from WSL, open the printed localhost URL manually in Windows.
+Use the same localhost origin/port throughout. Enrollment offers the browser's
+choice, phone, or local-device options. With an iPhone, the browser can create a
+passkey saved to iCloud Keychain. Purser receives its public key, not Apple
+credentials or private passkey material. The helper keeps its own distinct
+session key on this PC. Existing enrollment/recovery rules apply: the operator
+cannot immediately add a replacement device to an already enrolled person.
+
+The exact request is displayed on the PC. The phone's passkey prompt verifies
+you; it does not display or approve Purser's scope by itself. Approve/decline
+still signs that exact request, with user verification required. Native
+Windows/iPhone QR enrollment and authentication have **not been proved on this
+hardware** by the WSL tests; local-provider and hybrid behavior depend on the
+installed browser/OS. No live device is enrolled by these source changes.
+
+References: [Apple's nearby-device and iCloud passkey flow](https://support.apple.com/en-euro/guide/iphone/iphf538ea8d0/27/ios/27),
+[Windows cross-device authentication](https://learn.microsoft.com/en-us/windows/apps/develop/security/reference).
+
+## Waiting-work notifications
+
+`run` monitors effect approvals, root requests, account changes and recoveries
+even when the browser is closed or displaying an approval. A new waiting set
+submits one generic native notice on macOS; it contains no request text, account,
+recipient, credential or gateway handle. Recovery takes priority, remains loud
+in the page and terminal, and is announced again each helper run. The page's
+warning banner updates separately from the exact text being signed.
+
+Repeated polls do not repeat the same notice. A failed native submission retries
+after 30 seconds; a failed/incomplete gateway check is marked stale and never
+presented as an empty queue. Recovery checks do not depend on a live effect grant.
+Windows/Linux use the page and terminal; native notifications in this slice are
+macOS only. Keep the helper running for any of these checks to happen.
+
+To test the Mac notification adapter without reading saved identity or connecting
+to a gateway: `python3 purser_person.py notify-test`. The result is submission
+status, not proof of visible delivery. macOS notification settings can suppress
+it. Clicking a notice does not approve anything; open the local page and review.
+Purser never changes notification settings. See [Apple's notification reference](https://developer.apple.com/library/archive/documentation/LanguagesUtilities/Conceptual/MacAutomationScriptingGuide/DisplayNotifications.html).
+
+## Mac gateway demo
 
 The helper also handles **person-signed root requests** (D28, step 36). In signed
 mode a fresh paired device needs no effect grant to review a root request. The
@@ -7,15 +73,18 @@ shared external-effect budget, then Touch ID signs that text. “Your grants” 
 live owner roots with a signed revoke action; their delegates lose authority too.
 The helper refreshes handles from the gateway, so a first grant is usable without
 pairing again. Root requests use a separate signature domain from effect approvals.
-The page polls; macOS notifications remain a later phase-4 slice.
+The background monitor also notices these requests without an open browser.
 
-The person's approval key becomes a **passkey** on their Mac. Approving asks for Touch ID, and the private key never leaves the device. The gateway runs on the Windows PC (in WSL); the Mac reaches it over the local network with TLS, pinned to the gateway's certificate.
+The person's approval key is a **passkey** held by their authenticator/provider.
+On a Mac this can use Touch ID; an iCloud-synced passkey follows Apple's custody
+and recovery rules. Private material never enters Purser. The gateway runs on
+the Windows PC (in WSL); the Mac reaches it over pinned TLS.
 
 | File | Runs on | What it does |
 |---|---|---|
 | `demo_gateway.py` | WSL | Starts the gateway (TLS, port 8742), opens a pairing window for `matt`, then has a sandboxed agent ask for approval and reports what happened |
 | `forward.ps1` | Windows | Passes the Mac's connections on port 8743 through to the gateway in WSL. It only moves bytes; TLS runs end to end |
-| `purser_person.py` | Mac | Pairs with the gateway and serves the approvals page on `http://localhost:8790` |
+| `purser_person.py` | PC or Mac | Pairs with the gateway, monitors waiting work and serves the local approvals page |
 
 ## Steps
 

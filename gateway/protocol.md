@@ -286,6 +286,54 @@ Controls: `account_change_unsigned`, `account_change_wrong_owner`,
 `account_change_open`, `account_change_public_input`, `account_change_early_install`,
 `operator_unsigned_person_accounts`; existing `locker_plaintext` covers staging.
 
+## Person-helper notifications and PC approvals (step 38)
+
+This step adds no gateway wire operation or stored schema. The person helper's
+background monitor uses only `device.list`, `hello`, `root.mine`,
+`approval.pending`, `root.pending` and `account.pending`. It refreshes live owner
+handles, deduplicates request IDs, and checks recoveries independently of whether
+an effect grant is live. Polling never signs or decides a request.
+
+Polling runs every four seconds while `run` is active, independent of the browser.
+New pending work submits one generic macOS notice; recovery warnings take
+priority and reappear on each helper start. There is no persisted notification
+acknowledgment or gateway schema change. Failed submissions retain the unseen set
+and retry after 30 seconds. Failed/malformed gateway results keep last-known
+counts, mark them stale, and do not clear known requests or recovery warnings.
+The native adapter passes text as arguments to constant AppleScript, with no
+shell. It reports `submitted`, `failed` or `unsupported`; submitted is not proof
+of OS delivery. Non-Mac platforms keep terminal/page warnings.
+An authoritative `denied: expired|revoked` drops that legacy handle from the
+in-memory cache, avoiding repeated denial records. Unavailability or an uncertain
+clock never drops it. No stored grant or identity is changed.
+
+Local `GET /notices` returns `{stale, pending, recoveries, delivery, message}`
+without IDs, request text or credentials. The page polls this separately, so a
+recovery/outage banner cannot replace the exact display during authentication.
+Host must be `localhost:<actual port>`; POST Origin must match its `http` origin.
+Foreign requests get 403. The page forbids framing, external scripts/connections,
+form submissions and base-URL changes; data uses text nodes. Normal operation
+stays on `http://localhost:8790`, bound to 127.0.0.1.
+If display retrieval fails, the page offers no approval control and the helper
+discards that request's old signing context. It must be loaded successfully again.
+
+Enrollment offers browser choice (no attachment restriction), local device
+(`platform`), or phone (`cross-platform`). Assertion requests in phone mode hint
+`hybrid` and restrict the enrolled descriptor's transport to `hybrid`. Other modes
+leave transport selection to the browser. User verification remains `required`,
+ES256 and the enrolled credential ID remain fixed, and the existing SHA-256
+challenges, localhost relying party/origin, exact display domains, TLS pin and
+device-pairing/recovery rules do not change. The browser/OS owns the QR flow;
+Purser neither generates a QR code nor accesses iCloud credentials or keychain.
+Synced passkeys follow their provider's custody/recovery; this is not hardware
+attestation. Actual Windows/iPhone localhost QR behavior needs a hardware check.
+
+Helper test controls: `notice_private`, `notice_script_data`, `notice_repeat`,
+`notice_ack_failure`, `notice_ignore_recovery`, `notice_partial`,
+`notice_keep_dead_handles`,
+`device_any_host`, `device_any_origin`, `device_framed`, `device_stale_display`. These affect only helper
+builds; no gateway authority check is disabled.
+
 ## The mail tool
 
 Agents never supply a raw message. The broker composes it from the structured fields, so the recipients it authorized are the only ones the message can reach. A `raw` field is rejected as `unknown_field`.

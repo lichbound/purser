@@ -17,7 +17,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 928 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 964 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -200,6 +200,14 @@ stops immediately, is explicitly audited, and invalidates older pending changes,
 including after a repeated stop. Owners can sign revocation themselves. Service
 accounts remain operator-managed ([step 37](gateway/reports/gateway-37-signed-accounts.md)).
 
+The standalone person helper now monitors waiting work without an open browser.
+It submits generic macOS notifications and keeps recovery/outage warnings visible
+in the page and terminal. Its passkey chooser supports this PC's local provider
+or a nearby phone through browser-led QR authentication. Pairing, required user
+verification, exact scope signatures and pinned TLS remain the same. Native
+Windows/iPhone QR and macOS visible delivery need hardware verification
+([step 38](gateway/reports/gateway-38-device-notices.md)).
+
 **An SDK for agents** (D27, [report](gateway/reports/gateway-26-sdk.md)). `purser_client` is a small Python library that speaks only the wire protocol:
 - effects return typed outcomes, with `uncertain` a value rather than an error;
 - a lost reply carries its operation ID, and nothing is resent behind the caller's back;
@@ -241,8 +249,9 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Real mail through a mail provider (SMTP with STARTTLS required, server certificate checked, configured sender); refusal before the message is a failure, a lost reply after it is uncertain | Enforced against a local mail server ([report](gateway/reports/gateway-21-real-mail.md)); Matt's first real send through iCloud arrived (2026-10-16) |
 | Mail's receipt and evidence contract (D26): the receipt is journaled; an uncertain send is settled only by the provider's copy to the sending account, read back in full; a forged copy under the decision ID, a differing copy, an unreachable or wrongly certified mailbox, or no copy settles nothing; nothing is resent | Enforced against a local mail server and mailbox ([report](gateway/reports/gateway-25-mail-evidence.md)); not yet run against iCloud |
 | Accounts (D30): person ownership and named grants; narrowing; service people/operation/endpoint policy and one shared pool across people; account-bound approvals and effects; CLI-only management and readonly account health/pane | Enforced against synthetic providers and disposable services; saved pre-account requests retain their IDs and reservations ([step 35](gateway/reports/gateway-35-accounts.md)). Live service not upgraded |
-| Person-signed roots (D28): exact signed scope; configured caps and account eligibility; one shared pool and one issuance; client session binding; signed root revocation; durable cutover from operator issuance | Enforced against software passkeys, the standalone device helper and SDK on disposable services ([step 36](gateway/reports/gateway-36-signed-roots.md)); live cutover and notifications remain pending |
+| Person-signed roots (D28): exact signed scope; configured caps and account eligibility; one shared pool and one issuance; client session binding; signed root revocation; durable cutover from operator issuance | Enforced against software passkeys, the standalone device helper and SDK on disposable services ([step 36](gateway/reports/gateway-36-signed-roots.md)); live cutover and native-device proof remain pending |
 | Owner-signed accounts (D28/D30): sealed pending credentials; exact owner consent; atomic activation; revision-bound emergency stops; private views and replay-safe decisions | Enforced through disposable services, the CLI and device helper, synthetic HTTP/SMTP providers and schema-5 state written by released code ([step 37](gateway/reports/gateway-37-signed-accounts.md)); no live upgrade |
+| Device notices and PC passkeys (D28): read-only background monitoring; recovery warnings independent of grant expiry; private/deduplicated/retried notices; local or nearby-phone chooser; loopback page boundaries | Enforced through synthetic services, software passkeys, an independent JavaScript page probe and a captured native adapter ([step 38](gateway/reports/gateway-38-device-notices.md)). No live enrollment, native Windows/iPhone QR demonstration or macOS visible-delivery proof |
 | The Locker (D30): encrypted credential versions; revocation and locked startup without changed authority; owner-only file keys; old-version HTTP and SMTP reply redaction | Enforced against synthetic providers and disposable service state; actual Windows TPM round trip from WSL ([step 34](gateway/reports/gateway-34-locker.md)). Pre-upgrade backups retain plaintext |
 | Versioned migrations (step 33): state from steps 24, 27 and 32, written by their own code, opens under today's gateway with a copy saved first; nothing old is lost or revived (handles work, revocations hold, spent budgets stay spent, the old send replays without acting); a failed migration changes nothing; state from a newer gateway is refused | Enforced against saved databases ([report](gateway/reports/gateway-33-migrations.md)) |
 | The pane's sign-in carries no cookie (step 32): the token travels in a link fragment and an Authorization header, kept in the tab's own storage, so no other local server receives it | Enforced against the pane process; checked in a browser on the live service ([report](gateway/reports/gateway-32-pane-token.md)) |
