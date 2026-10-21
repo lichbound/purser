@@ -4,22 +4,17 @@
 
 A purser is a ship's officer who keeps the accounts and pays out only what's authorized. That's the job here.
 
-**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. Its plan is [note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md).
+**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal; the shared [status register](STATUS.md) tracks current implementation and remaining integration.
 
 ## Continue here
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Source state (2026-10-20):** gateway steps **34–38** are done, schema **6**. [Locker](gateway/reports/gateway-34-locker.md), [accounts](gateway/reports/gateway-35-accounts.md), [signed roots](gateway/reports/gateway-36-signed-roots.md), [signed accounts](gateway/reports/gateway-37-signed-accounts.md), [device notices/PC passkeys](gateway/reports/gateway-38-device-notices.md). Claude reviews after this session, as Matt requested.
-> - **PC approvals:** the standalone helper supports browser choice, a local passkey provider or nearby-phone QR authentication, always with required user verification and exact scope/challenge/credential binding. This PC enrolls through an existing person's signed pairing code, with its own session key. No Mac session/keychain copying or custom QR protocol. See [the setup](gateway/device/README.md#approving-on-this-pc).
-> - **Waiting-work notices:** the helper monitors effect/root/account requests and recoveries even without a browser. Generic macOS submission, terminal/page warnings elsewhere; deduplication and bounded retry; incomplete polls stay stale. Recovery stays visible independently of grant expiry. Failed display retrieval invalidates signing context and offers no approve button. The person page checks Host/Origin and forbids framing.
-> - **Hardware proof remains:** Windows/iPhone localhost QR, Windows Hello and visible macOS delivery have not been exercised on real devices here. Software passkeys, a captured native adapter and the actual page's JavaScript options were tested. The browser/OS owns passkey storage/sync and QR UI; Purser never accesses iCloud credentials.
-> - **Authority:** signed-mode person account add/import/rotate/adopt/revoke and account-bound roots are complete. Operator emergency revocation remains immediate and explicitly audited. Existing grants retain expiry/revocation rules; held effects/budgets stay held. Service accounts remain CLI-managed.
-> - **Rollout:** explicit `root_request_caps` sets a durable signed-mode latch. Removing caps disables new root requests but never reopens unsigned operator issuance/person changes. No live caps were chosen or devices enrolled.
-> - **Validation:** **964** gateway tests; **304** process tests three consecutive times; **339** Bosun tests; independent JavaScript chooser probe, on unchanged code/test sources. **19** new planted bugs caught after a clean **74-test** baseline plus clean JS probe. Released migrations 1–6 and fixture provenance verified. [All changed files](gateway/reports/gateway-38-device-notices.md#files).
-> - **Live service:** not touched, queried, restarted, migrated or cut over. No real credential/private identity files read, security settings changed or native passkey created. Review before deliberately upgrading/enrolling this PC.
-> - **Bosun:** no implementation edits. Tests use the disposable file profile: `PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests` from Orchestrator.
-> - **Next:** hardware smoke tests and explicit MCP/client onboarding; Locker recovery/rewrap, the scheduled two-machine demonstration and outside review. OAuth, trusted time/display and certificate lifecycle remain separate work.
+> - **Reconciliation (2026-10-21):** [STATUS.md](STATUS.md) is the shared register for Purser/Bosun implementation, validation, review, hardware evidence, deployment knowledge and outstanding work. This session changes documentation only; see [the reconciliation record](gateway/reports/docs-reconciliation-2026-10-21.md).
+> - **Source baseline:** gateway step 38 (`64416eb`), schema 6; Bosun slice 9 including Claude's regression additions. Dated counts and evidence are linked from the register.
+> - **Review next:** Matt requested Claude review of gateway steps 34–38 after this session (W01). PC/iPhone QR, Windows Hello and visible Mac notifications still need deliberate hardware checks (W02); see [PC setup](gateway/device/README.md#approving-on-this-pc).
+> - **Integration next:** explicit MCP/client onboarding (W03), followed by Bosun signed-root adoption/renewal (W05/X01). The gateway capability exists; Bosun's current interim operator setup is refused after signed-mode cutover.
+> - **Live service:** not inspected or changed during reconciliation. No live caps, account adoption, enrollment or upgrade were performed in steps 34–38. Current installation state must not be inferred from source state; rollout remains W06.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
 
@@ -62,13 +57,14 @@ wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest pyth
 ```
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
 ```
 
 ## Layout
 
 | Path | What's there |
 |---|---|
+| [STATUS.md](STATUS.md) | Current status across both projects, evidence, pending reviews, work and integration requests |
 | [AGENTS.md](AGENTS.md) | How to work here: the ideas, invariants that must not regress, testing discipline, conventions |
 | [SPEC.md](SPEC.md) | The specification: decisions, authority model, gateway, evidence, limits, open questions |
 | [gateway/](gateway/README.md) | The code: the `purser` package, [wire protocol](gateway/protocol.md), test harness, red-team kit, and [reports](gateway/reports/) |

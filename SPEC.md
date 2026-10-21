@@ -1,12 +1,12 @@
 # Purser: the specification
 
-*Formerly note 61; updated through D30.* **2026-10-20.** This is the starting point for a new reader. It brings together everything Matt has decided (D1–D30 and the earlier decisions), the agent-gateway direction, and what the prototype has shown. Where an older note disagrees with this one, this one is current. The detailed notes stay as the reasoning behind it; links point to them.
+*Formerly note 61; updated through D30.* **2026-10-21.** This is the starting point for a new reader. It brings together everything Matt has decided (D1–D30 and the earlier decisions), the agent-gateway direction, and what the prototype has shown. Where an older note disagrees with this one, this one is current. The detailed notes stay as the reasoning behind it; links point to them.
 
 ## 1. What this is
 
 **Purser is an authority gateway for AI agents** (D16). It sits between agents and the tools that act for them. Each agent task gets explicit, bounded, expiring, revocable authority. The gateway performs every effect itself, so that authority survives being handed from one agent or service to another, and every effect can be traced to whoever granted it.
 
-**Bosun** is the name of the planned agent orchestration service (D21). Its first implementation target is a remote report workflow: split inputs, assemble a report, approve it, and deliver it (D22). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) proposes capabilities, Purser integration, remote work, and implementation milestones; the architecture and implementation remain open. [Review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) supplies the broader assessment.
+**Bosun** is an implemented agent orchestrator built on Purser as an ordinary, untrusted client (D21). Its first workflow splits inputs, assembles a report, obtains a person's approval and delivers it (D22). It now includes confined local workers, remote workers, scheduling, evidence/metrics and versioned durable state; see [its README](Orchestrator/README.md). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal, and [review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) the earlier assessment. Current integration gaps, review and hardware/deployment evidence are tracked in [STATUS.md](STATUS.md).
 
 **What it adds** beyond allow-or-deny on each tool call:
 
@@ -17,7 +17,7 @@
 
 **Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
 
-**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`, 964 tests) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
+**Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`; [dated validation](STATUS.md#implementation-and-verification)) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
 ## 2. People and roles
 
@@ -226,7 +226,7 @@ Its second client, an expense filer with no orchestrator, files once and mails o
 - **The analysts:** each is a model loop (Gemini, function calling). Its only tools are reads through Purser and handing in its draft, and its model calls are `http.send` to one endpoint with its own call budget. Purser holds the model key.
 - **The send:** the report goes to the person's inbox, outside the run's grant, so it needs the person's approval.
 
-Bosun found no gap in Purser's authority checks. It did find timing bugs on its own side; see §9.
+The earlier real Bosun runs reported no authority bypass and found timing bugs on Bosun's side ([run report](Orchestrator/reports/agents.md)). Current standing-service setup still uses interim operator provisioning; signed-root adoption/renewal remains [W05/X01](STATUS.md#bosun--purser-integration-requests). This is a client integration gap, not permission to reopen operator issuance after cutover.
 
 **What a gateway doesn't do: judge content.** An agent allowed to email the accountant can still email the accountant the wrong thing. The gateway limits where, how much, and until when, and it records who.
 
@@ -259,7 +259,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Watching a running service (D28, phase 2): the operator's views never carry a token, key, or credential; the pane serves only a signed-in browser on localhost, refuses other Host names and every method but GET, and shows agent-supplied text as text | Enforced against the service and pane processes ([report](gateway/reports/gateway-30-operator-pane.md)); rendered in a browser with a hostile mail subject, nothing ran |
 | The MCP frontend (D29): one Purser agent as an MCP server over stdio; an identical tool call acts once; refusals are tool results; approvals go through the person's signature; no handle or credential reaches the model | Enforced against the gateway process, driven over stdio as a client does ([report](gateway/reports/gateway-29-mcp.md)). Ran for real (2026-10-19): Claude Code, through `.mcp.json` and `wsl.exe`, read Matt's notes on the running service and mailed him a summary within its grant; Matt received it |
 | Idempotency for real APIs (D29): a credential's idempotency window ends resends once the origin may have forgotten the key; keys are unique per gateway instance, so two gateways never share one; the expense filer files Stripe invoice items (form-encoded, cents, the gateway's key) | Enforced against the lab's web service ([report](gateway/reports/gateway-28-stripe-window.md)). Ran for real against Stripe's test mode (2026-10-19): one invoice item, which Matt saw in Stripe's dashboard, and the summary mail he received; the identical rerun filed and mailed nothing more |
-| The standing service (D28, phase 1): starts alone; state and certificate survive restarts; one process per state directory; the operator socket is owner-only (mode and peer credentials) and refuses every test-only operation, journaling the refusal; credentials are used but never journaled or shown; no handle leaves the gateway; a root revocation stops its agents | Enforced against the service process, observed through file modes, the state database, and a real SDK agent ([report](gateway/reports/gateway-27-service.md)). Not yet run as Matt's systemd unit |
+| The standing service (D28, phase 1): starts alone; state and certificate survive restarts; one process per state directory; the operator socket is owner-only (mode and peer credentials) and refuses every test-only operation, journaling the refusal; credentials are used but never journaled or shown; no handle leaves the gateway; a root revocation stops its agents | Enforced against the service process, observed through file modes, the state database, and a real SDK agent ([report](gateway/reports/gateway-27-service.md)). The step-27 report predates the later live-service MCP/pane demonstrations; the current installed unit/build/configuration has not been audited for this reconciliation ([deployment knowledge](STATUS.md#implementation-and-verification)) |
 | The agent SDK (D27): typed outcomes; no hidden resend; required, stable operation IDs; a pinned certificate checked before anything is sent; features gated by `hello`. Its second client, killed while its HTTP filing and while its approved mail were handed over, finishes on rerun with one filing and one mail | Enforced against the gateway process over TLS, observed in the expense API's and receiver's logs ([report](gateway/reports/gateway-26-sdk.md)) |
 | The lineage view (D25): a holder sees the grants below it and every effect decided under it, with outcome and reservation, even after revocation; never siblings, ancestors' bounds, or handles | Enforced ([report](gateway/reports/gateway-24-lineage-view.md)) |
 | Effects within a known time: HTTP and mail each have a setup deadline and a reply deadline, enforced by shutting the connection, and `hello` reports the bound; versions are synced to disk before `publish` returns; the sandboxed mail adapter renders from the configured sender | Enforced ([report](gateway/reports/gateway-23-deadlines-durability-sender.md)); power loss argued from sync order, not tested |
@@ -279,12 +279,12 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Elapsed time and pausing on an uncertain clock (D7): deadlines pass in real time and carry on through a crash; a reboot pauses deadline-bound work until the time is confirmed; estimated time ends authority but never counts toward a wait | Enforced on a real clock ([report](gateway/reports/gateway-11-real-clock.md)); a real reboot and a paused virtual machine are simulated, not run |
 | A real orchestrated workload: an untrusted orchestrator (Bosun) runs model agents on two machines; neither agent holds the model key; the person approves the out-of-grant email with Touch ID; one delivery through a real provider | Ran for real (2026-10-16); Bosun's tests check it against the real gateway ([Bosun report](Orchestrator/reports/agents.md)) |
-| Operators, broad grants, sessions, recovery, trusted input, compatibility | Specified only |
+| Broader OS operator/app/session model, trusted input and compatibility | Specified only beyond the concrete gateway/session/device mechanisms evidenced above |
 
 How the evidence was checked:
 
 - Each protection has a deliberately broken build, and every attack gets through on it.
-- 27 bugs were planted across the code, and every one was caught (one only after a second protection was also removed).
+- The original prototype planted 27 bugs, all caught (one only after a second protection was also removed). Later steps report their own baseline, controls and planted-bug results; see the dated reports linked above. This is not a current cumulative total.
 - An outside model attacked for two rounds without reaching any goal ([red-team report](gateway/reports/redteam-1.md)). Its attacks are kept as regression tests.
 
 ## 8. Known limits
@@ -303,7 +303,7 @@ How the evidence was checked:
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
 - **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.
-- **Migrations add, never reshape.** Migrations 1–4 add tables/columns and preserve authority. The explicit exception is migration 3 retiring plaintext credential bytes after encryption; old plaintext backups still need operator handling. A future authority reshape needs its own reversible procedure.
+- **Migrations add, never reshape.** Released migrations 1–6 preserve authority while adding versioned state. The explicit exception is migration 3 retiring plaintext credential bytes after encryption; old plaintext backups still need operator handling. A future authority reshape needs its own reversible procedure.
 - **Power loss.** The file store now syncs each version before it's recorded (step 23), but that is argued from the order of calls, and is only as good as the disk's write cache. No power was cut.
 - **Model agents can still be steered by what they read.** A planted instruction in a document can change what an agent writes. Purser bounds what the agent can do (no tool or grant could act on the instruction, and the person sees the exact email), not what it says.
 - **Readers.** The reader cards were piloted only with AI models ([review 60](docs/reviews/60-reader-cards-ai-pilot-2026-10-15.md)). No person has answered them yet.
@@ -313,7 +313,7 @@ How the evidence was checked:
 | Question | Where |
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). TLS 1.3 with a pinned certificate, session keys kept across restarts, and invitations: a delegator gets a single-use code, and the agent enrolls with its own key ([report](gateway/reports/gateway-12-invitations.md)). Still open: attesting what code the remote agent runs |
-| A front end where agents call tools in the usual tool-call style | An MCP server is built (D29, step 29); still open: running it with real agent frameworks, and MCP resources and prompts |
+| Remaining MCP/client integration | The MCP server ran with Claude Code (D29, step 29; §7). Explicit onboarding/adoption of signed authority remains W03; MCP resources and prompts remain unimplemented |
 | Hardware that shows what it signs (trusted display, note 30): a passkey proves the person was there, not what they saw; how a person learns that a recovery has started when their devices are offline; certificate issuance and renewal | Reports for [step 8](gateway/reports/gateway-8-display-keys-tls.md), [step 9](gateway/reports/gateway-9-passkey.md), and [step 10](gateway/reports/gateway-10-devices-recovery.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |
@@ -323,7 +323,7 @@ Deferred until pulled back in: updates, storage pressure, compatibility, trusted
 
 ## 10. Decisions
 
-All are logged with dates in [note 07](docs/decisions.md).
+All are logged with dates in [note 07](docs/decisions.md). These are decision summaries, not implementation status. Accepted clarifications [D30-C1](docs/decisions.md#d30-c1), [D28-C1](docs/decisions.md#d28-c1) and [D28-D30-C1](docs/decisions.md#d28-d30-c1) record legacy compatibility, configured cutover and immediate audited emergency revocation. Current work and evidence are in [STATUS.md](STATUS.md).
 
 | | Decision |
 |---|---|
@@ -347,7 +347,7 @@ All are logged with dates in [note 07](docs/decisions.md).
 | D18 | Only the delegating person approves; parent agents delegate instead |
 | D19 | Approvals: within the approver's authority, paid by the approver, 5-minute lapse, both grants live |
 | D20 | Person-managed devices; later enrollment through signed device action or cancellable 72-hour recovery |
-| D21 | The planned agent orchestration service is named Bosun; architecture and implementation remain open |
+| D21 | Names the orchestration service Bosun; the original naming decision did not choose its architecture (current implementation is described in §6) |
 | D22 | Bosun's first implementation target is a remote report workflow: split inputs, assemble, approve, and deliver |
 | D23 | Amends D19: an approved effect also counts against the requester's own pools; the approver still pays |
 | D24 | Reconciliation resends an uncertain effect only while all the authority it needed is live; otherwise it stays uncertain |

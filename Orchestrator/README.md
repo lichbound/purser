@@ -1,5 +1,10 @@
 # Bosun
 
+See [the shared project register](../STATUS.md) for current validation, review,
+hardware/deployment evidence and outstanding Purser integration requests. The
+dated handoff below records slice 9's original delivery; its later
+[Claude review](reports/slice-9.md#review-claude-2026-10-19) added regression tests.
+
 Slice 9 versions Bosun's persisted state, migrates legacy databases with a
 saved copy, and refuses state written by newer Bosun versions. See [the slice 9
 report](reports/slice-9.md). Slice 8 joined the standing service and scheduled
@@ -25,6 +30,13 @@ operator-coordinated restore. The full state/version contract is in
 [protocol.md](protocol.md#persistent-state-formats-slice-9).
 
 ## Against the standing service
+
+**Current integration boundary:** this setup uses interim operator-issued roots.
+Purser step 36 implements signed root requests and refuses operator issuance
+after configured signed-mode cutover. Bosun adoption/renewal is still outstanding
+([W05/X01](../STATUS.md#bosun--purser-integration-requests)); these commands do not
+provide a signed-mode setup flow. Existing finite authority keeps its original
+expiry/revocation rules. This is separate from the earlier real manual demo.
 
 Run these commands yourself in WSL from `Orchestrator/`. The service already holds mail/model credentials; Bosun never reads those files. Choose input files explicitly, or omit them for harmless sample notes:
 
@@ -338,13 +350,16 @@ If the model ID is wrong or the key has no quota, the analysts pause, and the co
 | [Slice 1 validation](reports/first-slice.md) | Historical first-slice evidence |
 
 ```bash
-python3 -m pytest -q -rf -p no:cacheprovider --basetemp=/tmp/bosun-orchestrator-tests
-python3 tools/mutation_slice6.py
+PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-orchestrator-tests
 ```
 
-Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/e`. The mutation runner first requires a passing unmodified suite, plants one bug at a time, requires test failure rather than collection failure, and restores source in `finally`. Ignored logs live in `.runtime/mutations/`.
+Run the suite from `Orchestrator/`; the test-only profile supplies disposable file-backed Locker configuration to gateway subprocesses. Native Linux temporary databases avoid slow synchronized SQLite writes on `/mnt/e`. Dated reports identify each slice's mutation runner; use the runner relevant to the change after a passing unmodified baseline. It must require test failure rather than collection failure and restore source in `finally`. Ignored logs live in `.runtime/mutations/`.
 
 ## Requests to Purser
+
+The shared [integration request register](../STATUS.md#bosun--purser-integration-requests)
+reconciles requests from slices 6–9, including gateway capability versus Bosun
+adoption. Dated reports retain their original requests and evidence.
 
 Purser steps 23 and 24 answer the slice 4 requests: `effect_seconds`, `handle.tree` and `effects.list` are used when advertised. No new wire operation is requested by slice 5. Older profiles retain labeled limitations.
 

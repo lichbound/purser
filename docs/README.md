@@ -1,8 +1,8 @@
 # Design notes
 
-The numbered notes behind [Purser](../README.md): the original operating-system design ("Fourth OS"), the proposals, the reviews, and the [decision log](decisions.md). **For the current design, read [SPEC.md](../SPEC.md).** This index stays as the map of the detailed notes, and the status history at the end records how the project got here.
+The numbered notes behind [Purser](../README.md): the original operating-system design ("Fourth OS"), the proposals, the reviews, and the [decision log](decisions.md). **For the current design, read [SPEC.md](../SPEC.md); for implementation, review and remaining work, read [STATUS.md](../STATUS.md).** This index stays as the map of the detailed notes, and the status history at the end records how the project got here.
 
-The expanded packet has a short reading path:
+The historical design packet has a short reading path. For current implementation work, start with the root README handoff and status register instead:
 
 For a first look, read [the short concept walkthrough](../archive/reviews/43-concept-walkthrough.md). It explains the intended desktop experience and its remaining limits without requiring the authority vocabulary.
 
@@ -13,7 +13,7 @@ For a first look, read [the short concept walkthrough](../archive/reviews/43-con
 5. [Decision log and open questions](decisions.md): accepted choices and the proposed boundaries still needing a decision or evidence.
 6. [Name shortlist](proposals/24-name-shortlist.md): Bracken and Ternstead, with the broader collision screen; Fourth OS remains the working title.
 
-On 2026-10-04 Matt resolved every pending proposal through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its state. No prototype has been built or tested.
+On 2026-10-04 Matt resolved that date's pending proposals through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its disposition at that time. Purser and Bosun have since been implemented and tested; current evidence is linked from the status register.
 
 ## The idea in one paragraph
 
@@ -27,7 +27,7 @@ Anything that can't pass that test is an enterprise feature and is labelled as o
 
 ## How to read these notes
 
-Design choices use three status labels:
+Design choices use these status labels:
 
 | Label | Meaning |
 |---|---|
@@ -37,9 +37,9 @@ Design choices use three status labels:
 | **Working spec** | Adopted as the spec the prototype will test; expected to change with results. |
 | **Deferred** | Parked; no further work until pulled back in. |
 
-Each note's status header, added 2026-10-04, takes precedence over older inline labels.
+Each note's status header, added 2026-10-04, takes precedence over older inline labels within that note. Later dated decisions and the current SPEC take precedence over historical notes.
 
-Decision status is separate from evidence. [Note 34](proposals/34-enforcement-and-evidence-map.md) distinguishes specified, modeled, and enforced claims. This project currently supplies paper specifications; accepting a choice does not prove its implementation.
+Decision status is separate from evidence. [Note 34](proposals/34-enforcement-and-evidence-map.md) distinguishes specified, modeled, and enforced claims. The project now includes running prototypes and bounded experimental evidence; accepting a choice does not prove implementation, independent review, hardware behavior or deployment.
 
 ## The notes
 
@@ -155,7 +155,9 @@ These extend the current-access claim and remain outside the baseline service ex
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](decisions.md).
 
-## Status
+## Historical status through 2026-10-15
+
+The entries below preserve the conceptual/design period. They are not the current backlog; use [STATUS.md](../STATUS.md) for that.
 
 - Started 2026-10-02.
 - Stage: conceptual.
@@ -181,7 +183,7 @@ Review 15 is no longer present in the project. Its existing response is retained
 - 2026-10-04: Matt accepted every recommendation in note 57. Test plan written in note 58.
 - 2026-10-15: Prototype phases 0–4 built and tested (121 tests). The D2 claim is enforced in a bounded experiment. Matt leans toward an agent gateway (D13). Results in note 59.
 - 2026-10-15: Note 61 written: the specification in one place.
-- To pick up:
+- Historical next steps recorded at that time:
   - Follow the five uncertainty-reducing questions in note 37.
   - Keep the accepted owner-only and held-data rules; all later recommendations remain proposed.
   - Choose actual enforcement mechanisms only when ready to leave the conceptual stage.

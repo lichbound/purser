@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Instructions for AI coding agents and new contributors working in this repository. Read this first, then the handoff block at the top of [README.md](README.md), then [SPEC.md](SPEC.md).
+Instructions for AI coding agents and new contributors working in this repository. Read this first, then the handoff block at the top of [README.md](README.md), [STATUS.md](STATUS.md), then [SPEC.md](SPEC.md).
 
 ## What this project is
 
@@ -31,9 +31,10 @@ It's a **research prototype in Python**, tested against sandboxed, hostile agent
 
 ```
 README.md          gateway-first overview; the handoff block at the top is replaced each session
+STATUS.md          shared current status, review/hardware/deployment evidence, outstanding work and integration requests
 SPEC.md            the current specification: authority model, gateway, evidence, limits, open questions
 AGENTS.md          this file
-docs/decisions.md  every decision, dated (D1–D30 so far)
+docs/decisions.md  every decision, dated, with explicit amendments
 docs/              numbered design notes, proposals, and reviews (background)
 archive/           historical reviews only
 gateway/
@@ -60,7 +61,7 @@ gateway/
   redteam/         attack scripts and outside red-team rounds
   tests/           model tests (in-process broker)
   tests/process/   tests across real processes, sandboxes, TLS, crashes
-  reports/         one short report per step (gateway-1 … gateway-24)
+  reports/         dated step reports and documentation/review records
   protocol.md      the wire protocol, kept exact
 Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy mode), mac/, tests/, reports/
 ```
@@ -77,14 +78,14 @@ wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest pyth
 wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
 ```
 
-From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. A full run takes about three minutes. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
+From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. Runtime depends on the current suite and host. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
 
 The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.md).
 
-Bosun's tests run the same way from `Orchestrator/`, about three minutes:
+Bosun's tests run the same way from `Orchestrator/`; against the current Locker-enabled gateway, use the disposable file profile:
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/Orchestrator && python3 -m pytest -q -rf -p no:cacheprovider --basetemp=/tmp/bosun-tests"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/Orchestrator && PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests"
 ```
 
 Its whole demo is one command per machine; see [Orchestrator/README.md](Orchestrator/README.md#the-easy-way-one-command-on-each-machine). It uses Matt's own files, `~/.purser/icloud.json` (mail) and `~/.purser/gemini.json` (model key). He writes them with getpass scripts. **Never read or print them.** Real mail goes out only after Matt confirms it: typing `send`, or approving with Touch ID.
@@ -121,6 +122,7 @@ If a change would weaken any of these, stop and ask.
    - A short report in `gateway/reports/`.
    - Update `SPEC.md` (evidence, limits, open questions) and `gateway/protocol.md` (exact wire behavior).
    - Replace the handoff block in `README.md`, and add the step's row to `gateway/README.md`.
+   - Update affected rows in `STATUS.md`, separating implementation/tests, independent review, hardware evidence and deployment. Link decisions and outstanding cross-project requests; do not rewrite dated reports as current status.
 6. **Commit** (below).
 
 ## Conventions
@@ -150,18 +152,4 @@ If a change would weaken any of these, stop and ask.
 
 ## Where things stand
 
-The README's handoff block is the current state; SPEC.md §7–9 are the evidence, limits, and open questions. At the time of writing (2026-10-19):
-
-- **Steps:** 33 are done, 746 tests pass, and every protection has a vulnerable build. Bosun has 231 tests, and its local workers run confined (slice 6).
-- **On real hardware and services:**
-  - Matt approved real mail with Touch ID on his Mac.
-  - Purser delivered through iCloud from his custom domain.
-  - Two Gemini agents, one on the Mac, called the model through Purser without holding the key.
-- **Still open:**
-  - a trusted time source;
-  - trusted display;
-  - telling a person about a recovery when their devices are offline;
-  - encrypting stored credentials;
-  - certificate issuance and renewal;
-  - attesting what code a remote agent runs;
-  - an outside human security review.
+Use [STATUS.md](STATUS.md) for current implementation, validation, review, hardware and deployment status across Purser and Bosun. The README handoff identifies active work; SPEC.md §7–9 defines evidence, limits and open questions. Dated reports retain the results recorded at each step. Do not infer the live service's version or configuration from the checkout.
