@@ -1,8 +1,11 @@
 # 42. Access classes and composing permissions
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D5. Composition principles adopted; the original desktop access taxonomy exceeds the current gateway surface.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-**Proposed — 2026-10-03.** Recommends a mechanical interpretation of the narrow/broad distinction in [note 12](../design/12-apps.md). It also clarifies how [note 18](18-policy-evaluation-contract.md) checks several resource authorities without merging them into ambient rights.
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+**Proposed — 2026-10-03.** Recommends a mechanical interpretation of the narrow/broad distinction in [note 12](../../docs/design/12-apps.md). It also clarifies how [note 18](18-policy-evaluation-contract.md) checks several resource authorities without merging them into ambient rights.
 
 The recommendation: classify the authorization route and resource relationship, then apply every consequence. Do not use "small," "safe," or the app's description as the boundary. A small unattended read of someone else's file can still need broad approval; a deliberately picked large folder can grant substantial session access.
 
@@ -23,7 +26,7 @@ Narrow does not mean harmless. It describes which fixed preauthorization can app
 
 Treat a standing delegation as broad if it reaches a user data domain outside its admitted app/task domain, a human interface object, another program's control surface, or service-enforcement authority. Size alone does not decide it. A single independently held calendar can be broad; a large rebuildable cache in the program's own domain need not be.
 
-"Own" is the protected app/user/task relationship in [note 35](35-program-identity-and-app-storage.md), not a filename prefix or the worker saying it created a copy. Importing private data into an app store does not establish that the data has become safe for unrestricted output. G12's retained-copy limit remains; this classification does not claim semantic data tracking.
+"Own" is the protected app/user/task relationship in [note 35](../../docs/proposals/35-program-identity-and-app-storage.md), not a filename prefix or the worker saying it created a copy. Importing private data into an app store does not establish that the data has become safe for unrestricted output. G12's retained-copy limit remains; this classification does not claim semantic data tracking.
 
 A named network destination can fit a narrow install rule only if that exact rule already authorizes its operations and limits. An authenticated endpoint that can execute arbitrary outside purchases is not a harmless update channel because it has one name. The actual effect vocabulary and any group A consequences still apply.
 
@@ -37,7 +40,7 @@ Do not describe that as a tiny permission merely because it used a picker. Nor s
 
 The browser exception to item 7 permits unrestricted destinations alongside picked access. It therefore permits disclosure of a file deliberately handed to that browser. A large picked scope can make that exposure large. This is an accepted authority choice, not proof of content safety or that the person anticipated each upload.
 
-Kept access needs its specified mode: the proposed trusted recent-list reactivation in [note 29](29-everyday-workflows.md) does not authorize unattended scanning. An actual standing background grant over recent objects is a distinct delegation with its own approval and lifetime.
+Kept access needs its specified mode: the proposed trusted recent-list reactivation in [note 29](../../docs/proposals/29-everyday-workflows.md) does not authorize unattended scanning. An actual standing background grant over recent objects is a distinct delegation with its own approval and lifetime.
 
 ## Composition requires all of the relevant rights
 

@@ -1,6 +1,6 @@
 # Archive
 
-Historical reviews moved here on 2026-10-15, after [note 61](../SPEC.md) brought the current design into one place. Nothing here is deleted or withdrawn; these reviews describe earlier states of the project. Deferred proposals stay in `proposals/` for now. Links into and out of these notes still work, and git history follows each file.
+Historical reviews moved here on 2026-10-15, after [note 61](../SPEC.md) brought the current design into one place. Nothing here is deleted or withdrawn; these reviews describe earlier states of the project. On 2026-10-21, 23 proposal packets were also filed in [proposals/](proposals/README.md); 15 unresolved/deferred packets remain under [docs/proposals](../docs/proposals/README.md). The suitability review records what fits the current Purser/Bosun direction. Filing does not change a decision or prove implementation of every mechanism. Links into and out of these notes still work, and git history follows each file.
 
 **Historical reviews.** Assessments of earlier states of the project. Their conclusions are folded into note 61.
 

@@ -1,8 +1,11 @@
 # 16. Authority matrix
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D4). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D4. Owner-only boundary adopted; the full OS action matrix is not a gateway implementation claim.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-Drafted 2026-10-02. This note proposes an answer to threat-model gap G1: which requests an operator may approve, and which need the owner. It covers all eight group A actions from [note 04](../design/04-requests-leases-reversibility.md), plus the related requests introduced in [note 12](../design/12-apps.md).
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D4). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+Drafted 2026-10-02. This note proposes an answer to threat-model gap G1: which requests an operator may approve, and which need the owner. It covers all eight group A actions from [note 04](../../docs/design/04-requests-leases-reversibility.md), plus the related requests introduced in [note 12](../../docs/design/12-apps.md).
 
 **Status: partly Decided.** Matt accepted the owner-only boundary below on 2026-10-02. All other new approval conditions and mechanisms remain **Proposed**. The accepted boundary narrows the earlier owner-or-operator request rule.
 
@@ -14,11 +17,11 @@ Drafted 2026-10-02. This note proposes an answer to threat-model gap G1: which r
 
 ## Existing decisions this draft preserves
 
-- **Decided:** group A actions need a request. An agent may prepare one but cannot complete it; a human confirms through the trusted path ([notes 04](../design/04-requests-leases-reversibility.md) and [05](../design/05-agents-and-provenance.md)).
-- **Decided:** on a personal machine an irreversible request becomes a confirmation with fresh authentication ([note 02](../design/02-principals.md)).
-- **Decided:** user space requires notice; human interface objects require the user's grant as well as the owner's permission ([notes 02](../design/02-principals.md) and [12](../design/12-apps.md)).
-- **Decided:** using recovery is recorded, replaces the owner's key, and restores authority and data access. The key design remains open ([note 03](../design/03-authority-and-declaration.md)).
-- **Decided:** a kiosk has no user principal or user space, is visibly designated, and changing the designation is a request-list action that does not expose existing user data ([note 12](../design/12-apps.md)).
+- **Decided:** group A actions need a request. An agent may prepare one but cannot complete it; a human confirms through the trusted path ([notes 04](../../docs/design/04-requests-leases-reversibility.md) and [05](../../docs/design/05-agents-and-provenance.md)).
+- **Decided:** on a personal machine an irreversible request becomes a confirmation with fresh authentication ([note 02](../../docs/design/02-principals.md)).
+- **Decided:** user space requires notice; human interface objects require the user's grant as well as the owner's permission ([notes 02](../../docs/design/02-principals.md) and [12](../../docs/design/12-apps.md)).
+- **Decided:** using recovery is recorded, replaces the owner's key, and restores authority and data access. The key design remains open ([note 03](../../docs/design/03-authority-and-declaration.md)).
+- **Decided:** a kiosk has no user principal or user space, is visibly designated, and changing the designation is a request-list action that does not expose existing user data ([note 12](../../docs/design/12-apps.md)).
 
 ## Approval and execution
 
@@ -83,7 +86,7 @@ These are requirements for the proposed policy evaluator, not implemented guaran
 
 Before exceptional audit deletion, retain a minimal authorization record outside the range being removed, stating who approved which deletion. That record must itself have a declared retention rule. This establishes that a deletion was authorized, not the contents of the deleted history. Where an independently held checkpoint exists, reference it; this draft does not require an always-connected external witness.
 
-The owner remains able to authorize loss of evidence or recovery options. The proposed protection is against an operator doing so independently. A compromised core can still suppress evidence; gap G5 and the limits in [note 09](../design/09-audit.md) remain.
+The owner remains able to authorize loss of evidence or recovery options. The proposed protection is against an operator doing so independently. A compromised core can still suppress evidence; gap G5 and the limits in [note 09](../../docs/design/09-audit.md) remain.
 
 Recovery availability depends on the action:
 
@@ -117,4 +120,4 @@ Recovery availability depends on the action:
 
 The session-lifetime proposal is developed separately in [note 17](17-delegation-lifetimes.md). The proposed policy-evaluation contract now uses this matrix to select the approver for a request; its new default choices are explicitly marked.
 
-[Note 29](29-everyday-workflows.md#departed-user-takeover) now specifies a proposed takeover sequence: exact data domain, explicit end of former operational entitlements, new service authority rather than old-user impersonation, and no inherited human-interface consent. Access to the departed person's notice history remains a separate unresolved delivery question.
+[Note 29](../../docs/proposals/29-everyday-workflows.md#departed-user-takeover) now specifies a proposed takeover sequence: exact data domain, explicit end of former operational entitlements, new service authority rather than old-user impersonation, and no inherited human-interface consent. Access to the departed person's notice history remains a separate unresolved delivery question.

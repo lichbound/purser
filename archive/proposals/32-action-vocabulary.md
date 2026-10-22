@@ -1,6 +1,9 @@
 # 32. A small action vocabulary
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Adopted vocabulary principles; actual supported operations are in the gateway protocol.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-02.** A first platform vocabulary for [the evaluator](18-policy-evaluation-contract.md). It names operations and their evidence, not every application feature. The irreversible groups and accepted approval boundaries remain those in notes 04 and 16.
 

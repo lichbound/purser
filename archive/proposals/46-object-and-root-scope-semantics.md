@@ -1,6 +1,9 @@
 # 46. Object identity, versions, and rooted scopes
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Object/version distinctions adopted; the gateway is not a general live-root filesystem implementation.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Clarifies the object handles in [note 19](19-capabilities-and-service-commits.md) and resource predicates in [note 42](42-access-classes-and-composition.md). This chooses conceptual meanings for review, not a filesystem implementation.
 
@@ -58,7 +61,7 @@ A save-new capability binds a chosen destination slot and its expected occupancy
 
 Replacing an existing document requires the appropriate write/publication authority for that object and the expected conflict contract. It need not confer general parent-directory powers. A trusted adapter can translate a legacy temporary-file/rename save pattern into the authorized object operation only if it confines all actual effects.
 
-Current-version write permission also does not imply that silently overwriting intervening edits is correct. The conflict/version contract in [note 36](36-audit-and-selective-undo.md) should protect later work or require a visible resolution. Authority to write and safe concurrency behavior are separate conditions.
+Current-version write permission also does not imply that silently overwriting intervening edits is correct. The conflict/version contract in [note 36](../../docs/proposals/36-audit-and-selective-undo.md) should protect later work or require a visible resolution. Authority to write and safe concurrency behavior are separate conditions.
 
 ## Paper traces
 

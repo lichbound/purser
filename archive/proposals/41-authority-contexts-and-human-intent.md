@@ -1,8 +1,11 @@
 # 41. Authority contexts and what human intent proves
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D10). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D10. Context separation adopted and tested in confined workloads; arbitrary editor plugins are not confined by this document.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-**Proposed — 2026-10-03.** Refines the per-access tool/agent distinction in [note 12](../design/12-apps.md), program identity in [note 35](35-program-identity-and-app-storage.md), and the trusted origin contract in [note 30](30-trusted-input-and-lock.md). It preserves the accepted rules: agents cannot impersonate humans, and ordinary picking grants access without another routine prompt.
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D10). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+**Proposed — 2026-10-03.** Refines the per-access tool/agent distinction in [note 12](../../docs/design/12-apps.md), program identity in [note 35](../../docs/proposals/35-program-identity-and-app-storage.md), and the trusted origin contract in [note 30](../../docs/proposals/30-trusted-input-and-lock.md). It preserves the accepted rules: agents cannot impersonate humans, and ordinary picking grants access without another routine prompt.
 
 The recommendation is to separate delegated tasks from a tool's unrelated manual permissions wherever task isolation is claimed. A signed program identity or an authentic earlier pick cannot, by itself, establish who chose a later effect.
 

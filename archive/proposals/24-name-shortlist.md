@@ -1,6 +1,9 @@
 # 24. Names to try on
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Superseded for current project naming. Purser (D16) and Bosun (D21) name the current projects. No OS shortlist name was selected or trademark clearance established.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — started 2026-10-02; broader screen 2026-10-03.** Matt invited name ideas. Fourth OS remains the working title; no rename is implied by this shortlist.
 

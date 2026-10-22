@@ -42,7 +42,7 @@ The design work then moves from the request flow to classification: what is actu
 
 **Decided** (2026-10-02): ownership changes, owner and recovery key changes, disk-key changes, audit deletion and rollback destruction outside retention, retention-rule changes, trusted-time controls, firmware changes, and kiosk designation require the owner. An operator cannot be delegated approval of these actions. Registered recovery remains a separate route under note 03.
 
-Routine pruning follows the owner-signed retention rule in group B. Changing that rule or deleting outside it requires the owner. The complete approval matrix, including still-proposed operator conditions, is in [note 16](../proposals/16-authority-matrix.md).
+Routine pruning follows the owner-signed retention rule in group B. Changing that rule or deleting outside it requires the owner. The complete approval matrix, including still-proposed operator conditions, is in [note 16](../../archive/proposals/16-authority-matrix.md).
 
 Rules that follow:
 
@@ -196,7 +196,7 @@ A lease that has produced user data and reaches expiry without review is held. S
 | Updates | Still applied, from the same signed source. An unpatched app is worse than an unreviewed one. |
 | Visibility | The user sees that it is pending review. The operator, then the owner, are reminded on a schedule. |
 
-**Decided clarification** (2026-10-02, Matt): preserve the app and its data while allowing background authority to expire. A held lease does not renew a delegation. The rationale and examples are in [note 17](../proposals/17-delegation-lifetimes.md).
+**Decided clarification** (2026-10-02, Matt): preserve the app and its data while allowing background authority to expire. A held lease does not renew a delegation. The rationale and examples are in [note 17](../../archive/proposals/17-delegation-lifetimes.md).
 
 Ending a held lease takes a decision:
 
@@ -213,7 +213,7 @@ The owner can also set a rule that ratifies a category on silence, for example "
 - A revert or a decline takes effect when the session ends, with notice beforehand. It does not pull an app out from under someone using it.
 - An update to an app that is under a lease joins the same lease. It does not extend it.
 
-**Proposed operational precision:** record a `revert pending` state when an unreviewed lease reaches its deadline without user data but removal awaits the session boundary. If user data is written before that automatic removal, promote the lease to held before reverting. Neither pending removal nor ratification rewrites an old background grant's expiry. An explicit decline still removes the app at its authorized boundary while retaining data. [Note 39](../proposals/39-authority-state-transitions.md) separates these installed-state transitions from working authority and specifies separate issuance under any prior post-ratification rule.
+**Proposed operational precision:** record a `revert pending` state when an unreviewed lease reaches its deadline without user data but removal awaits the session boundary. If user data is written before that automatic removal, promote the lease to held before reverting. Neither pending removal nor ratification rewrites an old background grant's expiry. An explicit decline still removes the app at its authorized boundary while retaining data. [Note 39](../../archive/proposals/39-authority-state-transitions.md) separates these installed-state transitions from working authority and specifies separate issuance under any prior post-ratification rule.
 
 #### What this costs
 

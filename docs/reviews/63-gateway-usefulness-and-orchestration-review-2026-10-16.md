@@ -1,6 +1,6 @@
 # 63. Purser gateway and Bosun orchestration review
 
-**2026-10-16. Review requested by Matt.** Matt subsequently named the planned orchestration service **Bosun** (D21) and selected the remote report workflow as its first implementation target (D22). [Note 64](../proposals/64-bosun-capabilities-and-purser-integration.md) develops the plan and interface recommendations. Architectural recommendations remain proposed; no gateway behavior changed. The current specification and decisions remain authoritative.
+**2026-10-16. Review requested by Matt.** Matt subsequently named the planned orchestration service **Bosun** (D21) and selected the remote report workflow as its first implementation target (D22). [Note 64](../../archive/proposals/64-bosun-capabilities-and-purser-integration.md) develops the plan and interface recommendations. Architectural recommendations remain proposed; no gateway behavior changed. The current specification and decisions remain authoritative.
 
 Purser has a coherent core and a credible practical purpose: make delegated software work bounded, revocable, and accountable. Its strongest near-term opportunity is a useful workflow that exercises those properties against real services. The same model could support agent orchestration and, later, authorization for operating-system services.
 
@@ -97,7 +97,7 @@ Usefulness should be measured through completion rate, grant breadth, approval i
 
 **Keep one effect identity across uncertain retries.** Changing the worker or attempt must not manufacture a new operation ID for the same unresolved send. The coordinator needs durable mapping from logical steps to exact effect fingerprints and broker operations. A changed payload is a new candidate effect that requires valid authority, rather than a safe replay of the original.
 
-**Distinguish stopping local authority from stopping remote execution.** Root revocation can prevent future broker-mediated actions. It cannot make a remote worker discard its inputs or prove that an accepted provider job stopped. Status should distinguish local revocation, cancellation requested, cancellation confirmed under a provider contract, completed work, and uncertainty. This follows the existing [remote-work working spec](../proposals/50-local-authority-and-remote-work.md).
+**Distinguish stopping local authority from stopping remote execution.** Root revocation can prevent future broker-mediated actions. It cannot make a remote worker discard its inputs or prove that an accepted provider job stopped. Status should distinguish local revocation, cancellation requested, cancellation confirmed under a provider contract, completed work, and uncertainty. This follows the existing [remote-work working spec](../../archive/proposals/50-local-authority-and-remote-work.md).
 
 **Make cleanup authority narrow and explicit.** A trusted controller may need to query or cancel an already-created job after the worker's grant ends. Any such route should be limited to the same provider, account, and job; bounded in traffic and lifetime; and unable to upload new inputs or create new jobs. The worker must not gain general HTTP access through recovery.
 
@@ -236,5 +236,5 @@ Matt selected the remote report workflow as the first implementation target (D22
 - [Decision log](../decisions.md), especially D1, D7, D9, D11, D18, D19, and D20.
 - [Prior art review](62-prior-art-delegated-authority.md) and [foundation comparison](48-enforcement-foundation-comparison.md).
 - Gateway reports for [remote sessions](../../gateway/reports/gateway-2-remote.md), [display and TLS](../../gateway/reports/gateway-8-display-keys-tls.md), [passkeys](../../gateway/reports/gateway-9-passkey.md), [devices and recovery](../../gateway/reports/gateway-10-devices-recovery.md), [invitations](../../gateway/reports/gateway-12-invitations.md), and [HTTP](../../gateway/reports/gateway-13-http-tool.md).
-- [Local authority and remote work](../proposals/50-local-authority-and-remote-work.md), adopted as working spec; [recurring work](../proposals/45-recurring-work-and-renewal.md) for related lifecycle questions.
+- [Local authority and remote work](../../archive/proposals/50-local-authority-and-remote-work.md), adopted as working spec; [recurring work](../../archive/proposals/45-recurring-work-and-renewal.md) for related lifecycle questions.
 - External primary sources are linked beside the claims they support and were consulted on 2026-10-16. Their protocols and mechanisms are comparisons, not selected dependencies.

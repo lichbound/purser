@@ -19,7 +19,7 @@ Making every app a full agent doesn't fit either. An agent has an expiry and mus
 
 The system can tell these apart mechanically, because it knows whether access came from a person's action on a system surface or from a standing grant.
 
-**Proposed precision:** this identifies the authorization route, not every later computation's semantic motive. A picked file does not prove the person chose each byte written by the tool. A delegated worker must be isolated from unrelated manual permissions if its narrower task scope is to hold. [Note 41](../proposals/41-authority-contexts-and-human-intent.md) develops the execution-context boundary and G14's mixed-authority counterexample.
+**Proposed precision:** this identifies the authorization route, not every later computation's semantic motive. A picked file does not prove the person chose each byte written by the tool. A delegated worker must be isolated from unrelated manual permissions if its narrower task scope is to hold. [Note 41](../../archive/proposals/41-authority-contexts-and-human-intent.md) develops the execution-context boundary and G14's mixed-authority counterexample.
 
 ## Four rules
 
@@ -150,7 +150,7 @@ The risk is that it becomes a loophole: an employer designates every laptop a ki
 
 1. **A kiosk has no user space.** No personal sessions and no persistent user data. A machine cannot be both.
 2. **The designation is visible** to anyone using the machine.
-3. **Changing the designation is a request-list action**, recorded, and switching to kiosk does not expose existing user data. **Decided** (2026-10-02): only the owner may approve the change; see [note 16](../proposals/16-authority-matrix.md).
+3. **Changing the designation is a request-list action**, recorded, and switching to kiosk does not expose existing user data. **Decided** (2026-10-02): only the owner may approve the change; see [note 16](../../archive/proposals/16-authority-matrix.md).
 
 This revises note 04, which called a kiosk just the far end of the owner's dial. It is now a designation with its own meaning.
 
@@ -161,9 +161,9 @@ This revises note 04, which called a kiosk just the far end of the owner's dial.
 
 ## Open
 
-[Note 19](../proposals/19-capabilities-and-service-commits.md) proposes explicit picker operations, object identity, link behavior, replacement handling, and scoped transfers. [Note 18](../proposals/18-policy-evaluation-contract.md) recommends fresh authentication for broad-grant approval. Kept-access lifetime and the precise narrow/broad boundary remain open.
+[Note 19](../../archive/proposals/19-capabilities-and-service-commits.md) proposes explicit picker operations, object identity, link behavior, replacement handling, and scoped transfers. [Note 18](../../archive/proposals/18-policy-evaluation-contract.md) recommends fresh authentication for broad-grant approval. Kept-access lifetime and the precise narrow/broad boundary remain open.
 
-[Note 42](../proposals/42-access-classes-and-composition.md) now recommends a mechanical boundary based on the authorization route and resource domain. A picked large folder can grant powerful session access; a small standing read outside the app's own domain is still broad. These refinements remain proposed.
+[Note 42](../../archive/proposals/42-access-classes-and-composition.md) now recommends a mechanical boundary based on the authorization route and resource domain. A picked large folder can grant powerful session access; a small standing read outside the app's own domain is still broad. These refinements remain proposed.
 
 - What does notice look like in practice, so that it is seen and not just available?
 - Is location a human interface object?

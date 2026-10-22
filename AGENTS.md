@@ -36,7 +36,7 @@ SPEC.md            the current specification: authority model, gateway, evidence
 AGENTS.md          this file
 docs/decisions.md  every decision, dated, with explicit amendments
 docs/              numbered design notes, proposals, and reviews (background)
-archive/           historical reviews only
+archive/           historical reviews and filed proposal packets (see archive/README.md)
 gateway/
   purser/          the package
     broker.py        all authority checks, the commit path, approvals, people, invitations, HTTP

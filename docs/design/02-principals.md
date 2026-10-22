@@ -84,7 +84,7 @@ The reason is different, though. On a managed machine a request protects the own
 
 **Decided:** When the owner's declaration forbids something the user needs, the user makes a request. The owner or the operator must grant it, subject to the owner-only boundary below.
 
-**Decided** (2026-10-02): ownership, keys, exceptional audit or rollback deletion, retention changes, trusted time, firmware, and kiosk designation require the owner. Operators cannot be delegated approval of those actions. The detailed matrix and remaining proposed operator rules are in [note 16](../proposals/16-authority-matrix.md).
+**Decided** (2026-10-02): ownership, keys, exceptional audit or rollback deletion, retention changes, trusted time, firmware, and kiosk designation require the owner. Operators cannot be delegated approval of those actions. The detailed matrix and remaining proposed operator rules are in [note 16](../../archive/proposals/16-authority-matrix.md).
 
 Note 04 covers the problems with applying that rule to everything, and the proposed refinement.
 
@@ -92,7 +92,7 @@ Note 04 covers the problems with applying that rule to everything, and the propo
 
 [Note 53](../proposals/53-delegation-graphs-and-ratifier-independence.md) proposes multiple independent operator grants, bounded immutable delegation graphs, and a common-agent-ancestor test for ratifier independence. Those answers remain proposed; supplier trust remains separate from runtime role assignment.
 
-- Operator approval outside a pre-approved envelope: the recommended answer is no, as specified in [note 18](../proposals/18-policy-evaluation-contract.md). It remains proposed.
+- Operator approval outside a pre-approved envelope: the recommended answer is no, as specified in [note 18](../../archive/proposals/18-policy-evaluation-contract.md). It remains proposed.
 - Can there be more than one operator on a machine, and how do their grants interact?
 - Can an agent delegate to another agent? If so, the sub-agent's scope should never exceed its parent's. Is depth limited?
 - Is "vendor" (whoever ships the base system) a fifth principal, or just an operator the owner chose to trust?

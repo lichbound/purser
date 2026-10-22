@@ -1,5 +1,7 @@
 # 53. Delegation graphs and independent ratifiers
 
+> **Suitability review 2026-10-21:** Partial principles; ratifier extension outside current scope. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** This packet gives a concrete answer to the remaining principal-graph questions in note 02. The accepted narrowing, cascading-loss, owner-only, and ratification rules remain in force. The additional common-agent-ancestor condition below is a recommendation, not a new accepted invariant.

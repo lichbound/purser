@@ -44,9 +44,9 @@ Deferring these mechanisms does not waive the accepted owner, data, or consent r
 
 These are concept decisions and evidence questions. They do not authorize a build or select a kernel.
 
-[Note 38](../../docs/proposals/38-complete-service-transaction.md) now instantiates the first question as a complete paper transaction. Its logical authority inventory and failure behavior are specified; concrete peer binding, isolation, durability, and encoding are still unselected.
+[Note 38](../proposals/38-complete-service-transaction.md) now instantiates the first question as a complete paper transaction. Its logical authority inventory and failure behavior are specified; concrete peer binding, isolation, durability, and encoding are still unselected.
 
-Notes [39](../../docs/proposals/39-authority-state-transitions.md) and [40](../../docs/proposals/40-crash-and-consumption-contract.md) now tighten transitions and interruption outcomes. [Note 41](../../docs/proposals/41-authority-contexts-and-human-intent.md) adds G14: a delegated worker in a broader tool must be isolated from that tool's unrelated genuine permissions. The narrowed service claim already requires this separation between callers; a general mixed-app claim needs additional evidence.
+Notes [39](../proposals/39-authority-state-transitions.md) and [40](../proposals/40-crash-and-consumption-contract.md) now tighten transitions and interruption outcomes. [Note 41](../proposals/41-authority-contexts-and-human-intent.md) adds G14: a delegated worker in a broader tool must be isolated from that tool's unrelated genuine permissions. The narrowed service claim already requires this separation between callers; a general mixed-app claim needs additional evidence.
 
 ## Where those five questions now stand
 
@@ -58,7 +58,7 @@ Notes [39](../../docs/proposals/39-authority-state-transitions.md) and [40](../.
 | Persistent private output | Notes 28, 52, and 55 cover stores, human interfaces, and archival/restore routes. The walkthrough recommends this as a longer-term boundary while keeping the first service experiment smaller. | This recommendation is unaccepted; route closure, compatible viewing, accessibility, recovery coverage, and actual usability remain untested |
 | Host foundation | [Note 48](../../docs/reviews/48-enforcement-foundation-comparison.md) compares source-backed host containment and capability primitives. | No foundation is selected. Its platform ingredients have not been configured or tested for this contract |
 
-The renewed pass also made two limits more explicit. [Note 50](../../docs/proposals/50-local-authority-and-remote-work.md) separates enforceable local stop from a provider's cancellation claim. [Note 25](../../docs/proposals/25-updates-and-rollback.md#what-counts-as-an-ordinary-update) keeps boot-chain changes on the owner-only path and leaves the resulting confirmation frequency open.
+The renewed pass also made two limits more explicit. [Note 50](../proposals/50-local-authority-and-remote-work.md) separates enforceable local stop from a provider's cancellation claim. [Note 25](../../docs/proposals/25-updates-and-rollback.md#what-counts-as-an-ordinary-update) keeps boot-chain changes on the owner-only path and leaves the resulting confirmation frequency open.
 
 [Note 53](../../docs/proposals/53-delegation-graphs-and-ratifier-independence.md) now proposes graph/admission limits and excluding sibling ratifiers under a common agent ancestor. [Note 54](../../docs/proposals/54-sessions-and-resume.md) proposes session isolation and checks before restored workers regain effect routes. Neither supplies implementation evidence or changes the accepted rules by itself.
 
@@ -76,6 +76,6 @@ Do not abandon it merely because the ingredients have prior art. A coherent inte
 
 ## Reading path and working name
 
-Start with [the concept assessment](21-concept-assessment.md), [the evidence map](../../docs/proposals/34-enforcement-and-evidence-map.md), [the service brief](../../docs/proposals/20-service-prototype-brief.md), and [the everyday tasks](../../docs/proposals/29-everyday-workflows.md). Consult the longer packets for a specific boundary.
+Start with [the concept assessment](21-concept-assessment.md), [the evidence map](../proposals/34-enforcement-and-evidence-map.md), [the service brief](../proposals/20-service-prototype-brief.md), and [the everyday tasks](../../docs/proposals/29-everyday-workflows.md). Consult the longer packets for a specific boundary.
 
-**Bracken** remains an aesthetic favorite with a known software collision; **Ternstead** is a new candidate to explore. The broader screen now sets Kith aside and treats Stillpoint as inspiration. [Note 24](../../docs/proposals/24-name-shortlist.md) records the evidence and its limits. Fourth OS remains the project name until Matt chooses otherwise.
+**Bracken** remains an aesthetic favorite with a known software collision; **Ternstead** is a new candidate to explore. The broader screen now sets Kith aside and treats Stillpoint as inspiration. [Note 24](../proposals/24-name-shortlist.md) records the evidence and its limits. Fourth OS remains the project name until Matt chooses otherwise.

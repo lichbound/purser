@@ -4,12 +4,13 @@
 
 A purser is a ship's officer who keeps the accounts and pays out only what's authorized. That's the job here.
 
-**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal; the shared [status register](STATUS.md) tracks current implementation and remaining integration.
+**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. [Note 64](archive/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal; the shared [status register](STATUS.md) tracks current implementation and remaining integration.
 
 ## Continue here
 
 > **Handoff — replace this block each session; don't append.**
 >
+> - **Proposal filing (2026-10-21):** all 38 packets reviewed; 23 archived and 15 assessed for current fit. [Disposition/recommendations](docs/proposals/README.md), [filing report](gateway/reports/proposal-review-2026-10-21.md). Original decisions and unresolved extensions remain explicit.
 > - **Source state (2026-10-21):** [gateway step 39](gateway/reports/gateway-39-client-onboarding.md) implements W03: MCP request/status/adopt tools, private durable task state and original-authority retry bindings. Gateway schema remains 6; no new gateway wire operation. Final validation is recorded in the report and [shared register](STATUS.md).
 > - **Fresh clients:** the person's helper prepares an exact signed invitation root and invites with zero operations. The client enrolls through the existing exchange, requests its real scope and explicitly adopts only after the person's signature. [Setup](gateway/device/README.md#inviting-a-client-without-effect-authority).
 > - **State continuity:** retain the identity, per-task access JSON and lock file. Existing effects/approvals keep their original authority after adoption and restart. No fallback or automatic renewal. Older stateless clients and lost enrollment replies need inspection; X02 remains open.

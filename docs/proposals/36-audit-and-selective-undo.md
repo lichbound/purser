@@ -1,5 +1,7 @@
 # 36. Audit integrity and selective undo
 
+> **Suitability review 2026-10-21:** Partial fit: scoped evidence and explicit restoration. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-02.** Refines [note 09](../design/09-audit.md), attribution in notes 18 and 19, and the decided ability to group a delegation's local changes. No storage format or cryptographic log scheme is selected.

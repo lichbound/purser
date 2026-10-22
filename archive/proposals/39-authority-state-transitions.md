@@ -1,6 +1,9 @@
 # 39. Authority state transitions
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Adopted authority transitions; OS installation-lease mechanics are not implied by gateway grant state.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Makes the lifetimes in notes 17 to 19 explicit. A state label is not permission: the evaluator still derives current eligibility from protected facts at each relevant operation.
 

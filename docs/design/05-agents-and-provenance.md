@@ -107,7 +107,7 @@ Why not simply allow it: a change could then be made, kept, and eventually made 
 
 **Proposed.** The mechanism is capability-based security: a process holds unforgeable handles to specific resources, and holding the handle is the permission.
 
-**Proposed runtime precision:** holding a handle supplies an authority path, not an exemption from its current expiry, revocation, recipient-context, and policy checks. [Note 19](../proposals/19-capabilities-and-service-commits.md) specifies those checks; [note 41](../proposals/41-authority-contexts-and-human-intent.md) prevents a narrow task from borrowing an unrelated tool context's genuine handles.
+**Proposed runtime precision:** holding a handle supplies an authority path, not an exemption from its current expiry, revocation, recipient-context, and policy checks. [Note 19](../../archive/proposals/19-capabilities-and-service-commits.md) specifies those checks; [note 41](../../archive/proposals/41-authority-contexts-and-human-intent.md) prevents a narrow task from borrowing an unrelated tool context's genuine handles.
 
 Contrast with the account model, where a process runs as an identity and can touch anything that identity can touch.
 
@@ -181,7 +181,7 @@ The things the design must trust are now: the system core (handles, and attachin
 
 ## Open
 
-The proposed evaluator, service protocol, and prototype brief are in [notes 18](../proposals/18-policy-evaluation-contract.md), [19](../proposals/19-capabilities-and-service-commits.md), and [20](../proposals/20-service-prototype-brief.md). They specify caller propagation, shared limits, and checks before commit; those requirements are not yet implementation evidence.
+The proposed evaluator, service protocol, and prototype brief are in [notes 18](../../archive/proposals/18-policy-evaluation-contract.md), [19](../../archive/proposals/19-capabilities-and-service-commits.md), and [20](../../archive/proposals/20-service-prototype-brief.md). They specify caller propagation, shared limits, and checks before commit; those requirements are not yet implementation evidence.
 
 - Can an agent hold a lease, so that its reversible changes revert unless ratified like a person's?
 - For each invariant: which trusted component enforces it, and what happens if that component is compromised? (Raised in note 10.)

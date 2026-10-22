@@ -1,6 +1,6 @@
 # 58. Test plan — putting the first claim into practice
 
-**Plan, 2026-10-04.** This describes what testing the accepted decisions looks like in practice. Building anything is still Matt's call. The plan turns [note 20](../proposals/20-service-prototype-brief.md)'s brief into an environment, components, phases, and exit criteria.
+**Plan, 2026-10-04.** This describes what testing the accepted decisions looks like in practice. Building anything is still Matt's call. The plan turns [note 20](../../archive/proposals/20-service-prototype-brief.md)'s brief into an environment, components, phases, and exit criteria.
 
 ## What is being tested
 

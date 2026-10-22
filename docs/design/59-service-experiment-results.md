@@ -8,7 +8,7 @@ The D2 claim, from [note 37](../../archive/reviews/37-research-focus-2026-10-03.
 
 > A confined hostile caller and worker cannot make a mediated service read or publish an unauthorized system object, substitute another caller's authority, or dispatch more than the current shared policy budget permits.
 
-Using [note 34](../proposals/34-enforcement-and-evidence-map.md)'s labels, this claim has moved from **Specified** to **Enforced in a bounded experiment**. The bounds:
+Using [note 34](../../archive/proposals/34-enforcement-and-evidence-map.md)'s labels, this claim has moved from **Specified** to **Enforced in a bounded experiment**. The bounds:
 
 | Bound | In this experiment |
 |---|---|
@@ -19,7 +19,7 @@ Using [note 34](../proposals/34-enforcement-and-evidence-map.md)'s labels, this 
 | Faults | Pauses at six points, forced races, revocation, expiry, and SIGKILL with restart |
 | Not included | Real services, true parallelism, power loss, remote agents, a human interface |
 
-All nine tests from [note 20](../proposals/20-service-prototype-brief.md) have results. T1, T2, T3, T4, T7, T8, and T9 pass. T5 and T6 pass in part, for reasons given in the phase 4 report. Each protection has a vulnerable build that switches it off, and every attack got through on its vulnerable build, so the tests can see the failures they guard against. Seventeen bugs planted across the broker, server, and recovery logic were each caught. One, taking identity from a frame field, was caught only after strict parsing was also removed, because strict parsing blocks it by itself.
+All nine tests from [note 20](../../archive/proposals/20-service-prototype-brief.md) have results. T1, T2, T3, T4, T7, T8, and T9 pass. T5 and T6 pass in part, for reasons given in the phase 4 report. Each protection has a vulnerable build that switches it off, and every attack got through on its vulnerable build, so the tests can see the failures they guard against. Seventeen bugs planted across the broker, server, and recovery logic were each caught. One, taking identity from a frame field, was caught only after strict parsing was also removed, because strict parsing blocks it by itself.
 
 ## What the evidence rests on
 
@@ -73,7 +73,7 @@ The prototype maps onto it directly:
 
 **What the gateway needs that the prototype doesn't have.** Roughly in order of risk:
 
-1. **Tool vocabulary and request normalization.** Each tool's arguments must be interpreted one way, the same way at approval and at execution ([note 49](../proposals/49-normalization-and-request-substitution.md)). "Recipient" in an email tool and "payee" in a payment tool are each that tool's semantics. Note 49 is a deferred working spec; this is where it comes back.
+1. **Tool vocabulary and request normalization.** Each tool's arguments must be interpreted one way, the same way at approval and at execution ([note 49](../../archive/proposals/49-normalization-and-request-substitution.md)). "Recipient" in an email tool and "payee" in a payment tool are each that tool's semantics. Note 49 is a deferred working spec; this is where it comes back.
 2. **Identity for remote agents.** The prototype's identity came from socket pairs on one machine. Agents often run elsewhere, so a gateway needs proof of possession bound to each task session. A plain bearer token would bring back exactly the stolen-handle attack T1 shows is closed today. This is where the attenuated-credential prior art (Macaroons, Biscuit, UCAN) matters most.
 3. **A real tool adapter.** Phase 4 recommended a real service. For the gateway, that's a first tool adapter with its own logic.
 4. **A human release step.** Note 44 recommends approving one exact result for one exact recipient, for actions outside a task's standing grant. A gateway needs some form of this.

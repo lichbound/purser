@@ -85,6 +85,15 @@ Requests for a new gateway contract remain proposals until Matt accepts them.
 | X06 | Durable gateway timestamps/source semantics and read accounting ([slice 7](Orchestrator/reports/slice-7.md#requests-to-purser)) | Open; Bosun reports host observations and partial/unavailable usage rather than inventing exact service totals | Gateway; explicit clock/uncertainty and scoped accounting contracts, then Bosun consumption |
 | X07 | Wire/export compatibility and upgrade policy ([slice 9](Orchestrator/reports/slice-9.md#requests-to-purser)) | Protocol 1/features and storage-version refusal exist; a consolidated supported upgrade/rollback policy remains open | Gateway/Bosun; documented compatibility and refusal tests across supported releases; storage schema stays separate |
 
+## Proposal disposition
+
+The [2026-10-21 review](docs/proposals/README.md) accounts for all 38 proposal
+packets: 23 filed in the archive and 15 retained with a suitability assessment.
+This is document organization, not new policy or acceptance of deferred work.
+Locker recovery/backup and service upgrade compatibility map to W04/W06/X07;
+Bosun signed-service integration remains W05. Mixed historical notes retain
+their unimplemented/unaccepted extensions explicitly. The [filing report](gateway/reports/proposal-review-2026-10-21.md) records preservation and link checks.
+
 ## Maintaining this register
 
 - Update the affected row when implementation, review, hardware evidence or

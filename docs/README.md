@@ -7,11 +7,11 @@ The historical design packet has a short reading path. For current implementatio
 For a first look, read [the short concept walkthrough](../archive/reviews/43-concept-walkthrough.md). It explains the intended desktop experience and its remaining limits without requiring the authority vocabulary.
 
 1. [Research focus](../archive/reviews/37-research-focus-2026-10-03.md): the manageable claim, deferred boundaries, and next conceptual questions. [The concept assessment](../archive/reviews/21-concept-assessment.md) explains why the direction is promising.
-2. [Evaluator](proposals/18-policy-evaluation-contract.md), [service protocol](proposals/19-capabilities-and-service-commits.md), and [experiment brief](proposals/20-service-prototype-brief.md): the central authority contract and nine baseline acceptance tests.
+2. [Evaluator](../archive/proposals/18-policy-evaluation-contract.md), [service protocol](../archive/proposals/19-capabilities-and-service-commits.md), and [experiment brief](../archive/proposals/20-service-prototype-brief.md): the central authority contract and nine baseline acceptance tests.
 3. [Everyday workflows](proposals/29-everyday-workflows.md): documents, unattended backup, assistant tasks, and review without routine permission queues.
-4. [Enforcement map](proposals/34-enforcement-and-evidence-map.md) and [hostile paper traces](proposals/31-adversarial-paper-traces.md): who must enforce each claim and what would falsify it.
+4. [Enforcement map](../archive/proposals/34-enforcement-and-evidence-map.md) and [hostile paper traces](../archive/proposals/31-adversarial-paper-traces.md): who must enforce each claim and what would falsify it.
 5. [Decision log and open questions](decisions.md): accepted choices and the proposed boundaries still needing a decision or evidence.
-6. [Name shortlist](proposals/24-name-shortlist.md): Bracken and Ternstead, with the broader collision screen; Fourth OS remains the working title.
+6. Historical [name shortlist](../archive/proposals/24-name-shortlist.md): superseded for the current gateway/orchestrator by Purser (D16) and Bosun (D21); no OS name was selected.
 
 On 2026-10-04 Matt resolved that date's pending proposals through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its disposition at that time. Purser and Bosun have since been implemented and tested; current evidence is linked from the status register.
 
@@ -39,7 +39,7 @@ Design choices use these status labels:
 
 Each note's status header, added 2026-10-04, takes precedence over older inline labels within that note. Later dated decisions and the current SPEC take precedence over historical notes.
 
-Decision status is separate from evidence. [Note 34](proposals/34-enforcement-and-evidence-map.md) distinguishes specified, modeled, and enforced claims. The project now includes running prototypes and bounded experimental evidence; accepting a choice does not prove implementation, independent review, hardware behavior or deployment.
+Decision status is separate from evidence. [Note 34](../archive/proposals/34-enforcement-and-evidence-map.md) distinguishes specified, modeled, and enforced claims. The project now includes running prototypes and bounded experimental evidence; accepting a choice does not prove implementation, independent review, hardware behavior or deployment.
 
 ## The notes
 
@@ -48,9 +48,13 @@ The numbered notes retain their original identities. Their folders group them by
 | Location | Purpose |
 |---|---|
 | `design/` | Architecture, worked examples, the threat model, and the decision log |
-| `proposals/` | Active design packets, with accepted parts explicitly marked |
+| `proposals/` | 15 unresolved/deferred packets and the [current suitability review](proposals/README.md) |
 | `reviews/` | Current assessments and dated historical reviews |
-| `archive/` | Historical reviews, moved 2026-10-15; see [the archive index](../archive/README.md) |
+| `../archive/` | Historical reviews and 23 filed proposal packets; see [the archive index](../archive/README.md) |
+
+The proposal tables below retain every note number as a subject index. Archived
+links lead to historical inputs; [the disposition review](proposals/README.md)
+distinguishes adopted contracts, implemented scope, remaining plans and deferrals.
 
 ### Architecture and decisions
 
@@ -72,21 +76,21 @@ The numbered notes retain their original identities. Their folders group them by
 | [58-test-plan.md](design/58-test-plan.md) | How to test the first claim: environment, architecture, phases, and the reader-card exercise |
 | [59-service-experiment-results.md](design/59-service-experiment-results.md) | What the prototype established, the decisions against the evidence, and the agent-gateway direction |
 | [61-specification.md](../SPEC.md) | **The current specification in one place:** decisions, authority model, gateway, evidence, limits, open questions |
-| [64-bosun-capabilities-and-purser-integration.md](proposals/64-bosun-capabilities-and-purser-integration.md) | Proposed Bosun plan: remote report workflow, trust boundary, Purser interfaces, remote agents and approvals, recovery, implementation milestones, and adversarial evidence |
+| [64-bosun-capabilities-and-purser-integration.md](../archive/proposals/64-bosun-capabilities-and-purser-integration.md) | Historical Bosun foundation: report workflow now implemented; additional proposed gateway workflow contracts remain unaccepted |
 
 ### Authority, delegation, and sessions
 
 | File | Covers |
 |---|---|
-| [16-authority-matrix.md](proposals/16-authority-matrix.md) | Accepted owner-only boundary; proposed operator conditions and execution protocol |
-| [17-delegation-lifetimes.md](proposals/17-delegation-lifetimes.md) | Accepted held-lease expiry rule; proposed session and standing-entitlement dependencies |
-| [18-policy-evaluation-contract.md](proposals/18-policy-evaluation-contract.md) | Proposed evaluator, core terms, operator limits, and broad-grant authentication |
-| [33-authority-state-and-freshness.md](proposals/33-authority-state-and-freshness.md) | Policy/runtime separation, durable consumption, coherent commits, recovery currentness, and forks |
-| [39-authority-state-transitions.md](proposals/39-authority-state-transitions.md) | Grant invalidation/uncertainty, pending lease removal, ratification issuance, and exact request execution |
-| [41-authority-contexts-and-human-intent.md](proposals/41-authority-contexts-and-human-intent.md) | Narrow tasks inside broader tools, protected execution contexts, deliberate transfers, and limits on human-intent attribution |
-| [42-access-classes-and-composition.md](proposals/42-access-classes-and-composition.md) | Mechanical narrow/broad boundaries, powerful picks, composed resource rights, and forbidden reachable combinations |
-| [45-recurring-work-and-renewal.md](proposals/45-recurring-work-and-renewal.md) | Finite schedule periods, occurrence identity, shared limits, bounded catch-up, renewal, and stop semantics |
-| [51-policy-rules-and-error-semantics.md](proposals/51-policy-rules-and-error-semantics.md) | Protected rule facts, invariant validation, stable issuance bounds, and conservative policy-error integration |
+| [16-authority-matrix.md](../archive/proposals/16-authority-matrix.md) | Accepted owner-only boundary; proposed operator conditions and execution protocol |
+| [17-delegation-lifetimes.md](../archive/proposals/17-delegation-lifetimes.md) | Accepted held-lease expiry rule; proposed session and standing-entitlement dependencies |
+| [18-policy-evaluation-contract.md](../archive/proposals/18-policy-evaluation-contract.md) | Proposed evaluator, core terms, operator limits, and broad-grant authentication |
+| [33-authority-state-and-freshness.md](../archive/proposals/33-authority-state-and-freshness.md) | Policy/runtime separation, durable consumption, coherent commits, recovery currentness, and forks |
+| [39-authority-state-transitions.md](../archive/proposals/39-authority-state-transitions.md) | Grant invalidation/uncertainty, pending lease removal, ratification issuance, and exact request execution |
+| [41-authority-contexts-and-human-intent.md](../archive/proposals/41-authority-contexts-and-human-intent.md) | Narrow tasks inside broader tools, protected execution contexts, deliberate transfers, and limits on human-intent attribution |
+| [42-access-classes-and-composition.md](../archive/proposals/42-access-classes-and-composition.md) | Mechanical narrow/broad boundaries, powerful picks, composed resource rights, and forbidden reachable combinations |
+| [45-recurring-work-and-renewal.md](../archive/proposals/45-recurring-work-and-renewal.md) | Finite schedule periods, occurrence identity, shared limits, bounded catch-up, renewal, and stop semantics |
+| [51-policy-rules-and-error-semantics.md](../archive/proposals/51-policy-rules-and-error-semantics.md) | Protected rule facts, invariant validation, stable issuance bounds, and conservative policy-error integration |
 | [53-delegation-graphs-and-ratifier-independence.md](proposals/53-delegation-graphs-and-ratifier-independence.md) | Multiple operator grants, immutable ancestry, bounded graph checking, cascading loss, and proposed sibling-ratifier exclusion |
 | [54-sessions-and-resume.md](proposals/54-sessions-and-resume.md) | Separate sessions, actual interface consent, suspend/hibernate continuity, resume gating, and retained-key limits |
 
@@ -94,16 +98,16 @@ The numbered notes retain their original identities. Their folders group them by
 
 | File | Covers |
 |---|---|
-| [19-capabilities-and-service-commits.md](proposals/19-capabilities-and-service-commits.md) | Proposed picked objects, service envelope, commit ordering, retries, and shared budgets |
-| [20-service-prototype-brief.md](proposals/20-service-prototype-brief.md) | Proposed experiment with nine acceptance tests and explicit evidence limits |
-| [31-adversarial-paper-traces.md](proposals/31-adversarial-paper-traces.md) | Nine hostile sequences, falsifiers, and refinements to authentication order and aggregate budgets |
-| [32-action-vocabulary.md](proposals/32-action-vocabulary.md) | Explicit operation families, destination precision, service contracts, and consistent terms |
-| [34-enforcement-and-evidence-map.md](proposals/34-enforcement-and-evidence-map.md) | Trusted responsibilities, invariant enforcers, route closure, and evidence labels |
-| [38-complete-service-transaction.md](proposals/38-complete-service-transaction.md) | One full fictional task: authority inventory, partial commits, interruption points, retries, and evidence limits |
-| [40-crash-and-consumption-contract.md](proposals/40-crash-and-consumption-contract.md) | Durable intent, uncertain sends, safe reservation release, deadline checks, and local publication recovery |
-| [46-object-and-root-scope-semantics.md](proposals/46-object-and-root-scope-semantics.md) | Object versus immutable-version access, live-root membership, alias rights, save-new races, and version conflicts |
-| [49-normalization-and-request-substitution.md](proposals/49-normalization-and-request-substitution.md) | Shared effect interpretation, ambiguous fields, copied parameters, exact recipient/version binding, and replay meaning |
-| [50-local-authority-and-remote-work.md](proposals/50-local-authority-and-remote-work.md) | Local versus remote stop, currentness/offline tradeoffs, scoped reconciliation, late results, and outside data limits |
+| [19-capabilities-and-service-commits.md](../archive/proposals/19-capabilities-and-service-commits.md) | Proposed picked objects, service envelope, commit ordering, retries, and shared budgets |
+| [20-service-prototype-brief.md](../archive/proposals/20-service-prototype-brief.md) | Proposed experiment with nine acceptance tests and explicit evidence limits |
+| [31-adversarial-paper-traces.md](../archive/proposals/31-adversarial-paper-traces.md) | Nine hostile sequences, falsifiers, and refinements to authentication order and aggregate budgets |
+| [32-action-vocabulary.md](../archive/proposals/32-action-vocabulary.md) | Explicit operation families, destination precision, service contracts, and consistent terms |
+| [34-enforcement-and-evidence-map.md](../archive/proposals/34-enforcement-and-evidence-map.md) | Trusted responsibilities, invariant enforcers, route closure, and evidence labels |
+| [38-complete-service-transaction.md](../archive/proposals/38-complete-service-transaction.md) | One full fictional task: authority inventory, partial commits, interruption points, retries, and evidence limits |
+| [40-crash-and-consumption-contract.md](../archive/proposals/40-crash-and-consumption-contract.md) | Durable intent, uncertain sends, safe reservation release, deadline checks, and local publication recovery |
+| [46-object-and-root-scope-semantics.md](../archive/proposals/46-object-and-root-scope-semantics.md) | Object versus immutable-version access, live-root membership, alias rights, save-new races, and version conflicts |
+| [49-normalization-and-request-substitution.md](../archive/proposals/49-normalization-and-request-substitution.md) | Shared effect interpretation, ambiguous fields, copied parameters, exact recipient/version binding, and replay meaning |
+| [50-local-authority-and-remote-work.md](../archive/proposals/50-local-authority-and-remote-work.md) | Local versus remote stop, currentness/offline tradeoffs, scoped reconciliation, late results, and outside data limits |
 
 ### Persistent private-output proposals
 
@@ -120,7 +124,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | File | Covers |
 |---|---|
 | [22-keys-and-recovery.md](proposals/22-keys-and-recovery.md) | Separate authority/data keys, recovery routes, background exposure, and limits on offline audit and delay |
-| [23-trusted-time.md](proposals/23-trusted-time.md) | Elapsed deadlines, uncertain time, unaffected work, and anti-rollback requirements |
+| [23-trusted-time.md](../archive/proposals/23-trusted-time.md) | Elapsed deadlines, uncertain time, unaffected work, and anti-rollback requirements |
 | [25-updates-and-rollback.md](proposals/25-updates-and-rollback.md) | Supply trust, update transactions, app identity, and rollback without reviving authority |
 | [26-storage-pressure-and-backup.md](proposals/26-storage-pressure-and-backup.md) | Allocation budgets, protected reserves, cache limits, retention, and readable backup |
 | [27-compatibility-and-escape-routes.md](proposals/27-compatibility-and-escape-routes.md) | Compatibility levels, bridge ledger, confined developer work, and explicit escapes |
@@ -135,7 +139,7 @@ These extend the current-access claim and remain outside the baseline service ex
 |---|---|
 | [29-everyday-workflows.md](proposals/29-everyday-workflows.md) | Documents, backup, assistant tasks, held apps, support, and review queues |
 | [44-paper-workflow-review.md](proposals/44-paper-workflow-review.md) | Three reader cards and a separate answer key for background authority, retained results, and uncertain sends |
-| [24-name-shortlist.md](proposals/24-name-shortlist.md) | Name recommendations, tradeoffs, and broader collision checks |
+| [24-name-shortlist.md](../archive/proposals/24-name-shortlist.md) | Name recommendations, tradeoffs, and broader collision checks |
 
 ### Reviews and assessments
 

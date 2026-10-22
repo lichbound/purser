@@ -1,8 +1,11 @@
 # 23. Trusted time without a whole-machine lockout
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D7). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D7. Elapsed-time safeguards exist; a trusted time source and hardware continuity remain W08.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-**Proposed — 2026-10-02.** A contract for expiry, session age, waiting periods, and rollback. It refines G6 in [the threat model](../design/13-threat-model.md) and the uncertainty rule in [the evaluator](18-policy-evaluation-contract.md). No clock implementation has been chosen.
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D7). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+**Proposed — 2026-10-02.** A contract for expiry, session age, waiting periods, and rollback. It refines G6 in [the threat model](../../docs/design/13-threat-model.md) and the uncertainty rule in [the evaluator](18-policy-evaluation-contract.md). No clock implementation has been chosen.
 
 ## Three different things called time
 
@@ -34,7 +37,7 @@ A boot-local grant cannot be replayed after restart. If its elapsed source misse
 
 Fresh authentication may establish a new session or new boot-local authority where current policy independently permits it. That is not repair of the old deadline, revival of a revoked grant, or proof that a spent calendar-window allowance is fresh. Record the new authority basis and any additional allowance explicitly.
 
-Whether sleep and hibernate keep a session open is still **Open** in [note 08](../design/08-sessions.md). Whichever session policy is selected, it cannot make an unmeasured absence disappear from a maximum-age condition.
+Whether sleep and hibernate keep a session open is still **Open** in [note 08](../../docs/design/08-sessions.md). Whichever session policy is selected, it cannot make an unmeasured absence disappear from a maximum-age condition.
 
 ## A clock can be uncertain without being false
 

@@ -1,5 +1,7 @@
 # 30. Trusted input, confirmations, and lock
 
+> **Suitability review 2026-10-21:** Partial fit: exact approval display and input. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-02.** Develops G2 and G4 in [the threat model](../design/13-threat-model.md). It preserves the decided session rule: lock keeps the session open and running work may continue; logout and shutdown end it. Concrete secure-input and hardware mechanisms remain unselected.

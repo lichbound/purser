@@ -1,8 +1,11 @@
 # 18. Policy evaluation contract
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D4, D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D4/D5. Evaluation principles adopted; SPEC and the gateway protocol describe the implemented subset.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-Drafted 2026-10-02. **Proposed**, built on the decided authority boundary in [note 16](16-authority-matrix.md), the held-lease rule in [note 17](17-delegation-lifetimes.md), and service rules S1 to S7 in [note 05](../design/05-agents-and-provenance.md).
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D4, D5). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+Drafted 2026-10-02. **Proposed**, built on the decided authority boundary in [note 16](16-authority-matrix.md), the held-lease rule in [note 17](17-delegation-lifetimes.md), and service rules S1 to S7 in [note 05](../../docs/design/05-agents-and-provenance.md).
 
 This is the common contract for deciding whether an action may run. The recommendation is four outcomes, with authority and lease effects recorded separately. An agent's write on a managed machine can both use a delegation and create a lease; those are not competing answers.
 
@@ -115,6 +118,6 @@ These are expected outcomes for a future implementation, not executed security t
 
 The cryptographic identity and receipt formats, trusted-time evidence, recovery ceremony, and full action taxonomy remain open. This contract specifies their required behavior without claiming they exist. The system core and any service enforcing its own finer vocabulary remain trusted as described in note 13.
 
-[Note 28](28-retained-output-restrictions.md) exposes a further limit: the simultaneous-grant invariant does not constrain all later disclosure of copied private data. A stronger contract would add a system-supplied persistent output restriction to the attempt and intersect it with current grants at every relevant transfer or dispatch. That extension is proposed and unproven; the present evaluator must not be presented as complete information-flow enforcement.
+[Note 28](../../docs/proposals/28-retained-output-restrictions.md) exposes a further limit: the simultaneous-grant invariant does not constrain all later disclosure of copied private data. A stronger contract would add a system-supplied persistent output restriction to the attempt and intersect it with current grants at every relevant transfer or dispatch. That extension is proposed and unproven; the present evaluator must not be presented as complete information-flow enforcement.
 
 In particular, owner/user consent restrictions hold only while that trusted enforcement base holds. An owner who replaces the core or firmware can potentially replace its checks. The new G8 in note 13 makes that limit explicit; a policy evaluator cannot enforce a promise against whoever can replace the evaluator itself.

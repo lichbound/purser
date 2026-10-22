@@ -1,6 +1,6 @@
 # Gateway step 15 report — object views: write scopes and pinned versions
 
-**2026-10-16.** Two gaps [note 64](../../docs/proposals/64-bosun-capabilities-and-purser-integration.md) found, both needed by the report workflow (D22):
+**2026-10-16.** Two gaps [note 64](../../archive/proposals/64-bosun-capabilities-and-purser-integration.md) found, both needed by the report workflow (D22):
 
 - **Read and write covered the same objects.** A grant's operations applied to its whole object set. To let an analyst read its input and write its draft, both objects had to be in one grant with both operations, so the analyst could also rewrite its input. Two separate handles avoided that, but nothing made it the easy path.
 - **Reads took any version.** `obj.read` returned whichever version the caller asked for, or the newest. An analyst meant to work on the input the person commissioned would see later edits instead.

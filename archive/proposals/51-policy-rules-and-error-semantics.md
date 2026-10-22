@@ -1,6 +1,9 @@
 # 51. Policy rules, trusted facts, and evaluation errors
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Conservative protected-rule principles adopted; no general Cedar or other policy engine is selected.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Clarifies what an owner-signed rule may do within [note 18](18-policy-evaluation-contract.md), issuance in [note 33](33-authority-state-and-freshness.md), and finite recurrence in [note 45](45-recurring-work-and-renewal.md). No policy language or engine has been chosen.
 

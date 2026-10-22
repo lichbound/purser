@@ -1,6 +1,6 @@
 # Gateway step 14 report — status.get answered anyone
 
-**2026-10-16.** Checking a claim in [note 64](../../docs/proposals/64-bosun-capabilities-and-purser-integration.md) turned up a real disclosure.
+**2026-10-16.** Checking a claim in [note 64](../../archive/proposals/64-bosun-capabilities-and-purser-integration.md) turned up a real disclosure.
 
 **The bug.** `status.get {"decision": id}` lets a caller reconcile after a lost acknowledgment. The server required some string as a handle but never checked it. It returned every journal entry with that ID. Decision IDs are sequential (`d-0001`, `d-0002`, …) and appear in error replies, so **any connected agent, local or remote, could read the whole journal**:
 

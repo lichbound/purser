@@ -1,6 +1,6 @@
 # Gateway step 17 report — approved effects count against the requester's limits too (D23)
 
-**2026-10-16.** Under D19, an approved send was paid from the approver's budget only. [Note 64](../../docs/proposals/64-bosun-capabilities-and-purser-integration.md) pointed out what follows from that. A worker allowed exactly one send could collect any number of separately approved sends, and its own limit never saw them. For Bosun's report workflow, "deliver once" couldn't be held by the sender's own pool.
+**2026-10-16.** Under D19, an approved send was paid from the approver's budget only. [Note 64](../../archive/proposals/64-bosun-capabilities-and-purser-integration.md) pointed out what follows from that. A worker allowed exactly one send could collect any number of separately approved sends, and its own limit never saw them. For Bosun's report workflow, "deliver once" couldn't be held by the sender's own pool.
 
 ## The change (D23, amending D19)
 

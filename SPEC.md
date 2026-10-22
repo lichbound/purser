@@ -6,7 +6,7 @@
 
 **Purser is an authority gateway for AI agents** (D16). It sits between agents and the tools that act for them. Each agent task gets explicit, bounded, expiring, revocable authority. The gateway performs every effect itself, so that authority survives being handed from one agent or service to another, and every effect can be traced to whoever granted it.
 
-**Bosun** is an implemented agent orchestrator built on Purser as an ordinary, untrusted client (D21). Its first workflow splits inputs, assembles a report, obtains a person's approval and delivers it (D22). It now includes confined local workers, remote workers, scheduling, evidence/metrics and versioned durable state; see [its README](Orchestrator/README.md). [Note 64](docs/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal, and [review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) the earlier assessment. Current integration gaps, review and hardware/deployment evidence are tracked in [STATUS.md](STATUS.md).
+**Bosun** is an implemented agent orchestrator built on Purser as an ordinary, untrusted client (D21). Its first workflow splits inputs, assembles a report, obtains a person's approval and delivers it (D22). It now includes confined local workers, remote workers, scheduling, evidence/metrics and versioned durable state; see [its README](Orchestrator/README.md). [Note 64](archive/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal, and [review 63](docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) the earlier assessment. Current integration gaps, review and hardware/deployment evidence are tracked in [STATUS.md](STATUS.md).
 
 **What it adds** beyond allow-or-deny on each tool call:
 
@@ -242,7 +242,7 @@ The earlier real Bosun runs reported no authority bypass and found timing bugs o
 
 ## 7. Evidence
 
-Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *specified* means written down; *modeled* means a model catches violations; *enforced in a bounded experiment* means hostile processes couldn't get past it, with independent observation and caught vulnerable controls.
+Labels are from [note 34](archive/proposals/34-enforcement-and-evidence-map.md): *specified* means written down; *modeled* means a model catches violations; *enforced in a bounded experiment* means hostile processes couldn't get past it, with independent observation and caught vulnerable controls.
 
 | Claim | Evidence |
 |---|---|
@@ -305,7 +305,7 @@ How the evidence was checked:
 - **In-scope misuse.** Authority can be misused within its scope (D9).
 - **Retained copies.** A task that read private data can keep a copy. Current grants don't control what happens to it later (G12). The private-task compartment that would is research ([note 28](docs/proposals/28-retained-output-restrictions.md)).
 - **A replaced trusted base** removes the consent guarantees (D11, G8).
-- **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](docs/proposals/50-local-authority-and-remote-work.md)).
+- **Remote work.** Stopping a task locally doesn't stop work already sent elsewhere ([note 50](archive/proposals/50-local-authority-and-remote-work.md)).
 - **Crash safety costs availability.** An interrupted send holds its allowance until the receiver answers. For mail, only a copy found in the sending account answers; a provider that drops the evidence copy, or files it out of the configured folder, leaves the send uncertain.
 - **Mail evidence shows acceptance, not delivery.** The copy proves the provider took the message and relayed it to the sender's own mailbox. It says nothing about the other recipients' servers. Each send also leaves a copy in the sender's inbox.
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
@@ -380,8 +380,8 @@ The earlier decisions (the collapse rule and its exceptions, owner-only actions,
 | Leases, requests, reversibility | [04](docs/design/04-requests-leases-reversibility.md) |
 | Agents, provenance, services | [05](docs/design/05-agents-and-provenance.md) |
 | Threat model | [13](docs/design/13-threat-model.md) |
-| Evaluator and service protocol | [18](docs/proposals/18-policy-evaluation-contract.md), [19](docs/proposals/19-capabilities-and-service-commits.md) |
-| Crashes and uncertain effects | [40](docs/proposals/40-crash-and-consumption-contract.md) |
-| Request interpretation | [49](docs/proposals/49-normalization-and-request-substitution.md) |
+| Evaluator and service protocol | [18](archive/proposals/18-policy-evaluation-contract.md), [19](archive/proposals/19-capabilities-and-service-commits.md) |
+| Crashes and uncertain effects | [40](archive/proposals/40-crash-and-consumption-contract.md) |
+| Request interpretation | [49](archive/proposals/49-normalization-and-request-substitution.md) |
 | Test plan and results | [58](docs/design/58-test-plan.md), [59](docs/design/59-service-experiment-results.md) |
 | The prototype | [`prototype/README.md`](gateway/README.md), [`protocol.md`](gateway/protocol.md), and the phase reports |

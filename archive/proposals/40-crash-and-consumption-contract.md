@@ -1,6 +1,9 @@
 # 40. Crashes, uncertain effects, and budget consumption
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Durable intent, held reservations and recovery are implemented for supported effects; provider guarantees remain specific.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Tightens the commit protocol in [note 19](19-capabilities-and-service-commits.md), the authority ledger in [note 33](33-authority-state-and-freshness.md), and the complete task in [note 38](38-complete-service-transaction.md). This is a recovery contract, not a selected journal implementation or a demonstrated durability guarantee.
 
@@ -74,7 +77,7 @@ For versioned local data, the trusted resource manager must recover a consistent
 
 The implementation must define which failures it tolerates. A journal assuming reliable flush ordering cannot claim durability under a device that violates that assumption. Permanent media loss can exceed the recoverable failure model. These limits belong in the evidence claim, not a hidden fallback to unrecorded writes.
 
-Task-wide atomicity is not implied. In note 38, the report can publish locally before the mail send is denied or uncertain. Recovery retains the report and the real send status; it does not rewind independent user edits or call the whole task undone. Selective undo remains a new authorized action under [note 36](36-audit-and-selective-undo.md).
+Task-wide atomicity is not implied. In note 38, the report can publish locally before the mail send is denied or uncertain. Recovery retains the report and the real send status; it does not rewind independent user edits or call the whole task undone. Selective undo remains a new authorized action under [note 36](../../docs/proposals/36-audit-and-selective-undo.md).
 
 ## Journal pressure and recovery itself
 

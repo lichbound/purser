@@ -1,8 +1,11 @@
 # 49. Normalize the effect that will actually execute
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Exact effect interpretation adopted; supported schemas and tests define the actual implementation.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-**Proposed — 2026-10-03.** Refines the normalized attempt in [note 18](18-policy-evaluation-contract.md), service vocabulary in [note 32](32-action-vocabulary.md), and immutable confirmations in [note 30](30-trusted-input-and-lock.md). It does not select a wire format or cryptographic encoding.
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+
+**Proposed — 2026-10-03.** Refines the normalized attempt in [note 18](18-policy-evaluation-contract.md), service vocabulary in [note 32](32-action-vocabulary.md), and immutable confirmations in [note 30](../../docs/proposals/30-trusted-input-and-lock.md). It does not select a wire format or cryptographic encoding.
 
 The recommendation: authorization, trusted presentation, and the final enforcer must use the same defined effect. Signing or hashing a raw payload is insufficient if two components interpret that payload differently.
 

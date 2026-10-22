@@ -1,6 +1,9 @@
 # 34. Which component must enforce each promise?
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Working spec, Batch B. Adopted enforcement/evidence framework; the historical evidence labels describe its original date.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Working spec (Batch B): adopted for the prototype, expected to change. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-02.** A proof-obligation map for the concept. It gives logical responsibilities, not a selected process layout or a claim of formal verification. New components should earn their place by enforcing a named property.
 
@@ -34,7 +37,7 @@ These responsibilities may share an implementation if that reduces complexity wi
 
 Item 8 summarizes the later decided ratification distinction rather than adding a new absolute ban. Owner-enabled independent agent ratification remains a policy choice, confined to reversible changes.
 
-[Note 53](53-delegation-graphs-and-ratifier-independence.md) adds a proposed guard against sibling ratification under a common agent ancestor and bounds graph verification at admission. It does not upgrade structural independence into proof of good judgment.
+[Note 53](../../docs/proposals/53-delegation-graphs-and-ratifier-independence.md) adds a proposed guard against sibling ratification under a common agent ancestor and bounds graph verification at admission. It does not upgrade structural independence into proof of good judgment.
 
 ## Additional promises
 
@@ -51,7 +54,7 @@ Item 8 summarizes the later decided ratification distinction rather than adding 
 
 ## Route closure is part of the proof
 
-The later route packets include [resume and several sessions](54-sessions-and-resume.md), [private human-interface outputs](52-private-output-in-the-human-interface.md), and [private backup/restore](55-private-output-backup-and-restore.md). The latter two belong to the stronger G12 claim. Their appearance in a route inventory is not evidence that they have been closed.
+The later route packets include [resume and several sessions](../../docs/proposals/54-sessions-and-resume.md), [private human-interface outputs](../../docs/proposals/52-private-output-in-the-human-interface.md), and [private backup/restore](../../docs/proposals/55-private-output-backup-and-restore.md). The latter two belong to the stronger G12 claim. Their appearance in a route inventory is not evidence that they have been closed.
 
 For a worker to be confined, enumerate inherited descriptors, filesystem views, process-control rights, shared memory, IPC endpoints, device access, networking, dynamic loading, and helper launch. Denying the intended API while leaving an equivalent raw route available is not confinement.
 

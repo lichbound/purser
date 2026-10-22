@@ -5,7 +5,7 @@
 - its retry got `conflict`/`version`, which is what it would also see if someone else had written;
 - a naive client would then re-read and write again, publishing the same change twice.
 
-[Note 64](../../docs/proposals/64-bosun-capabilities-and-purser-integration.md) named this as a blocker for Bosun's result submission.
+[Note 64](../../archive/proposals/64-bosun-capabilities-and-purser-integration.md) named this as a blocker for Bosun's result submission.
 
 ## What changed
 

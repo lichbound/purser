@@ -1,6 +1,9 @@
 # 19. Capabilities and service commits
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Core accepted (D3); details are Working spec. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted core D3; details Working spec. Live dependencies and commit checks adopted; desktop pickers and namespace operations are not all built.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Core accepted (D3); details are Working spec. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 Drafted 2026-10-02. **Proposed.** This note gives the evaluator in [note 18](18-policy-evaluation-contract.md) a resource and service-call protocol. It develops the decided picking model in note 12 and service rules S1 to S7 in note 05.
 
@@ -129,4 +132,4 @@ These are expected outcomes, not passing implementation tests.
 
 The trusted resource manager, protected channel, atomic publication, and mediated dispatch are requirements for the prototype in [note 20](20-service-prototype-brief.md). They are not supplied by a written envelope. Program identity across updates, the full kept-access protocol, key recovery, and trustworthy time across reboot remain open.
 
-[Note 28](28-retained-output-restrictions.md) proposes a stronger persistent output policy, which would add system-bound domain restrictions to this envelope and every relevant transfer route. Current grant enforcement alone does not establish that property.
+[Note 28](../../docs/proposals/28-retained-output-restrictions.md) proposes a stronger persistent output policy, which would add system-bound domain restrictions to this envelope and every relevant transfer route. Current grant enforcement alone does not establish that property.

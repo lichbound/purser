@@ -1,5 +1,8 @@
 # 66 Running Purser as a service, with panes to watch and steer it
 
+> **Filed in the archive 2026-10-21:** Accepted service plan D28. Service, panes, signed requests and notices have implementation evidence. W02/W05/W06 still track hardware, Bosun adoption and deliberate rollout; original phase numbers are historical.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
 **Status:** decided as **D28**, 2026-10-19. Matt asked for it, to run services as the project grows and to test and observe them in real time. He took every recommendation below except decision 1, where he chose systemd in WSL, and decision 7, where the expense filer follows the report.
 
 ## Where things stand

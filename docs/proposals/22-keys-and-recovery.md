@@ -1,5 +1,7 @@
 # 22. Keys and recovery
 
+> **Suitability review 2026-10-21:** Close fit: narrow to Locker recovery. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Recovery promise accepted (D8); mechanism details deferred. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 Drafted 2026-10-02. **Proposed design**, preserving the decided requirement that recovery restores authority and data access, and that a recovery holder is invited, visible, and revocable. This note defines key roles and recovery behavior; it does not select a cryptographic suite or supply a reviewed protocol.
@@ -86,4 +88,4 @@ Choose the key hierarchy, authenticated envelope format, chip and boot assumptio
 
 This draft exposes two additional gaps for note 13: G9, session key release versus approved unattended data access; and G10, recorded recovery versus offline copies of sufficient recovery secrets.
 
-[Note 33](33-authority-state-and-freshness.md) adds G13's currentness limit. The promise that a revoked registered route is denied assumes a current authority view. An old offline backup on replacement hardware cannot independently prove a later revocation. Recovery suspends old autonomous grants and creates a new local epoch, but globally current ownership requires an additional continuity source if that property is required.
+[Note 33](../../archive/proposals/33-authority-state-and-freshness.md) adds G13's currentness limit. The promise that a revoked registered route is denied assumes a current authority view. An old offline backup on replacement hardware cannot independently prove a later revocation. Recovery suspends old autonomous grants and creates a new local epoch, but globally current ownership requires an additional continuity source if that property is required.

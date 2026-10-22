@@ -1,5 +1,8 @@
 # 64. Bosun capabilities and Purser integration
 
+> **Filed in the archive 2026-10-21:** Historical Bosun foundation; core workload implemented. D21/D22 chose the name and report workload. The proposed Purser workflow validator, signed commissioning manifest, gateway mailbox and cross-funding effect slots were not thereby accepted or implemented. Current integration requests stay in STATUS.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
 **Proposed plan, 2026-10-16. Requested by Matt.** Bosun's name is decided (D21). Its first implementation target is a remote report workflow: split inputs, assemble a report, approve it, and deliver it (D22). Architecture, interfaces, and defaults below are recommendations for Matt's decision. No Bosun implementation or new Purser interface exists yet.
 
 Bosun coordinates delegated work. Purser enforces authority and performs protected effects. The recommended design is a durable Python coordinator using Purser through its wire protocol, with remote workers supported from the first useful workflow. A small set of broker-enforced workflow constraints would preserve the security stance when a worker or the coordinator misbehaves.
@@ -354,7 +357,7 @@ These choices remain proposed. D21 and D22 establish the name and first workload
 
 ## Sources and related notes
 
-- [SPEC.md](../../SPEC.md), [decisions](../decisions.md), and [review 63](../reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md).
+- [SPEC.md](../../SPEC.md), [decisions](../../docs/decisions.md), and [review 63](../../docs/reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md).
 - Current [wire protocol](../../gateway/protocol.md), [broker](../../gateway/purser/broker.py), [server](../../gateway/purser/broker_server.py), and [remote agent client](../../gateway/device/purser_agent.py).
 - [Recurring work](45-recurring-work-and-renewal.md), [crash and consumption](40-crash-and-consumption-contract.md), and [local authority and remote work](50-local-authority-and-remote-work.md). Other deferred notes retain their existing status.
 - [Temporal tasks](https://docs.temporal.io/tasks) supplies a useful comparison for durable scheduling and repeated activity attempts; it is not a selected dependency. Protected effects still need Purser's authority and idempotency contract under any workflow runtime.

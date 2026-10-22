@@ -1,5 +1,7 @@
 # 52. Private task output in the human interface
 
+> **Suitability review 2026-10-21:** Research only: private output across the UI. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 **Proposed — 2026-10-03.** Develops the stronger G12 domain in [note 28](28-retained-output-restrictions.md) through display, capture, clipboard, and accessible text. It is outside the baseline claim of the first service experiment. No compositor, viewer, or transfer enforcement has been implemented.
@@ -10,7 +12,7 @@ The recommendation: private output may be shown to the authorized person through
 
 A private task's output policy should name permitted kinds of recipients, including local presentation to the affected person through the trusted display path. Otherwise "only send to Accountant" would incorrectly imply that the person cannot inspect their own result.
 
-The compatible viewer needs valid object/session access and a context whose output routes meet the task policy. A general app with unrelated unrestricted output is not automatically compatible merely because it can render a file. [Note 41](41-authority-contexts-and-human-intent.md) supplies the separate-context requirement.
+The compatible viewer needs valid object/session access and a context whose output routes meet the task policy. A general app with unrelated unrestricted output is not automatically compatible merely because it can render a file. [Note 41](../../archive/proposals/41-authority-contexts-and-human-intent.md) supplies the separate-context requirement.
 
 The display path delivers information to a human. The system cannot make that person forget it or prevent manual retyping, a photograph, or another physical observation outside its enforcement boundary. This proposal constrains machine routes; it does not claim complete control of human knowledge or every physical/covert channel.
 

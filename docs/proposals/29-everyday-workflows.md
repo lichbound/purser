@@ -1,5 +1,7 @@
 # 29. What the person actually does
 
+> **Suitability review 2026-10-21:** Useful reference: simplify current human flows. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 **Proposed — 2026-10-02.** Paper workflows to test whether the authority model remains usable. They are interaction recommendations, not a built interface. Durations below are examples rather than selected defaults.
 
 ## The interaction rule
@@ -42,7 +44,7 @@ If a grant expires or trusted time becomes uncertain, preserve existing backups 
 
 The owner-signed schedule may instantiate bounded jobs through the deterministic engine. The backup agent does not issue its own grants. Instances share the intended budget window; spawning another run does not reset a transfer allowance. The overall schedule and renewal behavior need an explicit policy, rather than indefinite self-renewal disguised as short jobs.
 
-[Note 45](45-recurring-work-and-renewal.md) now recommends a finite schedule authorization period, bounded catch-up, shared occurrence/policy limits, and a Stop backup action that revokes both current dependent work and future issuance. A separate cancel-one-run control must say that future runs remain enabled.
+[Note 45](../../archive/proposals/45-recurring-work-and-renewal.md) now recommends a finite schedule authorization period, bounded catch-up, shared occurrence/policy limits, and a Stop backup action that revokes both current dependent work and future issuance. A separate cancel-one-run control must say that future runs remain enabled.
 
 ## Ask an assistant to work on invoices
 
@@ -69,7 +71,7 @@ Revoking the task gives a concrete outcome:
 
 Do not say "Everything undone." Show whether a message was sent, cancelled before dispatch, or has an unknown external outcome. Do not retry an unknown send merely to obtain a reassuring green state.
 
-For a cloud-backed task, show local access stopped separately from remote cancellation requested/confirmed/uncertain. [Note 50](50-local-authority-and-remote-work.md) defines the proposed boundary: prior input can remain at the provider, and a late result still needs current import/publication authority.
+For a cloud-backed task, show local access stopped separately from remote cancellation requested/confirmed/uncertain. [Note 50](../../archive/proposals/50-local-authority-and-remote-work.md) defines the proposed boundary: prior input can remain at the provider, and a late result still needs current import/publication authority.
 
 [Note 28](28-retained-output-restrictions.md) proposes retaining destination restrictions on saved task data. Until that mechanism exists, do not claim that ending read access prevents every later disclosure of a retained copy.
 

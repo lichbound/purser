@@ -1,5 +1,7 @@
 # 44. A paper review of three ordinary workflows
 
+> **Suitability review 2026-10-21:** Close fit as an evaluation method. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 **Proposed — 2026-10-03.** A ready-to-use exercise for the usability question in [note 37](../../archive/reviews/37-research-focus-2026-10-03.md). It does not record a user study or claim that anyone understood the interface. The text below is draft product wording; the underlying contracts remain conceptual.
 
 Give the three task cards to a reader before showing the answer key. Ask them to explain the scope and consequences in their own words. Record the actual answer and which wording caused uncertainty; do not coach the person with the architecture during their first response.
@@ -82,4 +84,4 @@ Use an app pending review with expired background rights; a manual editor contai
 
 For an exact-release workflow, my proposed default is a trusted deliberate selection of the immutable result version and recipient, without another routine authentication step unless current policy requires it. That releases this chosen effect; it does not widen the assistant's continuing grant or every other saved copy. Sensitive releases may require fresh authentication under a declared rule. This resolves a recommended interaction direction from note 28, but remains unaccepted and needs reader and enforcement evidence.
 
-The full workflows are in [note 29](29-everyday-workflows.md), restrictions in [note 28](28-retained-output-restrictions.md), and uncertain-send behavior in [note 40](40-crash-and-consumption-contract.md).
+The full workflows are in [note 29](29-everyday-workflows.md), restrictions in [note 28](28-retained-output-restrictions.md), and uncertain-send behavior in [note 40](../../archive/proposals/40-crash-and-consumption-contract.md).

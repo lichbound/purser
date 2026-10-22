@@ -38,9 +38,9 @@ These choices form a coherent design direction. Their usefulness depends on the 
 
 **The usability burden may move rather than disappear.** Finite grants and scoped access can produce renewal work, app incompatibility, and pressure to grant whole folders. The collapse rule is a good test, but ordinary workflows must demonstrate it. The narrow/broad boundary and kept access remain important product questions.
 
-The later packets sharpen three further limits: [retained private copies](../../docs/proposals/28-retained-output-restrictions.md) need more than a simultaneous-grant check; [offline recovery currentness](../../docs/proposals/33-authority-state-and-freshness.md) cannot be proved by an old self-contained backup; and [selective undo](../../docs/proposals/36-audit-and-selective-undo.md) must preserve intervening human work. These do not make bounded access control useless. They make lifetime confidentiality, globally unique authority, and lossless undo separate claims requiring separate mechanisms.
+The later packets sharpen three further limits: [retained private copies](../../docs/proposals/28-retained-output-restrictions.md) need more than a simultaneous-grant check; [offline recovery currentness](../proposals/33-authority-state-and-freshness.md) cannot be proved by an old self-contained backup; and [selective undo](../../docs/proposals/36-audit-and-selective-undo.md) must preserve intervening human work. These do not make bounded access control useless. They make lifetime confidentiality, globally unique authority, and lossless undo separate claims requiring separate mechanisms.
 
-The renewed pass also specifies [mixed tool/task authority](../../docs/proposals/41-authority-contexts-and-human-intent.md): a narrow assistant needs isolation from its host app's unrelated manual handles. [Crash accounting](../../docs/proposals/40-crash-and-consumption-contract.md) exposes an availability cost when a possible external attempt cannot safely be refunded. Both strengthen the case for proving one bounded workflow before claiming a general desktop.
+The renewed pass also specifies [mixed tool/task authority](../proposals/41-authority-contexts-and-human-intent.md): a narrow assistant needs isolation from its host app's unrelated manual handles. [Crash accounting](../proposals/40-crash-and-consumption-contract.md) exposes an availability cost when a possible external attempt cannot safely be refunded. Both strengthen the case for proving one bounded workflow before claiming a general desktop.
 
 ## What the concept should claim
 
@@ -58,4 +58,4 @@ Before a general desktop, demonstrate three ordinary workflows: editing and reop
 
 **Recommendation:** continue the bounded design and experiment. Let enforcement and workflow results determine the later ambition. A research demonstrator would already be a worthwhile outcome; a general-purpose OS adds substantial compatibility, hardware, and product work whose feasibility is not established by this packet.
 
-[The enforcement map](../../docs/proposals/34-enforcement-and-evidence-map.md) names the trusted responsibility and evidence needed for each claim. The current state is specified on paper; accepted design decisions are not implementation results.
+[The enforcement map](../proposals/34-enforcement-and-evidence-map.md) names the trusted responsibility and evidence needed for each claim. The current state is specified on paper; accepted design decisions are not implementation results.

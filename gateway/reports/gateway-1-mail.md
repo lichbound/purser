@@ -1,6 +1,6 @@
 # Gateway step 1 report — the mail tool
 
-**2026-10-15.** The first agent-gateway step from [design note 59](../../docs/design/59-service-experiment-results.md): a real tool behind the broker, with its own logic and an external effect. The question it tests is note 59's biggest risk for a gateway: can the gateway interpret a tool request exactly the way the tool's own world will ([note 49](../../docs/proposals/49-normalization-and-request-substitution.md))?
+**2026-10-15.** The first agent-gateway step from [design note 59](../../docs/design/59-service-experiment-results.md): a real tool behind the broker, with its own logic and an external effect. The question it tests is note 59's biggest risk for a gateway: can the gateway interpret a tool request exactly the way the tool's own world will ([note 49](../../archive/proposals/49-normalization-and-request-substitution.md))?
 
 ## Result
 

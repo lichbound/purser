@@ -1,18 +1,21 @@
 # 17. Delegation lifetimes
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted (D6). Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted D6. Finite delegation lifetimes adopted; OS installation leases and human sessions retain their separate scope.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
 
-Drafted 2026-10-02. This note develops the session-lifetime rule in [note 07](../decisions.md) into concrete cases, including held leases. **Status: partly Decided.** Matt accepted the held-lease recommendation on 2026-10-02; other new rules remain **Proposed**.
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted (D6). Where this header conflicts with an inline **Proposed** label, the header wins.
+
+Drafted 2026-10-02. This note develops the session-lifetime rule in [note 07](../../docs/decisions.md) into concrete cases, including held leases. **Status: partly Decided.** Matt accepted the held-lease recommendation on 2026-10-02; other new rules remain **Proposed**.
 
 The distinction is between the lifetime of a person's session, the lifetime of installed state, and the lifetime of a delegation. Keeping an app installed to preserve the person's work should not silently keep an autonomous grant alive.
 
 ## Existing decisions
 
-- **Decided:** logout and shutdown end the human session; lock does not. Outside sessions, agents can operate within their grants ([note 08](../design/08-sessions.md)).
-- **Decided:** picked access lasts for the session. Kept access is visible, revocable, and lapses when unused ([note 12](../design/12-apps.md)).
-- **Decided:** narrow delegations ride on the installation lease; broad delegations need a request or an owner-signed rule ([note 12](../design/12-apps.md)).
-- **Decided:** grants are scoped and time-bound; an agent cannot extend its own expiry or retain authority its delegator has lost ([notes 04](../design/04-requests-leases-reversibility.md) and [05](../design/05-agents-and-provenance.md)).
-- **Decided:** an app lease with new user data is held rather than silently reverted; the app keeps working with its existing access and gains no new broad delegation ([note 04](../design/04-requests-leases-reversibility.md)).
+- **Decided:** logout and shutdown end the human session; lock does not. Outside sessions, agents can operate within their grants ([note 08](../../docs/design/08-sessions.md)).
+- **Decided:** picked access lasts for the session. Kept access is visible, revocable, and lapses when unused ([note 12](../../docs/design/12-apps.md)).
+- **Decided:** narrow delegations ride on the installation lease; broad delegations need a request or an owner-signed rule ([note 12](../../docs/design/12-apps.md)).
+- **Decided:** grants are scoped and time-bound; an agent cannot extend its own expiry or retain authority its delegator has lost ([notes 04](../../docs/design/04-requests-leases-reversibility.md) and [05](../../docs/design/05-agents-and-provenance.md)).
+- **Decided:** an app lease with new user data is held rather than silently reverted; the app keeps working with its existing access and gains no new broad delegation ([note 04](../../docs/design/04-requests-leases-reversibility.md)).
 
 **Decided** (2026-10-02, Matt): holding an app lease preserves the app and its data but does not extend background authority. Each delegation retains its own expiry and revocation conditions. A delegation bounded by the original installation-lease deadline ends at that deadline even when the app is held. Note 04 now includes this clarification.
 
@@ -64,7 +67,7 @@ This is a deliberate trade-off: silence preserves the user's ability to open the
 
 ## Relationship to the earlier findings
 
-**Proposed reconciliation:** the possible answer to F3 in [note 11](../design/11-worked-example.md) requiring confirmation for every delegation that outlives a session is too broad. The later decided narrow/broad distinction in note 12 supplies the approval rule. Surviving logout is a declared property of a delegation, not an automatic consequence of its existence.
+**Proposed reconciliation:** the possible answer to F3 in [note 11](../../docs/design/11-worked-example.md) requiring confirmation for every delegation that outlives a session is too broad. The later decided narrow/broad distinction in note 12 supplies the approval rule. Surviving logout is a declared property of a delegation, not an automatic consequence of its existence.
 
 Group A item 8 remains relevant where a delegation would outlive an unratified installation lease. Holding does not waive it. A finite delegation created under an existing approved envelope need not change that envelope, but widening the envelope remains an authority change as proposed in [note 16](16-authority-matrix.md).
 

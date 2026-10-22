@@ -54,11 +54,11 @@ Prior art for the pieces:
 - **Rollback is an ordinary operation.** The declaration is versioned and the base is atomic, so reverting a change is reverting a commit.
 - **Authority is auditable in one place.** Every change to what the machine may be has a signer.
 
-**Proposed refinement:** a declaration's history is reviewable, but effective authority cannot simply be reverted to an old signed version. Current revocations, consumed budgets, completed approvals, and authority epochs survive a base rollback. A desired policy reversal is evaluated as a new authorized change. See [note 23](../proposals/23-trusted-time.md) and [note 25](../proposals/25-updates-and-rollback.md).
+**Proposed refinement:** a declaration's history is reviewable, but effective authority cannot simply be reverted to an old signed version. Current revocations, consumed budgets, completed approvals, and authority epochs survive a base rollback. A desired policy reversal is evaluated as a new authorized change. See [note 23](../../archive/proposals/23-trusted-time.md) and [note 25](../proposals/25-updates-and-rollback.md).
 
-[Note 33](../proposals/33-authority-state-and-freshness.md) recommends one logical authority model with separately protected runtime facts: derived grants, leases, counters, and currentness evidence. The declaration specifies permitted transitions; it is not a snapshot that rewinds all of them. It also distinguishes a restored local instance from proof of globally current ownership after offline recovery.
+[Note 33](../../archive/proposals/33-authority-state-and-freshness.md) recommends one logical authority model with separately protected runtime facts: derived grants, leases, counters, and currentness evidence. The declaration specifies permitted transitions; it is not a snapshot that rewinds all of them. It also distinguishes a restored local instance from proof of globally current ownership after offline recovery.
 
-**Proposed timing precision:** "live or held" must account for an authorized removal awaiting its decided session boundary. [Note 39](../proposals/39-authority-state-transitions.md) records that pending transition explicitly. Its retained installed bits are permitted by the transition rule; this supplies no continuing autonomous authority and does not redefine an expired grant as live.
+**Proposed timing precision:** "live or held" must account for an authorized removal awaiting its decided session boundary. [Note 39](../../archive/proposals/39-authority-state-transitions.md) records that pending transition explicitly. Its retained installed bits are permitted by the transition rule; this supplies no continuing autonomous authority and does not redefine an expired grant as live.
 
 ## Signing without a ceremony
 

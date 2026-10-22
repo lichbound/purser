@@ -1,6 +1,9 @@
 # 20. Service prototype brief
 
-> **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Accepted as the first claim's test brief (D2); see note 58. Where this header conflicts with an inline **Proposed** label, the header wins.
+> **Filed in the archive 2026-10-21:** Accepted test brief D2. The service experiment became the gateway test programme; its broader cases retain explicit limits in SPEC.
+> Filing preserves the original decision/evidence status below; it does not accept later extensions or mark every mechanism complete. See the [proposal review](../../docs/proposals/README.md) and [current status](../../STATUS.md).
+
+> **Status 2026-10-04 ([note 57](../../docs/design/57-decision-sheet.md)):** Accepted as the first claim's test brief (D2); see note 58. Where this header conflicts with an inline **Proposed** label, the header wins.
 
 Drafted 2026-10-02. **Proposed.** This is a conceptual experiment brief, as requested by the next-work sequence in note 07. It does not start an implementation or choose a kernel.
 
@@ -86,4 +89,4 @@ Before building, specify the concrete peer-binding and resource-confinement mech
 
 ## Additional question exposed by later design
 
-[Note 28](28-retained-output-restrictions.md) adds a retained-copy case: read private input, retain output, expire the source grant, restart, and try to send the output to a newly allowed destination. The nine tests above establish current-access and service-handoff properties; they do not prove lifetime confinement of derived data. Add the proposed output-restriction experiment before making that stronger claim. Keep its results separate so a failing new property cannot be hidden by the baseline tests.
+[Note 28](../../docs/proposals/28-retained-output-restrictions.md) adds a retained-copy case: read private input, retain output, expire the source grant, restart, and try to send the output to a newly allowed destination. The nine tests above establish current-access and service-handoff properties; they do not prove lifetime confinement of derived data. Add the proposed output-restriction experiment before making that stronger claim. Keep its results separate so a failing new property cannot be hidden by the baseline tests.

@@ -1,8 +1,10 @@
 # 25. Update trust and the limits of rollback
 
+> **Suitability review 2026-10-21:** Close fit after narrowing: service upgrades. See the [current assessment](README.md#retained-proposals). Existing decisions and deferrals below remain in force; this review does not authorize implementation.
+
 > **Status 2026-10-04 ([note 57](../design/57-decision-sheet.md)):** Deferred (Batch C): no further work until pulled back in. Where this header conflicts with an inline **Proposed** label, the header wins.
 
-**Proposed — 2026-10-02.** Develops G5 in [the threat model](../design/13-threat-model.md), the atomic-base premise, and app updates under held leases. Firmware, boot-chain/security-chip state, keys, and changes to authority retain their owner-only boundary in [note 16](16-authority-matrix.md).
+**Proposed — 2026-10-02.** Develops G5 in [the threat model](../design/13-threat-model.md), the atomic-base premise, and app updates under held leases. Firmware, boot-chain/security-chip state, keys, and changes to authority retain their owner-only boundary in [note 16](../../archive/proposals/16-authority-matrix.md).
 
 ## Name the party supplying the core
 
