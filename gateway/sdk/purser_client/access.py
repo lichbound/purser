@@ -22,6 +22,7 @@ VULNERABILITIES = frozenset({
     "access_rebind_operations", "access_volatile_operations", "access_unlocked_state",
     "access_public_state", "access_newer_state", "access_unrequested_adoption",
     "access_nonatomic_state", "access_skip_prior_lookup", "access_handles_in_output",
+    "access_lookup_every_handle",  # look up each new ID under every earlier handle (step 40)
 })
 
 
@@ -67,6 +68,7 @@ class AccessSession:
         self.client, self.path = client, Path(path)
         self.vulns = frozenset(vulnerabilities)
         self.failed, self.lock = False, None
+        self._initial_mutates = None  # cached: could the initial handle have made effects?
         binding = {"fingerprint": identity.fingerprint, "peer": identity.peer,
                    "key_sha256": hashlib.sha256(identity.key).hexdigest(), "task": task}
         try:
@@ -93,14 +95,10 @@ class AccessSession:
             raise
 
     def _lock(self):
+        # POSIX only: like identity files, owner-only checks refuse native Windows.
         try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(self.lock, 0, os.SEEK_SET)
-                msvcrt.locking(self.lock, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            import fcntl
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise ValueError("access state is already in use by another process") from exc
 
@@ -274,10 +272,15 @@ class AccessSession:
             return old["handle"]
         selected = handle or self.client.handle
         if old is None and "access_skip_prior_lookup" not in self.vulns:
-            for previous in self.state["history"]:
+            # Every mutation this session makes is bound here before the wire, so
+            # only the initial handle can hold unrecorded work: the stateless
+            # frontend's. Each miss is a journaled denial, so look nowhere else.
+            earlier = (self.state["history"] if "access_lookup_every_handle" in self.vulns else
+                       [self.state["initial_handle"]] if self._initial_may_hold_work() else [])
+            for previous in earlier:
                 if previous != selected and self.client.outcome_of(idem, handle=previous) is not None:
                     selected = previous
-                    break  # also preserves work made by the pre-state MCP frontend
+                    break  # preserves work made by the pre-state MCP frontend
         if not self._handle(selected):
             raise ValueError("no authority adopted")
         value = copy.deepcopy(self.state)
@@ -287,6 +290,16 @@ class AccessSession:
         else:
             self._save(value)
         return selected
+
+    def _initial_may_hold_work(self):
+        """False only when the gateway says the initial handle has no effect operation."""
+        if self._initial_mutates is None:
+            try:
+                ops = set(self.client.describe(handle=self.state["initial_handle"])["ops"])
+                self._initial_mutates = bool(ops & {"write", "send", "http"})
+            except Exception:
+                return True  # unknown: keep looking, never assume it is empty
+        return self._initial_mutates
 
     def remember_approval(self, approval, idem):
         self._healthy()

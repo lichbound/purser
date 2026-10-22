@@ -23,6 +23,7 @@ VULNERABILITIES = frozenset({
     "root_open_status", "root_peer_unbound", "root_ignore_expiry",
     "root_nonatomic", "root_unsigned_revoke",
     "root_rebound_client",
+    "root_raw_writes",  # display an omitted write scope as `null` (step 40)
 })
 
 
@@ -173,7 +174,8 @@ class Requests:
                  "binding": binding,
                  "fingerprint": fingerprint, "expires_at": self.b.clock.now() + TTL,
                  "status": "pending"}
-        value["display"] = display.root_request(rid, peer, person, scope, binding)
+        value["display"] = display.root_request(rid, peer, person, scope, binding,
+                                                raw_writes="root_raw_writes" in self.b.vulns)
         with self.b._tx():
             self.b.db.execute("INSERT INTO root_requests VALUES (?,?,?,?)",
                               (rid, peer, idem, canonical(value)))

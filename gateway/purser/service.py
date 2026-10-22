@@ -51,7 +51,7 @@ from . import health
 from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL
 from .broker_server import BrokerServer, STATE_OPS
-from .smtp import load_config
+from .smtp import MAIL_EFFECT_SECONDS, load_config
 from .locker import FileBackend, TpmBackend, Locked
 from .root_requests import limits as root_limits
 from .wire import recv_frame, send_frame
@@ -82,6 +82,8 @@ SERVICE_VULNERABILITIES = frozenset({
     "operator_unsigned_roots",  # operator can issue/invite even after signed-root cutover
     "operator_forget_signed_cutover",  # removing configuration reopens unsigned root issuance
     "operator_unsigned_person_accounts",  # person credential changes apply without an owner's signature
+    "health_unlocked_config",  # health builds a mail receiver and decrypts outside the broker lock
+    "health_uncaught_errors",  # one failing account check ends the background health loop
 })
 
 
@@ -148,7 +150,7 @@ class Service:
                                    settings["remote_host"], int(settings["remote_port"]),
                                    self.fingerprint, True, float(settings["http_timeout"]),
                                    FEATURES, smtp, locker_backend=backend)
-        self.server.effect_seconds["mail.send"] = 60
+        self.server.effect_seconds["mail.send"] = MAIL_EFFECT_SECONDS
         b = self.server.broker
         b.root_requests.caps = root_limits(settings.get("root_request_caps"))
         # Once cut over, deleting the config cannot reopen unsigned issuance.
@@ -314,6 +316,8 @@ class Service:
                 "journal_entries": len(self.server.journal.entries), **self._counts(),
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
+                **({"legacy_mail_ignored": self.server.broker.legacy_mail_ignored}
+                   if self.server.broker.legacy_mail_ignored else {}),
                 "root_authority": {"mode": "signed" if self.signed_roots else "interim",
                                    "requests_enabled": self.server.broker.root_requests.caps is not None,
                                    "caps": self.server.broker.root_requests.caps},
@@ -407,14 +411,21 @@ class Service:
             try:
                 with b.lock:
                     b.locker.check(a.credential_ref)
+                    cfg = (b.mail_health_config(a) if a.kind == "mail"
+                           and "health_unlocked_config" not in self.vulns else None)
                 if a.kind == "http":
                     tools[a.name] = health.check_origin(a.config["origin"])
                 else:
-                    cfg = self.server.broker._receiver_for_account(a).cfg
-                    checks = health.check_all(cfg, [])
+                    if cfg is None:
+                        cfg = b._receiver_for_account(a).cfg
+                    checks = health.check_all(cfg, [])  # network: never under the lock
                     tools[a.name] = {"ok": all(v["ok"] for v in checks.values()), "checks": checks}
             except Locked as exc:
                 tools[a.name] = {"ok": False, "detail": exc.reason, "seconds": 0}
+            except Exception as exc:
+                if "health_uncaught_errors" in self.vulns:
+                    raise
+                tools[a.name] = {"ok": False, "detail": type(exc).__name__, "seconds": 0}
         self.health.update(checked=time.time(), tools=tools)
         return tools
 

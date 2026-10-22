@@ -368,3 +368,54 @@ def test_mcp_approval_status_and_effect_keep_the_original_handle(tmp_path):
         s.adopt(rid)
         assert not mcp.call_tool("approval_status", {"approval": "a_1"})["isError"]
         assert not mcp.call_tool("send_mail", {**args, "approval": "a_1"})["isError"]
+
+
+@pytest.mark.parametrize("vuln", [None, "access_lookup_every_handle"])
+@pytest.mark.parametrize("initial_ops", [[], ["send"]])
+def test_new_ids_are_looked_up_only_where_unrecorded_work_can_be(tmp_path, vuln, initial_ops):
+    # Every lookup miss is a journaled denial. Work under adopted handles is
+    # always bound first, so only an initial handle that could act is consulted.
+    class Lookups(Fake):
+        def __init__(self):
+            super().__init__()
+            self.lookups = []
+
+        def describe(self, *, handle):
+            assert handle == "h_original"
+            return {"ops": initial_ops}
+
+        def outcome_of(self, idem, *, handle):
+            self.lookups.append(handle)
+            return None
+
+    c = Lookups()
+    with session(tmp_path, c, (vuln,) if vuln else ()) as s:
+        for n in range(2):
+            rid = ask(s, f"r{n}")
+            c.approve(f"r{n}")
+            s.adopt(rid)
+        assert s.bind("new", "mail.send") == "h_r1"
+        assert s.bind("new", "mail.send") == "h_r1"  # bound: never looked up again
+    assert c.lookups == (["h_original", "h_r0"] if vuln else ["h_original"] if initial_ops else [])
+
+
+def test_an_unreadable_initial_handle_is_still_looked_up(tmp_path):
+    class Unreadable(Fake):
+        def __init__(self):
+            super().__init__()
+            self.lookups = []
+
+        def describe(self, *, handle):
+            raise ReplyLost("handle.describe", None, "synthetic loss")
+
+        def outcome_of(self, idem, *, handle):
+            self.lookups.append(handle)
+            return Outcome("accepted", "d-1", None) if handle == "h_original" else None
+
+    c = Unreadable()
+    with session(tmp_path, c) as s:
+        rid = ask(s)
+        c.approve()
+        s.adopt(rid)
+        assert s.bind("old-work", "mail.send") == "h_original"  # unknown is never assumed empty
+    assert c.lookups == ["h_original"]

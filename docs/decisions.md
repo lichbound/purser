@@ -91,6 +91,8 @@ IDs below identify existing accepted choices; they add no new policy.
 | 2026-10-20 | <a id="d30-c1"></a>**D30-C1 — D30 compatibility clarification:** migrated legacy accounts use the maximum SQLite pool limit, **9223372036854775807**, adjustable by the operator; new service accounts require an explicit finite budget. Existing ownerless `--smtp-config` remains a marked legacy service mail account until owner-named import, preserving existing clients until that explicit transition. | Matt (direct answers in the steps 34–35 implementation chat) |
 | 2026-10-20 | <a id="d28-c1"></a>**D28-C1 — D28 rollout clarification:** explicitly configuring root-request caps in `service.json` enables signed-root mode and disables operator `root.issue`/`root.invite`. Existing grants retain their expiry/revocation rules. Until caps are configured, the service stays clearly marked as interim. | Matt (direct answer in the step 36 implementation chat) |
 | 2026-10-20 | <a id="d28-d30-c1"></a>**D28-D30-C1 — D28/D30 account-management boundary:** after signed-mode cutover, operator person-account add/import/rotate commands prepare a request for the owner's signature. Operator revocation remains an immediate, explicitly audited emergency stop; owners may also sign revocation on their own devices. | Matt (direct answer in the step 37 implementation chat) |
+| 2026-10-22 | <a id="d28-c2"></a>**D28-C2 — amends D28(5), bootstrap:** after signed-mode cutover there is **no operator bootstrap grant**. A paired person signs their own finite root (a self-request, `purser_person.py request-root`) and admits a new client with a **zero-operation invitation** under that root's `derive`; the client then requests its real scope for the person's signature. Supersedes D28(5)'s "except one bootstrap grant at first-device pairing". | Matt (answer to review F1, 2026-10-22) |
+| 2026-10-22 | <a id="d30-c2"></a>**D30-C2 — D30(3) clarification:** "the grant's single named account" means exactly one. When a grant names **more than one** account matching the request's kind and origin and the request names none, the request is **denied** (`out_of_scope`), never resolved to a service account. Naming one explicitly still works. | Matt (answer to review F4, 2026-10-22) |
 
 ## Dispositions
 
@@ -98,7 +100,7 @@ On 2026-10-04 Matt resolved every pending proposal through [note 57](design/57-d
 
 | Status | Notes |
 |---|---|
-| **Decided** | D1–D30, their dated clarifications, and Batch A, in the log above |
+| **Decided** | D1–D30, their dated clarifications and amendments, and Batch A, in the log above |
 | **Working spec**: adopted for the prototype, expected to change | 19 (beyond D3), 31, 32, 34, 38, 39, 40, 46, 49, 50, 51 |
 | **Deferred**: no further work until pulled back in | 06, 22 (beyond D8), 24, 25, 26, 27, 30, 35, 36, 47, 48, 52, 53, 54, 55 |
 | Exercises, not decisions | 29, 44 |

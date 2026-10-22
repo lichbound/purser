@@ -1,6 +1,6 @@
 # Current project status
 
-Updated **2026-10-21**, through gateway step 39 and reviewed Bosun slice 9.
+Updated **2026-10-22**, through gateway step 40 and reviewed Bosun slice 9.
 The previous documentation reconciliation recorded source checkpoint `64416eb`.
 This is the shared current-status register for Purser and Bosun. It records
 repository evidence; it is not a live-service health check.
@@ -24,23 +24,23 @@ deployment. A recommendation in a report is not a decision by Matt.
 
 | Area | Implemented and tested | Independent review | Hardware / real-service evidence | Deployment knowledge |
 |---|---|---|---|---|
-| Purser foundation, SDK, MCP and panes | Gateway steps through 33; evidence in [SPEC §7](SPEC.md#7-evidence) | Earlier reviews/red-team evidence have their own scopes; they do not cover steps 34–38 | Real Mac Touch ID, iCloud mail, Gemini, [MCP with Claude Code](gateway/reports/gateway-29-mcp.md), [Stripe test-mode filing](gateway/reports/gateway-28-stripe-window.md), and [pane sign-in](gateway/reports/gateway-32-pane-token.md) are recorded | A live service has been used. Its current build, schema and configuration were not inspected for this register |
-| Locker and accounts, steps 34–35 | Encrypted/versioned credentials, account ownership/policies/shared budgets; gateway schema advanced to 4 | Claude review pending for this session | [Actual TPM round trip from WSL](gateway/reports/gateway-34-locker.md); provider/account tests use synthetic state | No live upgrade performed in steps 34–38 |
-| Signed roots and person-account management, steps 36–37 | Exact signed requests, atomic issuance/activation, durable cutover, audited emergency stops; gateway schema **6** | Claude review pending | Software passkeys and disposable services; new signed-mode flow not demonstrated on real devices | Live caps, account adoption and cutover not performed in these steps |
-| Device notices and PC passkeys, step 38 | Background monitoring, loopback-page protections and browser local/phone chooser | Claude review pending | Software passkeys, captured native adapter and JavaScript probe; Windows Hello, PC/iPhone QR and visible Mac notification delivery remain unverified | No PC enrolled or helper autostart installed by this step |
-| Explicit SDK/MCP client onboarding, step 39 | Exact scope request/status/adopt, durable private per-task bindings, zero-operation invitations | Claude review pending | Software passkeys, real stdio process, independent synthetic-provider/SQLite evidence; native Windows state behavior not exercised | No live setup, enrollment or cutover performed |
+| Purser foundation, SDK, MCP and panes | Gateway steps through 33; evidence in [SPEC §7](SPEC.md#7-evidence) | Earlier reviews/red-team evidence have their own scopes; they do not cover steps 34–39 | Real Mac Touch ID, iCloud mail, Gemini, [MCP with Claude Code](gateway/reports/gateway-29-mcp.md), [Stripe test-mode filing](gateway/reports/gateway-28-stripe-window.md), and [pane sign-in](gateway/reports/gateway-32-pane-token.md) are recorded | A live service has been used. Its current build, schema and configuration were not inspected for this register |
+| Locker and accounts, steps 34–35 | Encrypted/versioned credentials, account ownership/policies/shared budgets; gateway schema advanced to 4 | [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md): approved with findings; F1, F3–F8 resolved in step 40, F2 open | [Actual TPM round trip from WSL](gateway/reports/gateway-34-locker.md); provider/account tests use synthetic state | No live upgrade performed in steps 34–38 |
+| Signed roots and person-account management, steps 36–37 | Exact signed requests, atomic issuance/activation, durable cutover, audited emergency stops; gateway schema **6** | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys and disposable services; new signed-mode flow not demonstrated on real devices | Live caps, account adoption and cutover not performed in these steps |
+| Device notices and PC passkeys, step 38 | Background monitoring, loopback-page protections and browser local/phone chooser | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys, captured native adapter and JavaScript probe; Windows Hello, PC/iPhone QR and visible Mac notification delivery remain unverified | No PC enrolled or helper autostart installed by this step |
+| Explicit SDK/MCP client onboarding, step 39 | Exact scope request/status/adopt, durable private per-task bindings, zero-operation invitations | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys, real stdio process, independent synthetic-provider/SQLite evidence; native Windows state behavior not exercised | No live setup, enrollment or cutover performed |
 | Bosun, through slice 9 | Confined local workers, remote report workflow, metrics, scheduling, durable reservations and versioned state | Claude approved slices 7–9; [slice 9 review](Orchestrator/reports/slice-9.md#review-claude-2026-10-19) added regression coverage | [Earlier two-machine Gemini/report/Touch ID/iCloud run](Orchestrator/reports/agents.md); standing-service scheduled variant remains to be demonstrated | No timer, live state migration or standing-service setup performed by slices 8–9 |
 
 W01's earlier source-review batch covers commits `8e1befe`, `e014651`, `c421792`,
 `cc53218` and `64416eb` (range `5cbc75f..64416eb`). This documentation
 reconciliation is a separate change and does not mark that review complete.
-[Step 39](gateway/reports/gateway-39-client-onboarding.md) also awaits review; its
-report lists all source changes and validation separately.
+[Step 39](gateway/reports/gateway-39-client-onboarding.md) is in the same scope; the
+[2026-10-21 Claude review](gateway/reports/review-34-39-claude-2026-10-21.md) covers `5cbc75f..fe13488`.
 
-Latest common-source validation is recorded in [step 39](gateway/reports/gateway-39-client-onboarding.md#result).
-**1,019 gateway tests**, **314 process tests three consecutive times**,
-**339 Bosun tests** and **16 caught planted bugs** after clean baselines; code/test
-source fingerprints stayed unchanged. Review/hardware/live rollout remain separate.
+Latest common-source validation is recorded in [step 40](gateway/reports/gateway-40-review-fixes.md#result).
+Step 40 re-ran it: **1,037 gateway tests**, **314 process tests three consecutive
+times**, **339 Bosun tests** and **13 caught planted bugs** after a clean baseline
+([step 40](gateway/reports/gateway-40-review-fixes.md#result)). Review/hardware/live rollout remain separate.
 Earlier [step 38](gateway/reports/gateway-38-device-notices.md#result) records the
 JavaScript chooser probe and its hardware limits. The documentation-only
 [reconciliation](gateway/reports/docs-reconciliation-2026-10-21.md) retains its own
@@ -60,9 +60,9 @@ roadmap. Matt remains the sole decision-maker.
 
 | ID | Work / current state | Next owner | Evidence needed to close |
 |---|---|---|---|
-| W01 | **Pending review:** gateway steps 34–39; Matt requested Claude review after this session | Matt / Claude review | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
+| W01 | **Reviewed; F2 open:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 (per-person signed-root scope): Matt chose a policy; design proposed in step 40, awaiting his choice, needed before a second person enrolls | Matt (F2 design), then gateway | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
 | W02 | **Pending hardware checks:** PC local passkey, PC/iPhone browser QR and visible Mac notices; device/provider choice remains Matt's | Matt + device helper | A recorded disposable-service enrollment/approval/revocation smoke test and visible generic notice; see [step 38 limits](gateway/reports/gateway-38-device-notices.md#limits) |
-| W03 | **Implemented/tested, pending review:** [step 39](gateway/reports/gateway-39-client-onboarding.md), request/status/adopt tools, durable retry bindings and zero-operation invitations | Gateway SDK/MCP; Claude review next | Synthetic-device/stdio/provider evidence covers adoption, reconnect, held work and revocation. Review remains W01; native hardware/live rollout W02/W06. Initial enrollment reply recovery remains X02 |
+| W03 | **Implemented/tested, reviewed with W01 (F7 fixed in step 40):** [step 39](gateway/reports/gateway-39-client-onboarding.md), request/status/adopt tools, durable retry bindings and zero-operation invitations | Gateway SDK/MCP | Synthetic-device/stdio/provider evidence covers adoption, reconnect, held work and revocation. Review remains W01; native hardware/live rollout W02/W06. Initial enrollment reply recovery remains X02 |
 | W04 | **Open:** Locker recovery, backup and key rewrapping | Matt (policy), gateway Locker (implementation) | Agreed recovery semantics and verified recovery/rotation without reviving authority or exposing keys; [current limits](gateway/reports/gateway-34-locker.md#limits) |
 | W05 | **Partly implemented:** Bosun standing-service scheduling exists; signed-root adoption/renewal and scheduled two-machine demonstration remain | Bosun, building on step 39 | Coordinator obtains fresh finite authority through the signed flow; completed scheduled run and interrupted/held run retain their IDs and reservations. Earlier manual demo is not proof of this path |
 | W06 | **Pending deliberate rollout:** live upgrade, credential import/adoption, configured caps and device enrollment | Matt / operator | Explicit chosen configuration and a recorded upgrade/smoke test. Do not infer installation state from repository commits or inspect live/private files during tests |

@@ -288,3 +288,21 @@ def test_lost_client_session_is_rechecked_before_signing(tmp_path):
     b.revoke_session("client")
     with pytest.raises(Denied, match="requester_changed"): decide(b, keys, rid)
     assert not grants(b)
+
+
+@pytest.mark.parametrize("vulnerable", [False, True])
+def test_display_names_the_documents_the_grant_may_change(tmp_path, vulnerable):
+    # An omitted write scope means every listed object except pins; `null` reads as none.
+    b, keys = office(tmp_path, ["root_raw_writes"] if vulnerable else [])
+    b.store.create("obj-pinned", b"pinned")
+    scope = {"ops": ["read", "write"], "objects": ["obj-notes", "obj-pinned"],
+             "pins": {"obj-pinned": 1}, "budget": 0, "expires_in": 300}
+    rid = ask(b, scope)
+    shown = b.root_requests.show("matt", rid)["display"]
+    assert ('writes: ["obj-notes"]' in shown) is not vulnerable
+    assert ("writes: null" in shown) is vulnerable
+    decide(b, keys, rid)
+    grant = b._grant(b.root_requests.status("client", rid)["grant"])
+    assert sorted(grant.writable) == ["obj-notes"]  # what the display now says
+    read_only = b.root_requests.show("matt", ask(b, {**scope, "ops": ["read"]}, idem="request-2"))["display"]
+    assert ("writes: []" in read_only) is not vulnerable

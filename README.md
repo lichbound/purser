@@ -10,13 +10,11 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Proposal filing (2026-10-21):** all 38 packets reviewed; 23 archived and 15 assessed for current fit. [Disposition/recommendations](docs/proposals/README.md), [filing report](gateway/reports/proposal-review-2026-10-21.md). Original decisions and unresolved extensions remain explicit.
-> - **Source state (2026-10-21):** [gateway step 39](gateway/reports/gateway-39-client-onboarding.md) implements W03: MCP request/status/adopt tools, private durable task state and original-authority retry bindings. Gateway schema remains 6; no new gateway wire operation. Final validation is recorded in the report and [shared register](STATUS.md).
-> - **Fresh clients:** the person's helper prepares an exact signed invitation root and invites with zero operations. The client enrolls through the existing exchange, requests its real scope and explicitly adopts only after the person's signature. [Setup](gateway/device/README.md#inviting-a-client-without-effect-authority).
-> - **State continuity:** retain the identity, per-task access JSON and lock file. Existing effects/approvals keep their original authority after adoption and restart. No fallback or automatic renewal. Older stateless clients and lost enrollment replies need inspection; X02 remains open.
-> - **Review/hardware:** gateway steps 34–39 await Claude review (W01). Windows/iPhone QR, Windows Hello, visible Mac delivery and native Windows task-state behavior have no new hardware proof (W02).
-> - **Next integration:** Bosun signed-root adoption/renewal remains W05/X01; its current interim setup is refused after cutover. Locker recovery/rewrap is W04. W03 does not change Bosun or the live installation.
-> - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched. Deliberate rollout remains W06.
+> - **Review (2026-10-21):** [Claude review of steps 34–39](gateway/reports/review-34-39-claude-2026-10-21.md): approved with findings F1–F8.
+> - **Source state (2026-10-22):** [gateway step 40](gateway/reports/gateway-40-review-fixes.md) fixes F3–F8 and records Matt's answers: [D28-C2](docs/decisions.md#d28-c2) (no bootstrap grant; self-request plus zero-operation invitation) and [D30-C2](docs/decisions.md#d30-c2) (two named accounts deny). Schema 6, wire protocol 1, Bosun unchanged.
+> - **Next decision:** F2, per-person scope for signed roots. [Options A/B and two questions](gateway/reports/gateway-40-review-fixes.md#f2-per-person-policy) await Matt; recommended A (a `people` envelope in root-request caps) before any second person is enrolled.
+> - **Then:** Bosun signed-root adoption (W05/X01) must land before live cutover (W06); Locker recovery is W04; hardware checks W02.
+> - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
 

@@ -443,3 +443,20 @@ def test_account_migration_failure_rolls_back_its_whole_schema(tmp_path, vulns):
     assert (list(db.iterdump()) != before) is bool(vulns)
     assert bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='accounts'").fetchone()) is bool(vulns)
     db.close()
+
+
+@pytest.mark.parametrize("vulns", [(), ("account_ambiguous_fallthrough",)])
+def test_two_named_accounts_at_one_origin_never_fall_back_to_a_service(tmp_path, api, vulns):
+    # D30-C2: a grant naming two credentials for the origin is ambiguous.
+    b = office(tmp_path, vulns)
+    first, second, service = add(b, api), add(b, api, "matt/api-2"), add(b, api, "service/api")
+    handle = root(b, api, accounts=[first, second])
+    if vulns:
+        assert send(b, api, handle)["status"] == "accepted"
+        assert api.log[0]["headers"]["authorization"] == "Bearer synthetic-" + service
+    else:
+        with pytest.raises(Denied, match="out_of_scope"):
+            send(b, api, handle)
+        assert api.log == []
+    assert send(b, api, handle, account=second, idem="explicit")["status"] == "accepted"
+    assert api.log[-1]["headers"]["authorization"] == "Bearer synthetic-" + second

@@ -77,8 +77,21 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def root_request(request: str, requester: str, person: str, scope: dict, binding: str) -> str:
-    """Every requested field, represented unambiguously, including empty scope."""
+def effective_writes(scope: dict) -> list[str]:
+    """The documents a requested grant may change, as `Grant.writable` will compute it."""
+    if "write" not in scope["ops"]:
+        return []
+    listed = scope["objects"] if scope["writes"] is None else scope["writes"]
+    return sorted(set(listed) - set(scope["pins"]))
+
+
+def root_request(request: str, requester: str, person: str, scope: dict, binding: str,
+                 raw_writes: bool = False) -> str:
+    """Every requested field, represented unambiguously, including empty scope.
+
+    `writes` is shown as the effective set: an omitted write scope means every
+    listed object except pinned ones, which a bare `null` would not say.
+    """
     import json
     lines = ["Approve a new authority grant?", "Person: " + person,
              "Client: " + requester, "Client identity: " + binding, "Request: " + request,
@@ -88,7 +101,8 @@ def root_request(request: str, requester: str, person: str, scope: dict, binding
     if person != requester:
         lines.append("Your owner root and this client share one budget and the listed operations.")
     for name in ("ops", "objects", "writes", "pins", "recipients", "max_recipients", "endpoints", "accounts"):
-        lines.append(name + ": " + json.dumps(scope[name], ensure_ascii=True, sort_keys=True))
+        value = scope[name] if name != "writes" or raw_writes else effective_writes(scope)
+        lines.append(name + ": " + json.dumps(value, ensure_ascii=True, sort_keys=True))
     return "\n".join(lines)
 
 

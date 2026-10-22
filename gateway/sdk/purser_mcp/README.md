@@ -44,7 +44,8 @@ keeps its binding: a deliberately new attempt after a *known refusal* uses a new
 `repeat`; an uncertain/lost reply must keep its original ID.
 
 For older stateless MCP clients, known completed/uncertain effects are looked up
-under earlier authority before a new binding is made. This is not recovery of
+under the initial authority before a new binding is made (skipped when that handle
+has no effect operations, as for a zero-operation invitation). This is not recovery of
 lost local intent: stop older clients and inspect outstanding work before moving
 them. Keep existing task state after this upgrade. Enrollment reply recovery and
 Bosun adoption remain separate requests (X02 and W05 in [STATUS](../../../STATUS.md)).

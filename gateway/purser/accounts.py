@@ -12,7 +12,8 @@ NAME = re.compile(r"[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_.-]{1,80}\Z")
 VULNERABILITIES = frozenset({"account_ignore_owner", "account_unnamed_person",
     "account_widen", "account_ignore_people", "account_ignore_endpoints",
     "account_ignore_ops", "account_unshared_budget", "account_skip_recheck",
-    "account_unbound_fingerprint", "account_public_auth", "account_implicit_budget"})
+    "account_unbound_fingerprint", "account_public_auth", "account_implicit_budget",
+    "account_ambiguous_fallthrough", "legacy_config_silent"})
 
 
 class OutOfScope(Exception):
@@ -113,6 +114,8 @@ class Registry:
                 return account
             raise OutOfScope()
         named = [a for n in grant.accounts if (a := self.get(n)) and self.matches(a, kind, request)]
+        if len(named) > 1 and "account_ambiguous_fallthrough" not in self.b.vulns:
+            raise OutOfScope()  # D30-C2: two named credentials are ambiguous, not a fallback.
         if len(named) == 1:
             if self.eligible(named[0], grant, kind, request):
                 return named[0]

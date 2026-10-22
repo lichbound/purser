@@ -132,10 +132,11 @@ is an encrypted username/password pair; neither is public account metadata.
 - `http.send`, `mail.send` and their `approval.request.args` accept optional
   `account: "owner/label"` (wire `null` is omission). Explicit selection must satisfy account scope and
   current policy. Unknown and unauthorized accounts both deny `out_of_scope`.
-- Without selection, one matching named account wins; else exactly one eligible
-  service account; else `out_of_scope`. Multiple mail names need explicit choice
-  unless the service fallback is unique. An unusable single named account never
-  falls through. HTTP without an account is denied; synthetic lab mail has none.
+- Without selection, one matching named account wins; else, when the grant names
+  none for this kind/origin, exactly one eligible service account; else
+  `out_of_scope`. Two or more matching named accounts need explicit choice and
+  never fall back to a service account (D30-C2, step 40). An unusable single named
+  account never falls through. HTTP without an account is denied; synthetic lab mail has none.
 - Account policy and credential version are rechecked at admission, commit and
   after connecting. A service account pool is charged atomically with the other
   pools, once per effect, shared across all people. Budget reductions keep held
@@ -186,6 +187,11 @@ changed content is `conflict/replay_mismatch`. A consumed decision is
 `denied/request_used`, expiry `request_expired`, a different display
 `display_mismatch`, and invalid proof `bad_signature`. Unknown requests and
 requests outside the caller's access both return `unknown_request`.
+
+The display lists every scope field as JSON. Since step 40 its `writes` line is
+the **effective** set the grant may change: `[]` without `write`, otherwise the
+listed (or all) objects minus pins, never a bare `null`. The fingerprint still
+covers the normalized scope; requests made before step 40 keep their stored display.
 
 The signed bytes are `purser-root-v1\n` followed by compact JSON
 `[request, fingerprint, display_sha256, "approve" | "decline"]`. Ed25519 signs
@@ -252,8 +258,11 @@ keep the old context after a fresh grant is adopted. Reservations and original
 decision IDs remain the gateway's; this client bookkeeping never settles or
 resends an effect by itself. Refused attempts also keep their binding. Only a
 known refusal permits a deliberate fresh attempt via a new `repeat`; uncertain
-work must retain its original ID. For an unseen ID, known earlier effects are
-looked up under saved prior handles before binding it to fresh authority.
+work must retain its original ID. For an unseen ID, a known earlier effect is
+looked up under the initial handle before binding it to fresh authority, unless
+`handle.describe` shows that handle has no `write`, `send` or `http` (step 40).
+Work under adopted handles is always bound locally first, so they are not
+consulted; each miss would be a journaled `unknown_decision` denial.
 
 Per-task access JSON has **schema 1**, at `IDENTITY.access-TASKHASH.json` by default
 (`TASKHASH` is the first 24 hex characters of SHA-256 of the task name). Explicit
@@ -271,7 +280,8 @@ then the parent directory is synced on POSIX. Failed writes disable the current
 session until restart. An owner-only sibling `.lock` file carries a nonblocking
 exclusive kernel lock for the process lifetime; keep its inode after release.
 No caller may remove the lock file to bypass a live writer. POSIX behavior is
-tested in WSL; the stdlib Windows lock branch is not hardware-verified here.
+tested in WSL. Native Windows is not supported: as for identity files, the
+owner-only mode check refuses its files, and the lock is POSIX `flock` only.
 
 The person helper adds `request-root --scope FILE --idem ID` for the person's own
 exact request and `invite-client --grant ROOT --name PEER --expires-in SECONDS
@@ -611,7 +621,7 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 
 | `op` | `args` | Result |
 |---|---|---|
-| `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries", "schema", "locker", "settling", "health"}` |
+| `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries", "schema", "locker", "legacy_mail_ignored"?, "settling", "health"}`. `legacy_mail_ignored` (step 40) lists `credential`, `config` or `retired` when `--smtp-config` differs from the stored `service/legacy-mail` account; the stored account stays in force and the difference is journaled (`account.legacy-config-ignored`, names only) |
 | `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
 | `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |

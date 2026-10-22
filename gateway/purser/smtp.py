@@ -85,14 +85,19 @@ def _data(raw: bytes) -> bytes:
     return data + b".\r\n"
 
 
+DEFAULT_TIMEOUT = 30.0
+MAIL_EFFECT_SECONDS = 2 * DEFAULT_TIMEOUT  # setup, then the message: each within the timeout
+
+
 class SmtpReceiver:
     """Setting up (connect, TLS, login, sender, recipients) must finish within
     `timeout`, and sending the message and getting its reply within another."""
 
-    def __init__(self, cfg: dict, timeout: float = 30.0, deadlines: bool = True):
+    def __init__(self, cfg: dict, timeout: float = DEFAULT_TIMEOUT, deadlines: bool = True):
         self._cfg, self.timeout, self.deadlines = dict(cfg), timeout, deadlines
         self.locker, self.credential_ref = None, None
         self.sender = cfg["from"]
+        self.ignored = []  # parts of the file the stored account overrides (step 40)
 
     def protect(self, locker, ref, *, upgrade=False):
         self.auth_schema = getattr(self, "auth_schema", 2)
@@ -107,9 +112,17 @@ class SmtpReceiver:
                     old = locker.read(ref)
                     if isinstance(old, str):  # Step 34 encrypted only the password.
                         locker.rotate(ref, {**auth, "password": old})
+                        if old != auth["password"]:
+                            self.ignored = ["credential"]
                     self.auth_schema = 2
-            except Locked:
-                pass  # Keep a revoked/locked credential that way; no plaintext fallback.
+                elif locker.read(ref) != auth:
+                    # The stored version stays authoritative: rotation is an
+                    # audited `account rotate`, not an edit to a startup file.
+                    self.ignored = ["credential"]
+            except Locked as exc:
+                # Keep a revoked/locked credential that way; no plaintext fallback.
+                if exc.reason == "credential_revoked":
+                    self.ignored = ["retired"]
         self.locker, self.credential_ref = locker, ref
 
     @property

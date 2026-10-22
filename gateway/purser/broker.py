@@ -1522,10 +1522,15 @@ class Broker:
             return exchange.get("account") if exchange else None
         return entry.get("account") if entry.get("kind") == "mail" else None
 
+    def mail_health_config(self, account):
+        """Inside the lock: a decrypted snapshot for a health login, mutating nothing."""
+        auth = self.locker.read(account.credential_ref)
+        return {**account.config, **(auth if isinstance(auth, dict) else {"password": auth})}
+
     def _receiver_for_account(self, account):
         if account is None:
             return self.receiver
-        from .smtp import SmtpReceiver
+        from .smtp import DEFAULT_TIMEOUT, SmtpReceiver
         # Preserve the configured legacy transport (timeouts, deadline controls
         # and setup hooks). Only reuse it for this exact immutable account;
         # person accounts always get their own receiver and credential binding.
@@ -1536,7 +1541,7 @@ class Broker:
                     and self.locker.metadata(account.credential_ref) is not None):
                 self.receiver.protect(self.locker, account.credential_ref)
                 return self.receiver
-        timeout = self.receiver.timeout if isinstance(self.receiver, SmtpReceiver) else 30
+        timeout = self.receiver.timeout if isinstance(self.receiver, SmtpReceiver) else DEFAULT_TIMEOUT
         receiver = SmtpReceiver(account.config, timeout=timeout,
                                 deadlines="no_effect_deadline" not in self.vulns)
         receiver.locker, receiver.credential_ref = self.locker, account.credential_ref
@@ -1544,11 +1549,20 @@ class Broker:
 
     def _legacy_mail_account(self):
         from .smtp import SmtpReceiver
+        self.legacy_mail_ignored = []
         if not isinstance(self.receiver, SmtpReceiver):
             return
         with self._tx():
             existing = self.accounts.get("service/legacy-mail")
             self.receiver.protect(self.locker, "mail:legacy", upgrade=existing is None or existing.auth_schema < 2)
+            ignored = list(self.receiver.ignored)
+            if existing is not None and existing.config != self.receiver._cfg:
+                ignored.append("config")
+            self.legacy_mail_ignored = [] if "legacy_config_silent" in self.vulns else sorted(ignored)
+            if self.legacy_mail_ignored:
+                # Names of the differing parts only; never values.
+                self.journal.record("account", protected=True, action="account.legacy-config-ignored",
+                                    account="service/legacy-mail", ignored=self.legacy_mail_ignored)
             if existing is not None:
                 if self.receiver.auth_schema > existing.auth_schema:
                     self.db.execute("UPDATE accounts SET auth_schema=? WHERE name=?",

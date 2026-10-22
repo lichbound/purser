@@ -45,7 +45,7 @@ from . import mail
 from .broker import FEATURES, INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .http_tool import HttpClient
-from .smtp import SmtpReceiver, load_config
+from .smtp import MAIL_EFFECT_SECONDS, SmtpReceiver, load_config
 from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
@@ -308,7 +308,8 @@ class BrokerServer:
         # Queueing behind the broker's lock comes on top; clients add a margin.
         self.effect_seconds = {
             "http.send": self.broker.http.effect_seconds,
-            "mail.send": 60 if any(a.kind == "mail" for a in self.broker.accounts.all()) else ack_timeout,
+            "mail.send": (MAIL_EFFECT_SECONDS if any(a.kind == "mail" for a in self.broker.accounts.all())
+                          else ack_timeout),
             **({} if smtp else {"dispatch.send": ack_timeout})}
         if smtp:
             with self.broker._tx():
