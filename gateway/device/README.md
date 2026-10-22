@@ -195,6 +195,45 @@ legacy service mailbox after approval. Operator revocation is an immediate
 emergency stop, so a stale pending rotation cannot undo it. Re-prepare and sign a
 fresh rotation if you intend to resume the account.
 
+## Inviting a client without effect authority
+
+Signed mode does not allow operator root issuance. A paired person can first
+request their own narrowly scoped invitation root. Write an explicit scope file,
+for example `invite-scope.json` containing
+`{"ops":["derive"],"budget":0,"expires_in":3600}`. These are example bounds;
+service caps and the person's signature determine the actual authority.
+
+From `gateway/` on that person's device:
+
+```bash
+python3 device/purser_person.py request-root --scope invite-scope.json --idem client-inviter-1
+python3 device/purser_person.py run
+```
+
+Review and sign the exact request on the approvals page. Then repeat the same
+`request-root` command to retrieve its status and public `root` ID (not a handle).
+If you already have a live owner root with `derive`, use that root ID instead.
+
+```bash
+python3 device/purser_person.py invite-client --grant ROOT-ID --name claude-notes --expires-in 600 --idem invite-claude-notes-1
+```
+
+This existing `agent.invite` exchange is signed by the paired device's session.
+The invitation has **no operations, documents, recipients, endpoints or accounts**.
+Transfer its code and certificate fingerprint privately to the client. Enroll
+with the existing agent CLI using a fresh identity path, then use MCP's
+[request/status/adopt flow](../sdk/purser_mcp/README.md#request-observe-adopt).
+The client's session key stays with the client; the person must sign the separate
+exact scope before any useful authority is created. No operator socket is exposed
+and there is no new bootstrap exception.
+
+An identical invitation retry may return `code: null` after the first response;
+codes are not stored in plaintext. Lost invitation/enrollment replies require
+inspection and the existing reissue/new-invitation procedure, not overwriting a
+session key or discarding unfinished task state. Full recoverable provisioning
+is still X02 in the shared register. These commands neither prepare credentials
+nor add documents.
+
 ## Browser support
 
 Use Safari or Chrome. Both treat `http://localhost` as a secure page, which WebAuthn requires. The passkey must be created and used on the same page origin (`http://localhost:8790`), so don't change the port.

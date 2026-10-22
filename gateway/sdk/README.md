@@ -77,6 +77,48 @@ bounded by each requested kind's configured cap. Reads/document writes do not
 spend it. Renewal requires another request and another person signature. Repeating
 an ID returns the original request, including after expiry/revocation.
 
+## Durable task adoption (step 39)
+
+`AccessSession` adds explicit adoption and durable retry bindings without changing
+the raw `Client` methods above. The caller still supplies every operation ID:
+
+```python
+from purser_client import AccessSession, Client, Identity
+
+identity = Identity.load("agent.json")
+with Client.remote(identity) as client:
+    with AccessSession(client, identity, "task-access.json", "weekly-report") as access:
+        requested = access.request("matt", scope, idem="weekly:authority:1")
+        observed = access.status(requested["request"])  # read-only, never adopts
+        # After the person signs on their device:
+        access.adopt(requested["request"])
+        operation_id = "weekly:run-42:file"
+        handle = access.bind(operation_id, "http.send")  # durable before wire
+        result = client.http("POST", endpoint, body=payload, idem=operation_id, handle=handle)
+```
+
+State schema 1 is private, atomically replaced and synced; unknown versions and
+identity/gateway/task mismatches are refused. The process holds an exclusive
+kernel lock on a sibling `.lock` file. Keep state and lock with the identity;
+never discard them to retry unfinished work. A persisted adoption is restored
+after restart; observing a newly approved request never selects it automatically.
+Expired/revoked grants are refused by the gateway without fallback or renewal.
+
+`bind` keeps the original handle on retry, even after another root is adopted.
+`access.outcome(idem)` finds outcomes under saved authority. `remember_approval`
+and `approval_handle` preserve an exact-effect approval's original requester
+context. MCP wires these methods together; a standalone SDK caller must use the
+returned handle explicitly for every corresponding mutation/retry. The SDK never
+intercepts raw `Client` calls or invents IDs.
+
+Before an unseen ID is bound to fresh authority, the session looks for recorded
+effects under prior handles, including the initial pre-state client grant. This
+protects known older effects; it cannot reconstruct unrecorded intent from the
+stateless frontend or a lost state file. Stop old clients and inspect unfinished
+work before moving them. History grows with task operations/adoptions; there is
+no pruning/export/backup workflow in this step. POSIX locking/fsync were tested
+in WSL; native Windows uses stdlib locking and has not been exercised here.
+
 ## The MCP server
 
 [`purser_mcp`](purser_mcp/README.md) is one Purser agent as an MCP server (D29), built on this SDK: any MCP client (Claude Code, Claude Desktop) acts through Purser with ordinary tool calls.

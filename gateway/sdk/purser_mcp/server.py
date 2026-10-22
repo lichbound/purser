@@ -26,15 +26,16 @@ import json
 import sys
 from typing import Any, Callable
 
-from purser_client import (Client, Identity, NotSent, PurserError, ReplyLost, Unsupported,
-                           stable_id)
+from purser_client import (AccessSession, Client, Identity, NotSent, PurserError, ReplyLost,
+                           Unsupported, default_access_path, stable_id)
+from purser_client.access import VULNERABILITIES as ACCESS_VULNERABILITIES
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER = {"name": "purser", "version": "1"}
 TEXT_LIMIT = 20_000  # characters of a document or response body shown to the model
 
 # Vulnerable controls, for tests only: each removes one protection.
-VULNERABILITIES = frozenset({
+VULNERABILITIES = ACCESS_VULNERABILITIES | frozenset({
     "random_operation_ids",  # each call gets a fresh ID: a retried call acts again
     "handles_in_output",     # the agent's handle appears in what the model sees
 })
@@ -58,6 +59,31 @@ def _schema(properties: dict, required=()) -> dict:
 _REPEAT = {"type": "integer", "minimum": 0, "description":
            "0 (default) for this effect; 1, 2, ... only to do an identical effect again on purpose"}
 _ADDRESSES = {"type": "array", "items": {"type": "string"}}
+
+_SCOPE = _schema({
+    "ops": {"type": "array", "items": {"type": "string", "enum": ["read", "write", "send", "http", "derive"]}},
+    "objects": _ADDRESSES, "recipients": _ADDRESSES, "endpoints": _ADDRESSES, "accounts": _ADDRESSES,
+    "writes": {"type": ["array", "null"], "items": {"type": "string"}},
+    "pins": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+    "expires_in": {"type": "number", "exclusiveMinimum": 0, "maximum": 604800},
+    "budget": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+    "max_recipients": {"type": ["integer", "null"], "minimum": 1, "maximum": 200},
+}, ["ops", "expires_in", "budget"])
+
+ACCESS_TOOLS = [
+    {"name": "request_access", "description": "Ask a named person for exact, finite task authority. "
+     "This creates no authority and never adopts it. The person decides on their own device. "
+     "Identical requests return the same request, even after expiry; repeat starts a deliberate renewal.",
+     "inputSchema": _schema({"person": {"type": "string"}, "scope": _SCOPE, "repeat": _REPEAT},
+                            ["person", "scope"])},
+    {"name": "access_status", "description": "Read this task's access request: pending, approved, "
+     "declined or expired, plus the issued grant's current status. Reading never adopts authority.",
+     "inputSchema": _schema({"request": {"type": "string"}}, ["request"])},
+    {"name": "adopt_access", "description": "Explicitly use an approved, currently active request "
+     "for future work. Existing operations and uncertain effects keep their original authority. "
+     "This never approves a request or renews authority.",
+     "inputSchema": _schema({"request": {"type": "string"}}, ["request"])},
+]
 
 TOOLS = [
     {"name": "purser_authority", "description": "What this task may do: operations, documents, "
@@ -108,11 +134,12 @@ class ToolError(Exception):
 
 
 class PurserMCP:
-    def __init__(self, client: Client, task: str, vulnerabilities=()):
+    def __init__(self, client: Client, task: str, vulnerabilities=(), *, access=None):
         unknown = set(vulnerabilities) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown vulnerabilities: {sorted(unknown)}")
         self.client, self.task = client, task
+        self.access = access
         self.vulns = frozenset(vulnerabilities)
         stable_id(task)  # the task name must be a valid ID part
         self.handlers: dict[str, Callable[[dict], Any]] = {
@@ -120,6 +147,24 @@ class PurserMCP:
             "write_document": self._write, "send_mail": self._mail, "http_request": self._http,
             "request_approval": self._request_approval, "approval_status": self._approval_status,
             "check_outcome": self._check_outcome}
+        if self.access is not None:
+            self.handlers.update(request_access=self._request_access, access_status=self._access_status,
+                                 adopt_access=self._adopt_access)
+
+    def _request_access(self, a):
+        return self.access.request(a["person"], a["scope"], idem=self.operation_id("request_access", a))
+
+    def _access_status(self, a):
+        return self.access.status(a["request"])
+
+    def _adopt_access(self, a):
+        return self.access.adopt(a["request"])
+
+    def _mutation_handle(self, idem, kind, approval=None):
+        if self.access is None:
+            return {}  # compatibility for callers embedding the original in-memory facade
+        chosen = self.access.approval_handle(approval) if approval else None
+        return {"handle": self.access.bind(idem, kind, handle=chosen)}
 
     # ---- operation IDs from content ------------------------------------------
 
@@ -160,7 +205,7 @@ class PurserMCP:
     def _write(self, a):
         idem = self.operation_id("write_document", a)
         version = self.client.write(a["object"], a["text"].encode(), expect_version=a["expect_version"],
-                                    idem=idem)
+                                    idem=idem, **self._mutation_handle(idem, "obj.write"))
         return {"object": a["object"], "version": version, "operation_id": idem}
 
     def _mail(self, a):
@@ -168,13 +213,15 @@ class PurserMCP:
         out = self.client.mail(to=a["to"], cc=a.get("cc", ()), bcc=a.get("bcc", ()),
                                subject=a["subject"], body=a["body"],
                                attachments=a.get("attachments", ()), approval=a.get("approval"),
-                               idem=idem, **({"account": a["account"]} if "account" in a else {}))
+                               idem=idem, **self._mutation_handle(idem, "mail.send", a.get("approval")),
+                               **({"account": a["account"]} if "account" in a else {}))
         return self._outcome(out, idem)
 
     def _http(self, a):
         idem = self.operation_id("http_request", a)
         out = self.client.http(a["method"], a["url"], headers=a.get("headers"),
                                body=a.get("body", "").encode(), approval=a.get("approval"), idem=idem,
+                               **self._mutation_handle(idem, "http.send", a.get("approval")),
                                **({"account": a["account"]} if "account" in a else {}))
         return self._outcome(out, idem)
 
@@ -202,19 +249,25 @@ class PurserMCP:
         elif tool == "write_document":
             wire = {"object": args["object"], "expect_version": args["expect_version"],
                     "data": base64.b64encode(args["text"].encode()).decode()}
-        r = self.client.request_approval(_WIRE_OP[tool], wire, idem=idem)
+        r = self.client.request_approval(_WIRE_OP[tool], wire, idem=idem,
+                                        **self._mutation_handle(idem, "approval.request"))
+        if self.access is not None:
+            self.access.remember_approval(r["approval"], idem)
         return {"approval": r["approval"], "expires_in": r.get("expires_in"),
                 "next": "The person decides on their own device. Use approval_status, then call "
                         f"{tool} with the same arguments and approval set to this ID."}
 
     def _approval_status(self, a):
         wait = float(a.get("wait_seconds", 0))
-        status = (self.client.wait_for_approval(a["approval"], timeout=wait) if wait
-                  else self.client.approval_status(a["approval"]))
+        bound = self.access.approval_handle(a["approval"]) if self.access else None
+        kwargs = {"handle": bound} if bound else {}
+        status = (self.client.wait_for_approval(a["approval"], timeout=wait, **kwargs) if wait
+                  else self.client.approval_status(a["approval"], **kwargs))
         return {"approval": a["approval"], "status": status}
 
     def _check_outcome(self, a):
-        out = self.client.outcome_of(a["operation_id"])
+        out = (self.access.outcome(a["operation_id"]) if self.access else
+               self.client.outcome_of(a["operation_id"]))
         return {"operation_id": a["operation_id"], "status": out.status if out else "none"}
 
     # ---- calling a tool ---------------------------------------------------------
@@ -232,7 +285,7 @@ class PurserMCP:
             text, is_error = json.dumps({"reply_lost": True, "meaning":
                 "Sent, but the answer was lost. Repeat the identical call: it returns the first "
                 "result and never acts twice."}), True
-        except (NotSent, Unsupported, ToolError, ValueError, TypeError, KeyError) as exc:
+        except (NotSent, Unsupported, ToolError, ValueError, TypeError, KeyError, OSError) as exc:
             text, is_error = json.dumps({"error": f"{type(exc).__name__}: {exc}"}), True
         return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
@@ -250,11 +303,17 @@ class PurserMCP:
                 version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
                 result = {"protocolVersion": version,
                           "capabilities": {"tools": {"listChanged": False}},
-                          "serverInfo": SERVER, "instructions": INSTRUCTIONS}
+                          "serverInfo": SERVER, "instructions": INSTRUCTIONS + (
+                              "\nFor new task authority use request_access, then access_status. "
+                              "Only the person can approve on their device. After approval, "
+                              "adopt_access explicitly selects it for future work. Existing "
+                              "operations keep their original authority, even after expiry or "
+                              "revocation; never redo uncertain work under a fresh request."
+                              if self.access is not None else "")}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS}
+                result = {"tools": TOOLS + (ACCESS_TOOLS if self.access is not None else [])}
             elif method == "tools/call":
                 try:
                     result = self.call_tool(params.get("name"), params.get("arguments") or {})
@@ -294,9 +353,14 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--identity", required=True, help="the agent's enrollment file (owner-only)")
     ap.add_argument("--task", required=True, help="this task's name: part of every operation ID")
+    ap.add_argument("--access-state", help="private task authority/retry state (default: beside identity)")
     ap.add_argument("--vulnerable", default="", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args(argv)
     vulns = tuple(v for v in args.vulnerable.split(",") if v)
-    with Client.remote(Identity.load(args.identity)) as client:
-        PurserMCP(client, args.task, vulns).serve()
+    identity = Identity.load(args.identity)
+    path = args.access_state or default_access_path(args.identity, args.task)
+    with Client.remote(identity) as client:
+        with AccessSession(client, identity, path, args.task,
+                           vulnerabilities=set(vulns) & ACCESS_VULNERABILITIES) as access:
+            PurserMCP(client, args.task, vulns, access=access).serve()
     return 0

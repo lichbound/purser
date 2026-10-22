@@ -1,6 +1,6 @@
 # Wire protocol (draft v1)
 
-**Status:** draft v1, updated through D30 accounts and Locker, 2026-10-20. Optional account support is advertised as `accounts`; clients explicitly using it check that feature. Bump `v` on an incompatible wire change.
+**Status:** draft v1, updated through step 39 client onboarding, 2026-10-21. Optional account support is advertised as `accounts`; clients explicitly using it check that feature. Bump `v` on an incompatible wire change.
 
 Every process in the experiment talks to the others only through this protocol. The attack suite and the observer depend on this document, never on broker code (note 58, "Language and protocol"). A broker rewritten in another language must pass the same suite. The agent-side SDK (`sdk/purser_client`, D27) is a client of this document too: it shares no code with the gateway.
 
@@ -221,6 +221,70 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 `view.approvals` includes root requests under `op: "root.grant"`, and the pane
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
+
+## Client onboarding and adoption (step 39)
+
+No new gateway operation, signing domain, wire version or database migration.
+The SDK's `AccessSession` and MCP CLI compose existing authenticated operations:
+
+| MCP tool | Existing wire operation | Local effect |
+|---|---|---|
+| `request_access(person, scope, repeat?)` | `root.request` with a content-derived task ID | Save request intent before sending; retain the returned request ID, never adopt |
+| `access_status(request)` | `root.status` | Read only; return request/scope/grant-status metadata, never a handle |
+| `adopt_access(request)` | Fresh `root.status` | Require this task's known request, same person/requester, `approved` and `grant_status: active`; atomically persist selection before using its handle |
+
+Public tool results allow only `request`, `person`, `requester`, `status`, `scope`,
+`grant`, `root`, `grant_status` and adoption's `adopted: true`. No handle, session
+key or credential reaches the model. A read of approved status does not select
+it. A repeated request returns its original result; renewal requires an explicit
+new request ID/`repeat` and another exact person signature. No automatic fallback,
+renewal or selection on reconnect. Restoring a previously explicit adoption after
+restart is distinct from adopting a newly approved request.
+
+The CLI exposes eleven tools; the original in-memory `PurserMCP(client, task)`
+embedding remains eight unless given an `AccessSession`. The schema for scope is
+the same as `root.request`. Features still gate `root_requests`; unsupported
+services refuse that operation locally rather than using operator issuance.
+
+Before a write/effect/approval request is attempted, its ID is durably bound to
+the selected handle. Retries, exact-effect approval status/use and outcome lookup
+keep the old context after a fresh grant is adopted. Reservations and original
+decision IDs remain the gateway's; this client bookkeeping never settles or
+resends an effect by itself. Refused attempts also keep their binding. Only a
+known refusal permits a deliberate fresh attempt via a new `repeat`; uncertain
+work must retain its original ID. For an unseen ID, known earlier effects are
+looked up under saved prior handles before binding it to fresh authority.
+
+Per-task access JSON has **schema 1**, at `IDENTITY.access-TASKHASH.json` by default
+(`TASKHASH` is the first 24 hex characters of SHA-256 of the task name). Explicit
+`--access-state` overrides the path, not its identity/task checks. Fields:
+`binding` (gateway fingerprint, peer, session-key digest, task), `initial_handle`,
+`adopted` (request/handle or null), `history` (initial and explicitly adopted
+handles), `requests` (caller IDs mapped to person/scope/request ID or null), and
+`operations` (IDs mapped to kind/handle and optional approval ID). Raw handles
+stay in this private local state. The session key remains in the identity file.
+
+There is no pre-versioned access-file format: an absent file creates schema 1;
+unsupported versions, malformed state, foreign bindings, public files and
+symlinks are refused. JSON is atomically replaced with mode 0600 after file sync,
+then the parent directory is synced on POSIX. Failed writes disable the current
+session until restart. An owner-only sibling `.lock` file carries a nonblocking
+exclusive kernel lock for the process lifetime; keep its inode after release.
+No caller may remove the lock file to bypass a live writer. POSIX behavior is
+tested in WSL; the stdlib Windows lock branch is not hardware-verified here.
+
+The person helper adds `request-root --scope FILE --idem ID` for the person's own
+exact request and `invite-client --grant ROOT --name PEER --expires-in SECONDS
+--idem ID`. The latter uses `root.mine` to select an owned live root, then
+`agent.invite` with empty operations, objects, recipients, endpoints, accounts,
+writes and pins. Existing `derive`, narrowing, invitation expiry and enrollment
+checks still apply. No implicit bootstrap authority or new person-signing rule.
+
+Existing one-use enrollment is unchanged. Lost enrollment replies, missing local
+intent from a stateless client and lost/deleted access state are not silently
+reconstructed. Stop older clients and inspect unfinished work before moving them;
+do not discard state to get fresh authority. Full recoverable provisioning is X02,
+and Bosun adoption is W05, in the shared project register.
 
 ## Owner-signed account changes (D28/D30, step 37)
 

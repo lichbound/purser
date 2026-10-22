@@ -81,7 +81,8 @@ def test_the_protocol_basics(mcp):
     c = mcp.start()
     names = [t["name"] for t in c.rpc("tools/list")["result"]["tools"]]
     assert names == ["purser_authority", "read_document", "write_document", "send_mail",
-                     "http_request", "request_approval", "approval_status", "check_outcome"]
+                     "http_request", "request_approval", "approval_status", "check_outcome",
+                     "request_access", "access_status", "adopt_access"]
     assert c.rpc("ping")["result"] == {}
     assert c.rpc("resources/list")["error"]["code"] == -32601
     assert c.rpc("tools/call", {"name": "no_such_tool", "arguments": {}})["error"]["code"] == -32602

@@ -10,11 +10,12 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Reconciliation (2026-10-21):** [STATUS.md](STATUS.md) is the shared register for Purser/Bosun implementation, validation, review, hardware evidence, deployment knowledge and outstanding work. This session changes documentation only; see [the reconciliation record](gateway/reports/docs-reconciliation-2026-10-21.md).
-> - **Source baseline:** gateway step 38 (`64416eb`), schema 6; Bosun slice 9 including Claude's regression additions. Dated counts and evidence are linked from the register.
-> - **Review next:** Matt requested Claude review of gateway steps 34–38 after this session (W01). PC/iPhone QR, Windows Hello and visible Mac notifications still need deliberate hardware checks (W02); see [PC setup](gateway/device/README.md#approving-on-this-pc).
-> - **Integration next:** explicit MCP/client onboarding (W03), followed by Bosun signed-root adoption/renewal (W05/X01). The gateway capability exists; Bosun's current interim operator setup is refused after signed-mode cutover.
-> - **Live service:** not inspected or changed during reconciliation. No live caps, account adoption, enrollment or upgrade were performed in steps 34–38. Current installation state must not be inferred from source state; rollout remains W06.
+> - **Source state (2026-10-21):** [gateway step 39](gateway/reports/gateway-39-client-onboarding.md) implements W03: MCP request/status/adopt tools, private durable task state and original-authority retry bindings. Gateway schema remains 6; no new gateway wire operation. Final validation is recorded in the report and [shared register](STATUS.md).
+> - **Fresh clients:** the person's helper prepares an exact signed invitation root and invites with zero operations. The client enrolls through the existing exchange, requests its real scope and explicitly adopts only after the person's signature. [Setup](gateway/device/README.md#inviting-a-client-without-effect-authority).
+> - **State continuity:** retain the identity, per-task access JSON and lock file. Existing effects/approvals keep their original authority after adoption and restart. No fallback or automatic renewal. Older stateless clients and lost enrollment replies need inspection; X02 remains open.
+> - **Review/hardware:** gateway steps 34–39 await Claude review (W01). Windows/iPhone QR, Windows Hello, visible Mac delivery and native Windows task-state behavior have no new hardware proof (W02).
+> - **Next integration:** Bosun signed-root adoption/renewal remains W05/X01; its current interim setup is refused after cutover. Locker recovery/rewrap is W04. W03 does not change Bosun or the live installation.
+> - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched. Deliberate rollout remains W06.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
 

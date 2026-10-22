@@ -790,6 +790,32 @@ def prepare_account(device, args):
                                credential=credential, idem=args.idem)
 
 
+CLIENT_VULNERABILITIES = frozenset({"client_invite_authority"})
+
+
+def request_client_root(device, scope, idem):
+    """Prepare the person's own exact finite root; their passkey still decides."""
+    return device.gateway.call("root.request", person=device.state["peer"], scope=scope, idem=idem)
+
+
+def invite_client(device, grant, name, expires_in, idem, *, vulnerabilities=()):
+    """Use an existing derive root only to enroll a client with no operations."""
+    if set(vulnerabilities) - CLIENT_VULNERABILITIES:
+        raise ValueError("unknown client invitation vulnerability")
+    reply = device.gateway.call("root.mine")
+    if not reply.get("ok"):
+        return reply
+    chosen = next((g for g in reply["result"]["grants"] if g["grant"] == grant), None)
+    if chosen is None:
+        raise ValueError("unknown live owner root")
+    bounds = {"ops": [], "objects": [], "recipients": [], "endpoints": [],
+              "accounts": [], "writes": [], "pins": {}}
+    if "client_invite_authority" in vulnerabilities:
+        bounds = {"ops": chosen["ops"]}
+    return device.gateway.call("agent.invite", chosen["handle"], name=name,
+                               expires_in=expires_in, idem=idem, **bounds)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -808,6 +834,14 @@ def main() -> None:
     account.add_argument("--header", default="Authorization")
     account.add_argument("--idempotent", action="store_true")
     account.add_argument("--window", type=float)
+    root = sub.add_parser("request-root", help="prepare your own finite root for passkey approval")
+    root.add_argument("--scope", type=Path, required=True, help="explicit JSON scope file")
+    root.add_argument("--idem", required=True)
+    invitation = sub.add_parser("invite-client", help="enroll a client with zero operations")
+    invitation.add_argument("--grant", required=True, help="live owner root ID with derive")
+    invitation.add_argument("--name", required=True, help="new client peer name")
+    invitation.add_argument("--expires-in", required=True, type=float)
+    invitation.add_argument("--idem", required=True, help="reuse only for an exact retry")
     args = ap.parse_args()
     if args.cmd == "notify-test":
         result = MacNotices().send(*PENDING_NOTICE)
@@ -834,6 +868,19 @@ def main() -> None:
         if not STATE.exists():
             sys.exit("Not paired yet. Run the pair command first.")
         device = Device(json.loads(STATE.read_text()))
+        if args.cmd in ("request-root", "invite-client"):
+            result = (request_client_root(device, json.loads(args.scope.read_text()), args.idem)
+                      if args.cmd == "request-root" else
+                      invite_client(device, args.grant, args.name, args.expires_in, args.idem))
+            if not result.get("ok"):
+                sys.exit("Client setup refused: " + str(result.get("error", {}).get("reason")))
+            shown = {k: v for k, v in result["result"].items() if k != "handle"}
+            print(json.dumps(shown))
+            if args.cmd == "request-root" and shown.get("status") == "pending":
+                print("Review and sign in the approvals page. No authority is created until approval.")
+            elif args.cmd == "invite-client":
+                print("Transfer the invitation privately. It grants no operations; the client must request scope.")
+            return
         if args.cmd == "account":
             result = prepare_account(device, args)
             if not result.get("ok"):

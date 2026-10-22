@@ -221,6 +221,16 @@ Its second client, an expense filer with no orchestrator, files once and mails o
 - refusals come back as readable tool results;
 - operation IDs come from each call's exact content, so an identical call acts once.
 
+**Explicit client onboarding** ([step 39](gateway/reports/gateway-39-client-onboarding.md))
+adds request/status/adopt tools on the existing signed-root operations. The person
+can invite a fresh client with no operations through a signed device session;
+the client requests exact finite scope and the person signs it separately.
+Observing approval never adopts authority. Explicit adoption is persisted per
+identity/task, and every mutation is bound to its original authority before the
+wire. A killed/restarted client keeps that binding after new authority is adopted,
+so old held work never moves onto a fresh root. No automatic renewal/fallback,
+operator access, signing tool or credential management is added to MCP.
+
 **The first client is Bosun** ([`Orchestrator/`](Orchestrator/README.md)), an orchestrator that uses Purser as an ordinary, untrusted client.
 - **Its report workflow:** two analyst agents, an assembler, and a sender, each a worker process holding its own Purser key, one of them on another machine.
 - **The analysts:** each is a model loop (Gemini, function calling). Its only tools are reads through Purser and handing in its draft, and its model calls are `http.send` to one endpoint with its own call budget. Purser holds the model key.
@@ -252,6 +262,7 @@ Labels are from [note 34](docs/proposals/34-enforcement-and-evidence-map.md): *s
 | Person-signed roots (D28): exact signed scope; configured caps and account eligibility; one shared pool and one issuance; client session binding; signed root revocation; durable cutover from operator issuance | Enforced against software passkeys, the standalone device helper and SDK on disposable services ([step 36](gateway/reports/gateway-36-signed-roots.md)); live cutover and native-device proof remain pending |
 | Owner-signed accounts (D28/D30): sealed pending credentials; exact owner consent; atomic activation; revision-bound emergency stops; private views and replay-safe decisions | Enforced through disposable services, the CLI and device helper, synthetic HTTP/SMTP providers and schema-5 state written by released code ([step 37](gateway/reports/gateway-37-signed-accounts.md)); no live upgrade |
 | Device notices and PC passkeys (D28): read-only background monitoring; recovery warnings independent of grant expiry; private/deduplicated/retried notices; local or nearby-phone chooser; loopback page boundaries | Enforced through synthetic services, software passkeys, an independent JavaScript page probe and a captured native adapter ([step 38](gateway/reports/gateway-38-device-notices.md)). No live enrollment, native Windows/iPhone QR demonstration or macOS visible-delivery proof |
+| Explicit MCP/client onboarding (W03): zero-operation invitation, exact scope request, read-only status, explicit live-grant adoption, private durable state and original-root retry bindings | Tested through software passkeys, the real MCP stdio process and independent synthetic-provider/SQLite observations, including killed processes and held reservations ([step 39](gateway/reports/gateway-39-client-onboarding.md)); native hardware and live rollout remain separate |
 | The Locker (D30): encrypted credential versions; revocation and locked startup without changed authority; owner-only file keys; old-version HTTP and SMTP reply redaction | Enforced against synthetic providers and disposable service state; actual Windows TPM round trip from WSL ([step 34](gateway/reports/gateway-34-locker.md)). Pre-upgrade backups retain plaintext |
 | Versioned migrations (step 33): state from steps 24, 27 and 32, written by their own code, opens under today's gateway with a copy saved first; nothing old is lost or revived (handles work, revocations hold, spent budgets stay spent, the old send replays without acting); a failed migration changes nothing; state from a newer gateway is refused | Enforced against saved databases ([report](gateway/reports/gateway-33-migrations.md)) |
 | The pane's sign-in carries no cookie (step 32): the token travels in a link fragment and an Authorization header, kept in the tab's own storage, so no other local server receives it | Enforced against the pane process; checked in a browser on the live service ([report](gateway/reports/gateway-32-pane-token.md)) |
@@ -300,6 +311,7 @@ How the evidence was checked:
 - **The broker is the largest trusted component.** Tool rendering can now run outside it, untrusted and checked by read-back ([report](gateway/reports/gateway-5-adapters.md)), but each tool's rules and checker stay trusted. A tool whose output can't be fully checked needs another argument.
 - **Interim person accounts.** Before configured cutover, operator additions stay marked interim. After cutover, additions/rotations wait for the owner's signature; existing accounts require explicit adoption. Operator revocation remains an immediate audited stop. Old unbound pending approvals require fresh account-bound approval. Account-aware clients use `hello` features; the database schema is a storage contract.
 - **Root-grant rollout.** Unconfigured services remain explicitly interim. Configured caps cut over to person-signed roots; the operator may stop but cannot issue/invite new roots after that cutover. Existing grants retain expiry/revocation rules. Read/write quotas and separate per-operation pools are not implemented; the shared external-effect pool is bounded by every requested external kind's cap.
+- **Client state continuity.** MCP access state keeps private handles and retry bindings; retain it and its lock with the identity. Known earlier effects can be found under old authority, but missing local intent from the stateless frontend or lost enrollment replies cannot be silently reconstructed. Stop older clients and inspect outstanding work before moving them. Native Windows state-locking/fsync behavior and a packaged setup UI are not demonstrated; the verified runtime is WSL. Bosun has not adopted this SDK flow.
 - **The prototype** serializes all checks and commits under one lock, is untested against power loss, and has no connection limits. Its mail provider is SMTP (tried with iCloud), and a person's interface is a minimal device page.
 - **An allowed request can still do anything its body asks.** An HTTP endpoint grant bounds the method and path, not what an allowed POST body causes. Application-level limits (one draft invoice under an amount) need typed operations (review 65).
 - **Model calls disclose what they carry.** Holding the key at the gateway doesn't keep documents from the model provider. A task's setup should make that destination explicit.
@@ -313,7 +325,7 @@ How the evidence was checked:
 | Question | Where |
 |---|---|
 | Identity for agents running on other machines | Key-bound sessions built and tested ([report](gateway/reports/gateway-2-remote.md)). TLS 1.3 with a pinned certificate, session keys kept across restarts, and invitations: a delegator gets a single-use code, and the agent enrolls with its own key ([report](gateway/reports/gateway-12-invitations.md)). Still open: attesting what code the remote agent runs |
-| Remaining MCP/client integration | The MCP server ran with Claude Code (D29, step 29; §7). Explicit onboarding/adoption of signed authority remains W03; MCP resources and prompts remain unimplemented |
+| Remaining MCP/client integration | The MCP server ran with Claude Code (D29, step 29; §7). Request/status/adopt onboarding is implemented in step 39; recoverable initial provisioning (X02), Bosun adoption (W05), MCP resources and prompts remain open |
 | Hardware that shows what it signs (trusted display, note 30): a passkey proves the person was there, not what they saw; how a person learns that a recovery has started when their devices are offline; certificate issuance and renewal | Reports for [step 8](gateway/reports/gateway-8-display-keys-tls.md), [step 9](gateway/reports/gateway-9-passkey.md), and [step 10](gateway/reports/gateway-10-devices-recovery.md) |
 | Whether the private-task compartment belongs in the first product | D9, note 28 |
 | A person answering the reader cards | Note 44 |

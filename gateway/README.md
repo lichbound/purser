@@ -59,6 +59,7 @@ not independent review or live deployment.
 | Gateway 36. Person-signed roots | **Done 2026-10-20.** 885 tests pass. D28 phase 4 begins: bounded requests, exact signed scope, atomic owner/client issuance, shared budgets, device grant views and signed revocation. Explicit configured cutover closes operator issuance. See [the report](reports/gateway-36-signed-roots.md) |
 | Gateway 37. Owner-signed accounts | **Done 2026-10-20.** 928 tests pass. Person-account add/import/rotate/adopt/revoke requests, sealed pending credentials, exact device consent, atomic activation and immediate audited operator emergency revocation. Schema 6; historical state preserved. See [the report](reports/gateway-37-signed-accounts.md) |
 | Gateway 38. Device notices and PC passkeys | **Done 2026-10-20.** 964 tests pass. Background waiting/recovery notices, a persistent warning banner, and local or nearby-phone passkey choices for PC/Mac approvals. Native macOS submission adapter; actual phone/OS UI still needs hardware verification. See [the report](reports/gateway-38-device-notices.md) |
+| Gateway 39. Explicit client onboarding | **Done 2026-10-21.** 1,019 tests pass. W03: SDK/MCP request/status/adopt tools, private durable task state, original-root retries and zero-operation device invitations. No gateway schema/wire change; review/hardware/live rollout remain separate. See [the report](reports/gateway-39-client-onboarding.md) |
 
 ## Accounts (D30)
 
