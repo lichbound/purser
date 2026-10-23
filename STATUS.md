@@ -1,6 +1,6 @@
 # Current project status
 
-Updated **2026-10-22**, through gateway step 40 and reviewed Bosun slice 9.
+Updated **2026-10-23**, through gateway step 41 and reviewed Bosun slice 9.
 The previous documentation reconciliation recorded source checkpoint `64416eb`.
 This is the shared current-status register for Purser and Bosun. It records
 repository evidence; it is not a live-service health check.
@@ -29,6 +29,7 @@ deployment. A recommendation in a report is not a decision by Matt.
 | Signed roots and person-account management, steps 36–37 | Exact signed requests, atomic issuance/activation, durable cutover, audited emergency stops; gateway schema **6** | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys and disposable services; new signed-mode flow not demonstrated on real devices | Live caps, account adoption and cutover not performed in these steps |
 | Device notices and PC passkeys, step 38 | Background monitoring, loopback-page protections and browser local/phone chooser | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys, captured native adapter and JavaScript probe; Windows Hello, PC/iPhone QR and visible Mac notification delivery remain unverified | No PC enrolled or helper autostart installed by this step |
 | Explicit SDK/MCP client onboarding, step 39 | Exact scope request/status/adopt, durable private per-task bindings, zero-operation invitations | Claude reviewed 2026-10-21 (W01); findings open | Software passkeys, real stdio process, independent synthetic-provider/SQLite evidence; native Windows state behavior not exercised | No live setup, enrollment or cutover performed |
+| Review fixes and document ownership, steps 40–41 | Step 40: W01 findings F3–F8. Step 41 (D31): owners, owner-signed revocable shares with re-share permission, per-root basis rechecked at every use; gateway schema **7** | Not independently reviewed (Claude wrote these steps) | In-process and disposable signed-mode service with the device helper's software passkey; page controls not run in a browser | No live upgrade; `doc own --owner matt` not run on the live service |
 | Bosun, through slice 9 | Confined local workers, remote report workflow, metrics, scheduling, durable reservations and versioned state | Claude approved slices 7–9; [slice 9 review](Orchestrator/reports/slice-9.md#review-claude-2026-10-19) added regression coverage | [Earlier two-machine Gemini/report/Touch ID/iCloud run](Orchestrator/reports/agents.md); standing-service scheduled variant remains to be demonstrated | No timer, live state migration or standing-service setup performed by slices 8–9 |
 
 W01's earlier source-review batch covers commits `8e1befe`, `e014651`, `c421792`,
@@ -37,17 +38,16 @@ reconciliation is a separate change and does not mark that review complete.
 [Step 39](gateway/reports/gateway-39-client-onboarding.md) is in the same scope; the
 [2026-10-21 Claude review](gateway/reports/review-34-39-claude-2026-10-21.md) covers `5cbc75f..fe13488`.
 
-Latest common-source validation is recorded in [step 40](gateway/reports/gateway-40-review-fixes.md#result).
-Step 40 re-ran it: **1,037 gateway tests**, **314 process tests three consecutive
-times**, **339 Bosun tests** and **13 caught planted bugs** after a clean baseline
-([step 40](gateway/reports/gateway-40-review-fixes.md#result)). Review/hardware/live rollout remain separate.
+Latest common-source validation is recorded in [step 41](gateway/reports/gateway-41-object-ownership.md#result):
+**1,074 gateway tests**, **315 process tests three consecutive times**, **339 Bosun
+tests** and **20 of 21 planted bugs caught**, the survivor shown equivalent. Review/hardware/live rollout remain separate.
 Earlier [step 38](gateway/reports/gateway-38-device-notices.md#result) records the
 JavaScript chooser probe and its hardware limits. The documentation-only
 [reconciliation](gateway/reports/docs-reconciliation-2026-10-21.md) retains its own
 dated validation; none of these runs establishes live deployment.
 
 Bosun's three SQLite store kinds use `user_version=1`; its durable JSON contracts
-use schema 1. Gateway storage schema 6 is separate from wire protocol 1 and
+use schema 1. Gateway storage schema 7 is separate from wire protocol 1 and
 negotiated features. No client should infer wire compatibility from a database
 schema number.
 
@@ -60,12 +60,12 @@ roadmap. Matt remains the sole decision-maker.
 
 | ID | Work / current state | Next owner | Evidence needed to close |
 |---|---|---|---|
-| W01 | **Reviewed; F2 open:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 (per-person signed-root scope): Matt chose a policy; design proposed in step 40, awaiting his choice, needed before a second person enrolls | Matt (F2 design), then gateway | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
+| W01 | **Reviewed; F2 in progress:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 became [D31](docs/decisions.md#d31): document ownership done in [step 41](gateway/reports/gateway-41-object-ownership.md); the recipient/endpoint envelope D31(4) remains, needed before a second person enrolls | Gateway (D31(4)) | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
 | W02 | **Pending hardware checks:** PC local passkey, PC/iPhone browser QR and visible Mac notices; device/provider choice remains Matt's | Matt + device helper | A recorded disposable-service enrollment/approval/revocation smoke test and visible generic notice; see [step 38 limits](gateway/reports/gateway-38-device-notices.md#limits) |
 | W03 | **Implemented/tested, reviewed with W01 (F7 fixed in step 40):** [step 39](gateway/reports/gateway-39-client-onboarding.md), request/status/adopt tools, durable retry bindings and zero-operation invitations | Gateway SDK/MCP | Synthetic-device/stdio/provider evidence covers adoption, reconnect, held work and revocation. Review remains W01; native hardware/live rollout W02/W06. Initial enrollment reply recovery remains X02 |
 | W04 | **Open:** Locker recovery, backup and key rewrapping | Matt (policy), gateway Locker (implementation) | Agreed recovery semantics and verified recovery/rotation without reviving authority or exposing keys; [current limits](gateway/reports/gateway-34-locker.md#limits) |
 | W05 | **Partly implemented:** Bosun standing-service scheduling exists; signed-root adoption/renewal and scheduled two-machine demonstration remain | Bosun, building on step 39 | Coordinator obtains fresh finite authority through the signed flow; completed scheduled run and interrupted/held run retain their IDs and reservations. Earlier manual demo is not proof of this path |
-| W06 | **Pending deliberate rollout:** live upgrade, credential import/adoption, configured caps and device enrollment | Matt / operator | Explicit chosen configuration and a recorded upgrade/smoke test. Do not infer installation state from repository commits or inspect live/private files during tests |
+| W06 | **Pending deliberate rollout:** live upgrade, credential import/adoption, configured caps, document owners (`doc own --owner matt`, step 41) and device enrollment | Matt / operator | Explicit chosen configuration and a recorded upgrade/smoke test. Do not infer installation state from repository commits or inspect live/private files during tests |
 | W07 | **Open design work:** OAuth for mail or other accounts | Matt (scope), gateway accounts/Locker | Accepted provider/consent/token-lifecycle design before implementation; encrypted credential storage alone does not implement OAuth |
 | W08 | **Open research/operations:** trusted time/display, offline recovery notice, certificate lifecycle and remote-code attestation | Matt (priorities), relevant components | Evidence for each specific claim; [SPEC §§8–9](SPEC.md#8-known-limits) remains the limits record |
 | W09 | **Pending outside human security review** | Matt | A dated human review with explicit scope and disposition of findings; model/Claude review does not close this item |

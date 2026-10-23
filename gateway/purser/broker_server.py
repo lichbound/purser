@@ -109,6 +109,7 @@ ARGS = {
     "root.show": ({"request"}, set()),
     "root.decide": ({"request", "approve", "display_sha256"}, {"signature", "passkey"}),
     "root.mine": (set(), set()),
+    "object.mine": (set(), set()),
     "account.prepare": ({"action", "name", "idem"}, {"params", "credential"}),
     "account.pending": (set(), set()),
     "account.show": ({"request"}, set()),
@@ -420,8 +421,10 @@ class BrokerServer:
             b.register_human(a["peer"], key)
             return {}
         if op == "store.create":
-            b.store.create(a["object"], base64.b64decode(a["data"]), a.get("name"))
+            b.create_object(a["object"], base64.b64decode(a["data"]), a.get("name"), a.get("owner"))
             return {}
+        if op == "object.assign_owners":
+            return b.assign_owners(a["owner"], a.get("objects"))
         if op == "store.bind_name":
             b.store.bind_name(a["name"], a["object"])
             return {}
@@ -799,6 +802,8 @@ class BrokerServer:
                 return changes.mine(name)
             signature, passkey = _person_proof(a)
             return changes.decide(name, a["request"], a["approve"], a["display_sha256"], signature, passkey)
+        if op == "object.mine":
+            return b.objects_mine(name)
         if op.startswith("root."):
             requests = b.root_requests
             if op == "root.request":

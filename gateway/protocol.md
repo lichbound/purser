@@ -228,6 +228,58 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
 
+## Document owners and shares (D31, step 41)
+
+Every object may have an **owner**, a person. Signed roots cover only what their
+person owns or holds a live share of. Feature `object_shares` advertises this.
+
+**Owners.** The operator names the owner when creating an object
+(`store.create {..., "owner"}`; required after signed-root cutover, refused
+otherwise with an error), or gives existing objects one with
+`object.assign_owners {"owner", "objects"?}`: the listed objects, or every unowned
+object when omitted. The owner must be an enrolled person. An owned object is never
+reassigned (an error); ownership transfer is deferred (note 47). Each assignment is
+journaled `object_owner` with `actor`. `purser-admin doc add ... --owner P`,
+`doc own --owner P [OBJECT ...]` and `doc list` drive these. `object.list` (operator)
+returns `{"objects": [{"object", "owner", "shares": [{"share", "grantor", "person",
+"level", "reshare", "parent", "status"}]}]}` with `status` `active`, `revoked` or
+`inactive` (an ancestor share or the owner's basis is gone). Never document content.
+
+**Shares** are person actions (below) signed on the grantor's device:
+
+- `share_object`, target JSON `{"object", "person", "level": "read" | "write",
+  "reshare": bool}`. `person.challenge` canonicalizes it (sorted keys, compact,
+  ASCII) and returns that exact `target`; the device signs that string. The grantor
+  must own the object (a root share) or hold a live share of it with
+  `reshare: true` and a level at least `level` (a re-share, recorded with its
+  `parent`). `person` must be another enrolled person (`unknown_person`). An
+  unknown object and one the grantor can't share both deny `out_of_scope`.
+  Result adds `share`. Journaled `object_share`.
+- `revoke_share`, target a share ID: the share's grantor or the object's owner
+  (`unknown_share` otherwise). Journaled `object_share_revoked`.
+
+A share is **live** while it is not revoked, its root share's grantor still owns
+the object, and each ancestor share is live, names this share's grantor, permits
+re-sharing and is at least this share's level.
+
+`object.mine` (person session, `{}`) returns `{"owned": [object IDs],
+"received": [{"share", "object", "grantor", "level", "reshare"}], "granted":
+[{"share", "object", "person", "level", "reshare"}]}`, live shares only.
+
+**Signed roots.** `root.request` and `root.decide` require each scope object to be
+an existing object ID that the person owns or holds a live share of, at `write`
+for objects in the effective write set (the display's `writes` line) and `read`
+otherwise. Anything else is `denied/out_of_scope`, the same as an unknown object.
+Issuance records each object's **basis** (`root_object_basis`: ownership, or the
+exact share relied on). Every later use, at admission for reads, writes and mail
+attachments, at write commit, again before mail handoff, and in an approver's
+`approval.decide` coverage check, requires that recorded basis to still hold at
+the needed level. A revoked basis denies `out_of_scope`. A new share never revives
+a root issued under a revoked one; a fresh root is needed. Held effects stay held.
+
+Roots without recorded bases, from interim operator issuance or signed before
+step 41, keep the earlier object rules until they expire or are revoked.
+
 ## Client onboarding and adoption (step 39)
 
 No new gateway operation, signing domain, wire version or database migration.
@@ -543,6 +595,8 @@ purser-person-v1
 | `revoke_device` | a device ID | That device stops: its session key, its connections (closed at once), and its key's decisions. Approvals it gave that haven't been used are voided. Returns `{"voided"}` |
 | `replace_key` | a new Ed25519 public key (base64) | The signing device is retired and the new key added. Decided approvals stay valid |
 | `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
+| `share_object` | canonical share JSON (D31) | Shares a document; returns `{"share"}`. See document owners and shares |
+| `revoke_share` | a share ID | Revokes it and everything relying on it |
 
 Reasons: `not_a_person`, `unknown_action` (no such nonce, or another person's), `bad_signature`, `action_used`, `action_expired`, `unknown_device`, `unknown_recovery`, and `malformed`/`schema` for a target of the wrong kind. The target is checked again when the action is carried out.
 
@@ -622,7 +676,9 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `op` | `args` | Result |
 |---|---|---|
 | `status` | `{}` | `{"version", "state", "uptime", "certificate_sha256", "remote", "clock": {"certain"}, "features", "effect_seconds", "mail", "journal_entries", "schema", "locker", "legacy_mail_ignored"?, "settling", "health"}`. `legacy_mail_ignored` (step 40) lists `credential`, `config` or `retired` when `--smtp-config` differs from the stored `service/legacy-mail` account; the stored account stays in force and the difference is journaled (`account.legacy-config-ignored`, names only) |
-| `store.create`, `store.bind_name` | as on the control channel | Journaled as `operator`, with the object and name, never the data |
+| `store.create`, `store.bind_name` | as on the control channel; `store.create` takes `owner` (required after signed-root cutover) | Journaled as `operator`, with the object, name and owner, never the data |
+| `object.assign_owners` | `{"owner", "objects"?}` | `{"owner", "objects": [assigned]}`. Unowned objects only (D31) |
+| `object.list` | `{}` | Objects with owners and shares, never content (D31) |
 | `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
 | `root.issue` | as `issue_root` | `{"grant": id}`. **Interim only before configured signed-root cutover**; refused afterward. The handle never leaves the gateway |

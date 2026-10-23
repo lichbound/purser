@@ -380,6 +380,7 @@ async function list() {
     }
     view.append(row);
   }
+  view.append(await documents());
   const mine = await (await fetch('/grants')).json();
   if (mine.grants.length) view.append(el('h2', 'Your grants'));
   for (const g of mine.grants) {
@@ -389,6 +390,41 @@ async function list() {
     stop.onclick = () => act('revoke_root', g.grant);
     row.append(stop); view.append(row);
   }
+}
+
+function shareSpec(object) {
+  const person = prompt('Share ' + object + ' with which person?');
+  if (!person) return null;
+  const level = confirm('Allow ' + person + ' to edit it? (Cancel: read only)') ? 'write' : 'read';
+  const reshare = confirm('Allow ' + person + ' to share it further, never more widely? (Cancel: no)');
+  return JSON.stringify({object, person, level, reshare});
+}
+
+async function documents() {
+  const r = await (await fetch('/objects')).json();
+  const box = el('div');
+  const shareable = r.owned.map(o => ({object: o, note: 'yours'})).concat(
+    r.received.filter(s => s.reshare).map(s => ({object: s.object, note: 'shared by ' + s.grantor + ', ' + s.level})));
+  if (!shareable.length && !r.received.length && !r.granted.length) return box;
+  box.append(el('h2', 'Your documents'));
+  for (const d of shareable) {
+    const row = el('div', '', 'item');
+    row.append(el('strong', d.object), el('div', d.note, 'sub'));
+    const b = el('button', 'Share');
+    b.onclick = () => { const spec = shareSpec(d.object); if (spec) act('share_object', spec); };
+    row.append(b); box.append(row);
+  }
+  for (const s of r.received.filter(s => !s.reshare)) {
+    box.append(el('div', s.object + ': shared by ' + s.grantor + ', ' + s.level + ' (no re-share)', 'item sub'));
+  }
+  for (const s of r.granted) {
+    const row = el('div', '', 'item');
+    row.append(el('strong', s.object + ' → ' + s.person),
+               el('div', s.level + (s.reshare ? ', may re-share' : ''), 'sub'));
+    const x = el('button', 'Revoke share'); x.onclick = () => act('revoke_share', s.share);
+    row.append(x); box.append(row);
+  }
+  return box;
 }
 
 async function devices() {
@@ -656,6 +692,11 @@ class Device:
             else:
                 challenge, _ = approval_challenge(q["id"], rec["op"], rec["fingerprint"], rec["display"], approve)
             return 200, {"challenge": b64url(challenge), "credential_id": self.state["credential_id"]}
+        if path == "/objects":
+            hello = self.gateway.call("hello")
+            if "object_shares" not in hello.get("result", {}).get("features", []):
+                return 200, {"owned": [], "received": [], "granted": []}
+            return 200, self.gateway.call("object.mine").get("result", {"owned": [], "received": [], "granted": []})
         if path == "/devices":
             r = self.gateway.call("device.list")
             return 200, r.get("result", {"devices": [], "recoveries": []})
@@ -714,6 +755,10 @@ class Device:
                              f"Unused approvals it gave, now void: {res['voided']}."}
             if res["action"] == "revoke_root":
                 return 200, {"ok": True, "message": f"Revoked {res['target']} and its delegates."}
+            if res["action"] == "share_object":
+                return 200, {"ok": True, "message": f"Shared as {res['share']}."}
+            if res["action"] == "revoke_share":
+                return 200, {"ok": True, "message": f"Revoked {res['target']} and everything relying on it."}
             return 200, {"ok": True, "message": "Recovery cancelled."}
         return 404, {"ok": False, "message": "not found"}
 

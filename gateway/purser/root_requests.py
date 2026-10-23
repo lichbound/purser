@@ -130,6 +130,11 @@ class Requests:
                            for op in set(scope["ops"]) & {"send", "http"})):
                 self.deny(peer, "root_cap_exceeded")
         self.b._account_names(None, scope["accounts"], person, peer, "root.request")
+        if self.basis(person, scope) is None:
+            self.deny(peer)  # unknown, unowned or not shared: one answer (D31)
+
+    def basis(self, person, scope):
+        return self.b.objects.scope_basis(person, scope, set(display.effective_writes(scope)))
 
     def row(self, peer, rid, *, person=False):
         row = self.b.db.execute("SELECT body FROM root_requests WHERE request=?",
@@ -279,6 +284,7 @@ class Requests:
                      writes=None if scope["writes"] is None else frozenset(scope["writes"]),
                      pins=scope["pins"], accounts=frozenset(scope["accounts"]))
         self.b._insert_grant(root)
+        self.b.objects.record_basis(gid, self.basis(value["person"], scope))
         grant = root
         if value["requester"] != value["person"]:
             grant = self.b._insert_child(root, value["requester"], ops, root.objects, root.recipients,

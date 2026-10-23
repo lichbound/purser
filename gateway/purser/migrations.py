@@ -159,6 +159,17 @@ def _account_changes(db: sqlite3.Connection) -> None:
     db.execute("CREATE TABLE IF NOT EXISTS account_revisions(name TEXT PRIMARY KEY, revision INTEGER NOT NULL)")
 
 
+def _object_ownership(db: sqlite3.Connection) -> None:
+    """7: owners, owner-signed shares, and each signed root's per-object basis (D31)."""
+    db.execute("CREATE TABLE IF NOT EXISTS object_owners(object TEXT PRIMARY KEY, owner TEXT NOT NULL, "
+               "actor TEXT NOT NULL, at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS object_shares(share TEXT PRIMARY KEY, object TEXT NOT NULL, "
+               "grantor TEXT NOT NULL, person TEXT NOT NULL, level TEXT NOT NULL, reshare INTEGER NOT NULL, "
+               "parent TEXT, revoked INTEGER NOT NULL DEFAULT 0, device TEXT, at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS root_object_basis(root TEXT NOT NULL, object TEXT NOT NULL, "
+               "share TEXT, PRIMARY KEY(root, object))")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -167,6 +178,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (4, "account registry and grant account scope (D30, step 35)", _accounts),
     (5, "person-signed root requests (D28, step 36)", _root_requests),
     (6, "owner-signed account changes (D28/D30, step 37)", _account_changes),
+    (7, "object owners, shares and signed-root bases (D31, step 41)", _object_ownership),
 ]
 LATEST = MIGRATIONS[-1][0]
 

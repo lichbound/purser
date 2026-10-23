@@ -68,6 +68,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
                 "root.issue", "root.list", "root.invite", "root.revoke",
                 "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
+                "object.assign_owners", "object.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
@@ -275,9 +276,14 @@ class Service:
                 return getattr(views, op.split(".", 1)[1])(b)
         if op.startswith("root."):
             return self._root(op, args)
+        if op == "object.list":
+            with b.lock:
+                return b.objects.operator_view()
+        if op == "store.create" and self.signed_roots and not args.get("owner"):
+            raise ValueError("signed mode: a new object needs --owner (D31)")
         result = self._lab_control(op, args)
         if op in ("store.create", "store.bind_name", "http.credential", "pair.open",
-                  "session.revoke", "reconcile"):
+                  "session.revoke", "reconcile", "object.assign_owners"):
             with b.lock:
                 b.journal.record("operator", action=op, **_audit(op, args))
         return result
@@ -444,8 +450,15 @@ class Service:
     # ---- running ----
 
     def run(self) -> None:
+        # The handler only sets a flag. Setting the Event there could deadlock: a
+        # signal handled while this thread holds the Event's internal lock (entering
+        # wait()) would block forever reacquiring it.
+        self.signalled = False
+
+        def on_signal(*_):
+            self.signalled = True
         for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, lambda *_: self.stopping.set())
+            signal.signal(sig, on_signal)
         schema = self.server.broker.schema
         if schema["applied"]:
             print(f"purser service: migrated state from schema {schema['from']} to {schema['to']} "
@@ -454,7 +467,8 @@ class Service:
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
               f"certificate {self.fingerprint}", flush=True)
         self.start_background()  # settling and health checks, from the first moment
-        self.stopping.wait()
+        while not (self.signalled or self.stopping.is_set()):  # is_set() takes no lock
+            time.sleep(0.1)
         self.stop()
 
     def stop(self) -> None:
@@ -480,7 +494,9 @@ def _audit(op: str, a: dict) -> dict:
         return {"origin": a.get("origin"), "header": a.get("header"),
                 "idempotent": bool(a.get("idempotent")), "window": a.get("window")}
     if op == "store.create":
-        return {"object": a.get("object"), "name": a.get("name")}
+        return {"object": a.get("object"), "name": a.get("name"), "owner": a.get("owner")}
+    if op == "object.assign_owners":
+        return {"owner": a.get("owner"), "objects": a.get("objects")}
     if op in ("pair.open", "session.revoke"):
         return {"peer": a.get("peer")}
     return {}

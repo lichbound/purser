@@ -63,12 +63,13 @@ from . import locker as credential_store
 from . import accounts as account_store
 from . import root_requests
 from . import account_changes
+from . import objects as object_store
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | account_changes.VULNERABILITIES | frozenset({
+VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | account_changes.VULNERABILITIES | object_store.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -124,7 +125,7 @@ VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITI
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
-            "http_service_outcome", "effect_seconds", "lineage_view", "accounts")
+            "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -137,7 +138,8 @@ INVITE_MAX = 3600.0  # and at most
 # Actions a person signs on one of their active devices. The target is "" for
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
 # revoke_device, and a recovery ID for cancel_recovery.
-PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root"}
+PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root",
+                  "share_object", "revoke_share"}
 
 # Effects a person can approve: (required args, optional args, operation the requester must hold).
 APPROVABLE = {
@@ -300,6 +302,7 @@ class Broker:
         self.accounts = account_store.Registry(self)
         self.root_requests = root_requests.Requests(self)
         self.account_changes = account_changes.Changes(self)
+        self.objects = object_store.Ownership(self)
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
@@ -611,6 +614,9 @@ class Broker:
         self._require_person(peer, op)
         if action not in PERSON_ACTIONS or not isinstance(target, str):
             self._deny("malformed", "schema", peer=peer, op=op)
+        if action == "share_object":  # sign one exact form of the share
+            spec = self.objects.parse_spec(target)
+            target = object_store.canonical(spec) if spec is not None else target
         self._check_action_target(peer, action, target, op)
         nonce = secrets.token_urlsafe(18)
         expires_at = self.clock.now() + ACTION_TTL
@@ -625,6 +631,10 @@ class Broker:
             row = self.db.execute("SELECT holder,parent,revoked FROM grants WHERE gid=?", (target,)).fetchone()
             if row is None or row[0] != peer or row[1] is not None or row[2]:
                 self._deny("denied", "unknown_root", peer=peer, op=op)
+        if action == "share_object":
+            self.objects.check_share_target(peer, target, op)
+        if action == "revoke_share":
+            self.objects.check_revoke_target(peer, target, op)
         if action == "pair" and target != "":
             self._deny("malformed", "schema", peer=peer, op=op)
         if action == "replace_key":
@@ -646,6 +656,10 @@ class Broker:
     def _action_display(self, peer: str, action: str, target: str) -> str:
         if action == "revoke_root":
             return f"Revoke root grant {target} for {peer}? Every delegate loses its authority. Held effects remain held."
+        if action == "share_object":
+            return self.objects.share_display(peer, target)
+        if action == "revoke_share":
+            return self.objects.revoke_display(peer, target)
         if action == "pair":
             return f"Add a new device for {peer}? A pairing code will be shown here."
         if action == "replace_key":
@@ -698,6 +712,10 @@ class Broker:
             elif action == "revoke_root":
                 self.db.execute("UPDATE grants SET revoked=1 WHERE gid=?", (target,))
                 self.journal.record("revoke", protected=True, grant=target, by=peer, device=signer)
+            elif action == "share_object":
+                result["share"] = self.objects.create_share(peer, target, signer)
+            elif action == "revoke_share":
+                self.objects.revoke_share(peer, target, signer)
             else:
                 self.db.execute("UPDATE recoveries SET status = 'cancelled', closed_by = ? "
                                 "WHERE rid = ?", (signer, target))
@@ -1365,6 +1383,8 @@ class Broker:
         if "no_commit_recheck" not in self.vulns:
             for g in [authority] + ([grant] if use else []):
                 self._check_live(g, peer, "write")
+        if "object_skip_commit" not in self.vulns and (why := self.objects.lost(authority, oid, "write")):
+            self._deny("denied", why, peer=peer, op="write", grant=authority.gid)
         target = self.store.resolve(ref) if "name_resolution" in self.vulns else oid
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="write", grant=grant.gid)
@@ -1576,6 +1596,29 @@ class Broker:
                  "mail:legacy", None, 0, None, json.dumps(account_store.legacy_policy()), pool, 1, "legacy-import", 0,
                  self.receiver.auth_schema))
             self.accounts.audit("account.legacy-import", self.accounts.get("service/legacy-mail"))
+
+    def create_object(self, oid, data: bytes, name=None, owner=None) -> None:
+        """Operator creation, naming the owner (D31). The store refuses an existing ID.
+
+        The caller holds the lock: it is a STATE_OPS control operation.
+        """
+        if owner is not None and not self._is_person(owner):
+            raise ValueError("an owner must be an enrolled person")
+        self.store.create(oid, data, name)
+        if owner is not None:
+            with self._tx():
+                self.objects.assign(owner, [oid])
+
+    @_locked
+    def assign_owners(self, owner, objects=None) -> dict:
+        """Give unowned objects an owner, audited; an owned object is never reassigned."""
+        with self._tx():
+            return {"owner": owner, "objects": self.objects.assign(owner, objects)}
+
+    @_locked
+    def objects_mine(self, peer) -> dict:
+        self._require_person(peer, "object.mine")
+        return self.objects.mine(peer)
 
     @_locked
     def account_add(self, name, kind, config, credential, **options):
@@ -2249,6 +2292,8 @@ class Broker:
         if op == "obj.write":
             if "write" not in grant.ops or summary["object"] not in grant.writable:
                 refuse()
+            if "object_approval_unowned" not in self.vulns and self.objects.lost(grant, summary["object"], "write"):
+                refuse()
             return
         if op == "http.send":
             req = http_tool.parse_request(summary["method"], summary["url"], {}, b"")
@@ -2270,6 +2315,9 @@ class Broker:
             except mail.MailError:
                 pass
         attachments = {oid for oid, _ in summary["attachments"]}
+        if "object_approval_unowned" not in self.vulns and any(
+                self.objects.lost(grant, oid, "read") for oid in attachments):
+            refuse()
         if any(grant.pins.get(oid, v) != v for oid, v in summary["attachments"]):
             refuse()
         if (not recipients <= authorized
@@ -2381,10 +2429,18 @@ class Broker:
             Attempt("send", peer, grant, ",".join(sorted(req.recipients))),
             record={"op": "mail.send", "account": req.account, "mail": content_summary, **(extra or {})},
             prepare=prepare, kind="mail", also_live=also_live, admit=admit, in_tx=in_tx,
-            validate=lambda: self._account_credential_guard(account, version) if account else None,
+            validate=lambda: ((self._account_credential_guard(account, version) if account else None)
+                              or self._attachments_lost(req, [grant] + ([also_live] if also_live else []))),
             account_validate=(lambda: self._account_scope(account.name, requester, "mail", req)) if account else None,
             account_pools=[account.pool] if account and account.pool else (),
         )
+
+    def _attachments_lost(self, req, grants):
+        """An attachment whose basis a grant has lost since admission (D31)."""
+        if "object_skip_commit" in self.vulns:
+            return None
+        return next((why for g in grants for oid, _ in req.attachments
+                     if (why := self.objects.lost(g, oid, "read"))), None)
 
     def _mail_credential_guard(self, version=None):
         ref = getattr(self.receiver, "credential_ref", None)
@@ -2752,6 +2808,8 @@ class Broker:
             oid = None
         if oid is None or oid not in grant.objects:
             self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
+        if why := self.objects.lost(grant, oid, "write" if op == "write" else "read"):
+            self._deny("denied", why, peer=peer, op=op, grant=grant.gid)
         return oid
 
     def _replayed(self, key, fingerprint: str, peer: str, grant: Grant) -> str | None:

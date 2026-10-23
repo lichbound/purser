@@ -117,6 +117,10 @@ class FileStore:
         self._count(ref)
         return ref
 
+    def ids(self) -> list[str]:
+        return sorted(p.name for p in (self.root / "objects").iterdir()
+                      if p.is_dir() and not p.name.startswith(".") and any(p.glob("*.data")))
+
     def get(self, object_id: str, number: int) -> Version:
         if not 1 <= number <= self._count(object_id):
             raise UnknownObject(f"{object_id}@{number}")

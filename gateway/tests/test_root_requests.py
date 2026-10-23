@@ -31,6 +31,7 @@ def office(tmp_path, vulns=(), keys=None):
             b.register_human(n, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
     b.register_peer("client")
     b.register_peer("intruder")
+    b.assign_owners("matt")  # D31: matt owns the fixture documents
     b.root_requests.caps = copy.deepcopy(CAPS)
     return b, keys
 
@@ -294,7 +295,7 @@ def test_lost_client_session_is_rechecked_before_signing(tmp_path):
 def test_display_names_the_documents_the_grant_may_change(tmp_path, vulnerable):
     # An omitted write scope means every listed object except pins; `null` reads as none.
     b, keys = office(tmp_path, ["root_raw_writes"] if vulnerable else [])
-    b.store.create("obj-pinned", b"pinned")
+    b.create_object("obj-pinned", b"pinned", owner="matt")
     scope = {"ops": ["read", "write"], "objects": ["obj-notes", "obj-pinned"],
              "pins": {"obj-pinned": 1}, "budget": 0, "expires_in": 300}
     rid = ask(b, scope)

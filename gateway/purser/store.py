@@ -52,6 +52,9 @@ class VersionedStore:
             raise UnknownObject(ref)
         return ref
 
+    def ids(self) -> list[str]:
+        return sorted(self._objects)
+
     def latest(self, object_id: str) -> Version:
         return self._objects[object_id][-1]
 

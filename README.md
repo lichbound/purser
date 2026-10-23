@@ -10,10 +10,10 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Review (2026-10-21):** [Claude review of steps 34–39](gateway/reports/review-34-39-claude-2026-10-21.md): approved with findings F1–F8.
-> - **Source state (2026-10-22):** [gateway step 40](gateway/reports/gateway-40-review-fixes.md) fixes F3–F8 and records Matt's answers: [D28-C2](docs/decisions.md#d28-c2) (no bootstrap grant; self-request plus zero-operation invitation) and [D30-C2](docs/decisions.md#d30-c2) (two named accounts deny). Schema 6, wire protocol 1, Bosun unchanged.
-> - **Next decision:** F2, per-person scope for signed roots. [Options A/B and two questions](gateway/reports/gateway-40-review-fixes.md#f2-per-person-policy) await Matt; recommended A (a `people` envelope in root-request caps) before any second person is enrolled.
-> - **Then:** Bosun signed-root adoption (W05/X01) must land before live cutover (W06); Locker recovery is W04; hardware checks W02.
+> - **Decision (2026-10-22):** [D31](docs/decisions.md#d31): documents have owners; people grant only what they own or were shared; owner-signed shares need explicit re-share permission; recipient domain patterns match exactly, public providers only when named.
+> - **Source state (2026-10-23):** [gateway step 41](gateway/reports/gateway-41-object-ownership.md) implements D31(1)–(3): owners, shares, per-root recorded basis rechecked at every use, migration **7**. Wire protocol 1; Bosun unchanged.
+> - **Upgrade note:** after deploying, run `purser-admin doc own --owner matt` once; until then signed roots can't name existing documents. New documents need `--owner` after cutover.
+> - **Next:** D31(4), the per-person recipient/endpoint envelope with exact-domain patterns. Then Bosun signed-root adoption (W05/X01) before live cutover (W06); Locker recovery W04; hardware checks W02.
 > - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

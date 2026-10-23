@@ -7,7 +7,10 @@ takes operator operations only. Credentials are typed without echo and
 never printed; handles never leave the gateway.
 
     status                                 what's running, the pin, the clock
-    doc add OBJECT FILE [--name NAME]      add a document (version 1)
+    doc add OBJECT FILE [--name NAME] [--owner PERSON]
+                                           add a document (version 1) owned by a person (D31)
+    doc own --owner PERSON [OBJECT ...]    give unowned documents an owner (all unowned if none named)
+    doc list                               documents, owners and shares (no content)
     credential set ORIGIN [--header H] [--idempotent [--window SECONDS]]
                                            store an HTTP origin's credential (asks for it)
     pair open PERSON                       open a 5-minute pairing window for a person
@@ -148,10 +151,16 @@ def main(argv=None) -> int:
     ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
-    doc = sub.add_parser("doc").add_subparsers(dest="sub", required=True).add_parser("add")
+    docs = sub.add_parser("doc").add_subparsers(dest="sub", required=True)
+    doc = docs.add_parser("add")
     doc.add_argument("object")
     doc.add_argument("file", type=Path)
     doc.add_argument("--name")
+    doc.add_argument("--owner", help="the person who owns it; required after signed-mode cutover")
+    own = docs.add_parser("own")
+    own.add_argument("objects", nargs="*", help="unowned objects (default: every unowned object)")
+    own.add_argument("--owner", required=True)
+    docs.add_parser("list")
     cred = sub.add_parser("credential").add_subparsers(dest="sub", required=True).add_parser("set")
     cred.add_argument("origin")
     cred.add_argument("--header", default="Authorization")
@@ -230,11 +239,17 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "status":
             result = request(state, "status")
+        elif args.cmd == "doc" and args.sub == "own":
+            result = request(state, "object.assign_owners", owner=args.owner,
+                             **({"objects": args.objects} if args.objects else {}))
+        elif args.cmd == "doc" and args.sub == "list":
+            result = request(state, "object.list")
         elif args.cmd == "doc":
             result = request(state, "store.create", object=args.object,
                              data=base64.b64encode(args.file.read_bytes()).decode(),
-                             **({"name": args.name} if args.name else {}))
-            result = {"added": args.object}
+                             **({"name": args.name} if args.name else {}),
+                             **({"owner": args.owner} if args.owner else {}))
+            result = {"added": args.object, **({"owner": args.owner} if args.owner else {})}
         elif args.cmd == "credential":
             value = getpass.getpass(f"{args.header} value for {args.origin} (not shown): ")
             if not value:
