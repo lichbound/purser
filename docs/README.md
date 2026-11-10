@@ -156,6 +156,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [62-prior-art-delegated-authority.md](reviews/62-prior-art-delegated-authority.md) | Macaroons, Biscuit, UCAN, and DPoP compared with the gateway: borrow identity and attenuation, keep state, and what's actually new |
 | [63-gateway-usefulness-and-orchestration-review-2026-10-16.md](reviews/63-gateway-usefulness-and-orchestration-review-2026-10-16.md) | Core assessment, real uses, remote workers and approvals, orchestration, broker improvements, and OS authorization; recommendations remain proposed |
 | [65-purser-bosun-deep-review-2026-10-17.md](reviews/65-purser-bosun-deep-review-2026-10-17.md) | Five reproduced implementation findings, isolated baseline results, agent gateway suitability, practical applications, OS integration, and recommended next components |
+| [67-status-uses-and-capabilities-review-2026-11-10.md](reviews/67-status-uses-and-capabilities-review-2026-11-10.md) | Read-only review at step 41: current state, sequencing before cutover, unregistered gaps, usefulness, usage scenarios and fitting tools; recommendations remain proposed |
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](decisions.md).
 
