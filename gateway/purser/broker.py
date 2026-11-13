@@ -64,6 +64,7 @@ from . import accounts as account_store
 from . import root_requests
 from . import account_changes
 from . import objects as object_store
+from . import operations as typed
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
@@ -126,7 +127,18 @@ VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITI
     "unlimited_connections",        # connections are accepted without a total or per-peer limit
     "unmetered_reads",              # reads never spend a read budget
     "per_grant_reads",              # each delegate gets fresh copies of its parent's read budgets
+    # Typed operations and spend pools (D32-C2, step 44)
+    "typed_unchecked_limits",       # a typed call is built without checking its grant's limits
+    "typed_widen_derive",           # a delegate's typed operation may be wider than its parent's
+    "spend_unshared",               # each delegate gets fresh copies of its parent's spend pools
+    "spend_unreserved",             # a typed call's money is never reserved against spend pools
 })
+
+
+def _weighted(entries):
+    """(pool, units) for each charged entry: a pool ID counts one, [pool, n] counts n."""
+    for entry in entries:
+        yield (entry, 1) if isinstance(entry, str) else (entry[0], int(entry[1]))
 
 # D32-C1: admission limits. service.json `limits` may change any of them.
 DEFAULT_LIMITS = {"connections_per_peer": 16, "connections": 256, "pending_approvals": 10,
@@ -146,7 +158,7 @@ def admission_limits(value) -> dict:
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
             "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares",
-            "recipient_envelopes", "read_budgets", "journal_time")
+            "recipient_envelopes", "read_budgets", "journal_time", "typed_operations")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -297,6 +309,8 @@ class Broker:
         self.journal = journal or Journal()
         self.vulns = vulns
         self.limits = dict(DEFAULT_LIMITS)
+        # Where each typed operation may be used: its definition's origins, plus any a lab adds.
+        self.operation_origins = {n: set(d.origins) for n, d in typed.DEFINITIONS.items()}
         # Untrusted renderers by tool name. Each has render(request, files, decision_id) -> bytes.
         self.adapters: dict[str, Any] = dict(adapters or {})
         # The address mail is sent from. A real mail provider accepts only its account's own.
@@ -406,10 +420,10 @@ class Broker:
     def _new_pool(self, pid: str, limit: int) -> None:
         self.db.execute("INSERT INTO pools (pid, lim) VALUES (?, ?)", (pid, limit))
 
-    def _adjust_pools(self, pids: Iterable[str], reserved: int = 0, spent: int = 0) -> None:
-        for pid in pids:
+    def _adjust_pools(self, pids: Iterable, reserved: int = 0, spent: int = 0) -> None:
+        for pid, n in _weighted(pids):
             self.db.execute("UPDATE pools SET reserved = reserved + ?, spent = spent + ? WHERE pid = ?",
-                            (reserved, spent, pid))
+                            (reserved * n, spent * n, pid))
 
     def _send_row(self, key: tuple[str, str]) -> dict | None:
         row = self.db.execute(
@@ -853,6 +867,8 @@ class Broker:
         pins: Mapping[str, int] | None = None,
         accounts: Iterable[str] = (),
         max_reads: int | None = None,
+        operations: Iterable[dict] = (),
+        spend: Mapping[str, int] | None = None,
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -869,6 +885,11 @@ class Broker:
         if any(mail.is_pattern(r) for r in recipients) and "envelope_operator_patterns" not in self.vulns:
             raise ValueError("domain patterns need a person's envelope; interim issuance names addresses only")
         accounts = self._account_names(None, accounts, holder, holder, "root.issue")
+        try:
+            operations = typed.canonical_entries(list(operations), self._origins_for)
+            spend = typed.spend_pools(spend or {})
+        except typed.OpError as exc:
+            raise ValueError(exc.reason) from None
         self.register_peer(holder)
         with self._tx():
             for pid, limit in (pools or {}).items():
@@ -884,6 +905,7 @@ class Broker:
                           pins=dict(pins or {}), accounts=accounts)
             self._insert_grant(grant)
             self._new_read_pool(grant.gid, (), max_reads)
+            self._new_typed(grant.gid, operations, (), spend)
         return grant.token
 
     @_locked
@@ -933,13 +955,17 @@ class Broker:
         idem: str | None = None,
         accounts: Iterable[str] | None = None,
         max_reads: int | None = None,
+        operations: Iterable[dict] | None = None,
+        spend: Mapping[str, int] | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         command = self._command(parent, peer, "derive", idem, lambda: [
             for_peer, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
             max_recipients, sorted(endpoints), None if writes is None else sorted(writes),
             dict(sorted((pins or {}).items()))] + ([sorted(accounts)] if accounts is not None else [])
-            + ([["max_reads", max_reads]] if max_reads is not None else []))
+            + ([["max_reads", max_reads]] if max_reads is not None else [])
+            + ([["operations", operations]] if operations is not None else [])
+            + ([["spend", spend]] if spend is not None else []))
         if command and command.get("result") is not None:
             return command["result"]["handle"]
         if not self._known_peer(for_peer):
@@ -949,12 +975,13 @@ class Broker:
         expires_at = self.clock.now() + expires_in
         accounts = self._account_names(parent, accounts, self.accounts.person(parent), peer, "derive")
         writes, pins = self._view(parent, objects, writes, pins, peer, "derive")
+        operations, spend = self._typed_args(parent, operations, spend, peer, "derive")
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
-                             max_sends, max_recipients, endpoints, writes, pins, max_reads)
+                             max_sends, max_recipients, endpoints, writes, pins, max_reads, operations)
         with self._tx():
             child = self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
                                        max_sends, max_recipients, endpoints, writes, pins, accounts,
-                                       max_reads)
+                                       max_reads, operations, spend)
             self._record_command(command, {"handle": child.token})
             return child.token
 
@@ -1003,7 +1030,8 @@ class Broker:
 
     def _check_narrower(self, parent: Grant, peer: str, op: str, ops, objects, recipients,
                         expires_at: float, max_sends, max_recipients,
-                        endpoints=frozenset(), writes=None, pins=None, max_reads=None) -> None:
+                        endpoints=frozenset(), writes=None, pins=None, max_reads=None,
+                        operations=()) -> None:
         if (len(self._chain(parent)) >= self.limits["delegation_depth"]
                 and "unlimited_depth" not in self.vulns):
             self._deny("denied", "delegation_too_deep", peer=peer, op=op, grant=parent.gid)
@@ -1019,6 +1047,9 @@ class Broker:
             or ("write" in ops and writes is not None and not frozenset(writes) <= parent.writable)
             or any(pins.get(o) != v for o, v in parent.pins.items() if o in objects)
             or not http_tool.endpoints_within(parent.endpoints, endpoints)
+            or (operations and "http" not in ops)
+            or (not typed.within(self._operations(parent), list(operations))
+                and "typed_widen_derive" not in self.vulns)
             or not objects <= parent.objects
             or not self._recipients_within(parent.recipients, recipients)
             or expires_at <= self.clock.now()
@@ -1054,7 +1085,7 @@ class Broker:
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
                       expires_at: float, max_sends, max_recipients,
                       endpoints=frozenset(), writes=None, pins=None, accounts=None,
-                      max_reads=None) -> Grant:
+                      max_reads=None, operations=(), spend=None) -> Grant:
         """Inside a transaction."""
         child_gid = self._next_gid()
         if "per_grant_budget" in self.vulns:
@@ -1076,9 +1107,60 @@ class Broker:
         if "per_grant_reads" in self.vulns:
             inherited = [self._clone_pool(pid, child_gid) for pid in inherited]
         self._new_read_pool(child_gid, inherited, max_reads)
+        spent_from = self._spend_pools(parent)
+        if "spend_unshared" in self.vulns:
+            spent_from = [(c, self._clone_pool(pid, child_gid)) for c, pid in spent_from]
+        self._new_typed(child_gid, list(operations or ()), spent_from, spend or {})
+        extra = {"max_reads": max_reads} if max_reads is not None else {}
+        if operations:
+            extra["operations"] = list(operations)
+        if spend:
+            extra["spend"] = dict(spend)
         self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
-                            bounds=child.bounds(), **({"max_reads": max_reads} if max_reads is not None else {}))
+                            bounds=child.bounds(), **extra)
         return child
+
+    # ---- typed operations and spend pools (D32-C2) ------------------------------------
+
+    def _origins_for(self, name: str) -> set:
+        return self.operation_origins.get(name, set())
+
+    def _typed_args(self, parent, operations, spend, peer, op):
+        """Canonical typed operations and spend for a delegation, or a malformed refusal."""
+        try:
+            return (typed.canonical_entries([] if operations is None else list(operations), self._origins_for),
+                    typed.spend_pools({} if spend is None else spend))
+        except (typed.OpError, TypeError):
+            self._deny("malformed", "schema", peer=peer, op=op, grant=parent.gid)
+
+    def _operations(self, grant: Grant) -> list[dict]:
+        return [{"op": op, "origin": origin, "limits": json.loads(limits)} for op, origin, limits in self.db.execute(
+            "SELECT op, origin, limits FROM grant_operations WHERE gid = ? ORDER BY op, origin", (grant.gid,))]
+
+    def _spend_pools(self, grant: Grant) -> list[tuple[str, str]]:
+        return [(c, p) for c, p in self.db.execute(
+            "SELECT currency, pool FROM grant_spend_pools WHERE gid = ? ORDER BY rowid", (grant.gid,))]
+
+    def _new_typed(self, gid: str, operations: list, inherited, spend: dict) -> None:
+        """Inside a transaction: a grant's typed operations, and the spend pools it draws on."""
+        for e in operations:
+            self.db.execute("INSERT INTO grant_operations VALUES (?, ?, ?, ?)",
+                            (gid, e["op"], e["origin"], json.dumps(e["limits"], sort_keys=True)))
+        pools = list(inherited)
+        for currency, amount in sorted(spend.items()):
+            own = f"spend:{gid}:{currency}"
+            self._new_pool(own, amount)
+            pools.append((currency, own))
+        for currency, pid in pools:
+            self.db.execute("INSERT INTO grant_spend_pools (gid, currency, pool) VALUES (?, ?, ?)",
+                            (gid, currency, pid))
+
+    def _spend_left(self, grant: Grant) -> dict:
+        left: dict = {}
+        for currency, pid in self._spend_pools(grant):
+            n = self._pool(pid).available()
+            left[currency] = min(left.get(currency, n), n)
+        return dict(sorted(left.items()))
 
     # ---- read budgets (D32-C1) --------------------------------------------------------
 
@@ -1121,7 +1203,8 @@ class Broker:
                invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = (),
                writes: Iterable[str] | None = None,
                pins: Mapping[str, int] | None = None, idem: str | None = None,
-               accounts: Iterable[str] | None = None, max_reads: int | None = None) -> dict:
+               accounts: Iterable[str] | None = None, max_reads: int | None = None,
+               operations: Iterable[dict] | None = None, spend: Mapping[str, int] | None = None) -> dict:
         """Invite a remote agent under this handle. Returns the invitation and its code.
 
         A repeat with the same `idem` returns the invitation without its code,
@@ -1134,7 +1217,9 @@ class Broker:
             max_recipients, invite_seconds, sorted(endpoints),
             None if writes is None else sorted(writes), dict(sorted((pins or {}).items()))]
             + ([sorted(accounts)] if accounts is not None else [])
-            + ([["max_reads", max_reads]] if max_reads is not None else []))
+            + ([["max_reads", max_reads]] if max_reads is not None else [])
+            + ([["operations", operations]] if operations is not None else [])
+            + ([["spend", spend]] if spend is not None else []))
         if command and command.get("result") is not None:
             return {**command["result"], "code": None}
         if (not isinstance(name, str) or not PEER_NAME.fullmatch(name)
@@ -1148,9 +1233,10 @@ class Broker:
         expires_at = now + expires_in
         accounts = self._account_names(parent, accounts, self.accounts.person(parent), peer, op)
         writes, pins = self._view(parent, objects, writes, pins, peer, op)
+        operations, spend = self._typed_args(parent, operations, spend, peer, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
-                                 max_sends, max_recipients, endpoints, writes, pins, max_reads)
+                                 max_sends, max_recipients, endpoints, writes, pins, max_reads, operations)
         code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
@@ -1159,6 +1245,10 @@ class Broker:
                   "max_sends": max_sends, "max_recipients": max_recipients, "accounts": sorted(accounts)}
         if max_reads is not None:
             bounds["max_reads"] = max_reads
+        if operations:
+            bounds["operations"] = operations
+        if spend:
+            bounds["spend"] = spend
         with self._tx():
             n = self._meta("invite_seq", 0) + 1
             self._set_meta("invite_seq", n)
@@ -1247,7 +1337,7 @@ class Broker:
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
                                  b["max_sends"], b["max_recipients"], endpoints, writes, pins,
-                                 b.get("max_reads"))
+                                 b.get("max_reads"), b.get("operations", []))
         with self._tx():
             self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
                             (hashlib.sha256(session_key).hexdigest(), iid))
@@ -1255,7 +1345,8 @@ class Broker:
                             (name, session_key))
             child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
                                        b["max_sends"], b["max_recipients"], endpoints,
-                                       writes, pins, accounts, b.get("max_reads"))
+                                       writes, pins, accounts, b.get("max_reads"),
+                                       b.get("operations", []), b.get("spend", {}))
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)
@@ -1302,6 +1393,7 @@ class Broker:
             "max_recipients": grant.max_recipients,
             "sends_left": min(p.available() for p in pools) if pools else None,
             "reads_left": self._reads_left(grant),
+            "operations": self._operations(grant), "spend_left": self._spend_left(grant),
             "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
             "status": self._lost_authority(grant) or "active",
         }
@@ -1349,6 +1441,7 @@ class Broker:
                 "endpoints": sorted(g.endpoints), "accounts": sorted(g.accounts), "max_recipients": g.max_recipients,
                 "sends_left": min(p.available() for p in pools) if pools else None,
                 "reads_left": self._reads_left(g),
+                "operations": self._operations(g), "spend_left": self._spend_left(g),
                 "expires_in": max(0.0, min(c.expires_at for c in chain) - now),
                 "status": self._lost_authority(g) or "active",
             })
@@ -2044,6 +2137,36 @@ class Broker:
         grant = self._grant_for(peer, token, "http")
         req = self._http_request(method, url, headers if headers is not None else {}, body,
                                  peer, "http.send", grant)
+        return self._http_effect(peer, grant, req, idem, approval, account)
+
+    @_locked
+    def call(self, peer: str, token: str, *, op: str, fields, idem: str, origin: str | None = None,
+             account: str | None = None) -> dict:
+        """A typed operation (D32-C2): the gateway checks the fields against the grant's
+        limits and builds the exact request itself. The agent supplies no path, header or body."""
+        grant = self._grant_for(peer, token, "http")
+        entries = [e for e in self._operations(grant)
+                   if e["op"] == op and (origin is None or e["origin"] == origin)]
+        if len(entries) != 1:  # none, or more than one origin without saying which
+            self._deny("denied", "out_of_scope", peer=peer, op="op.call", grant=grant.gid)
+        entry, definition = entries[0], typed.DEFINITIONS[op]
+        limits = entry["limits"]
+        if "typed_unchecked_limits" in self.vulns:
+            limits = typed.unchecked(definition, limits, fields)
+        try:
+            built = definition.build(fields, limits)
+        except typed.OpError as exc:
+            code = "denied" if exc.reason in ("out_of_scope", "over_limit") else "malformed"
+            self._deny(code, exc.reason, peer=peer, op="op.call", grant=grant.gid)
+        req = self._http_request(built.method, entry["origin"] + built.path, built.headers, built.body,
+                                 peer, "op.call", grant)
+        spend = [] if "spend_unreserved" in self.vulns else [
+            [pid, built.spend[c]] for c, pid in self._spend_pools(grant) if built.spend.get(c)]
+        return self._http_effect(peer, grant, req, idem, None, account,
+                                 call={"op": op, "origin": entry["origin"], "fields": built.summary}, spend=spend)
+
+    def _http_effect(self, peer, grant, req, idem, approval, account, call=None, spend=()) -> dict:
+        """One HTTP effect through the commit path, raw or built from a typed operation."""
         bound = account if account is not None else self._prior_account(grant, idem, "http")
         selected = self._resolve_account(grant, "http", req, bound, peer, "http.send")
         req = replace(req, account=selected.name)
@@ -2086,12 +2209,14 @@ class Broker:
 
         attempt = Attempt("send", peer, grant, req.url)
         if approval is None:
-            if not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
+            if call is None and not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
                 self._deny("denied", "out_of_scope", peer=peer, op="http.send", grant=grant.gid)
             status = self._dispatch(peer, grant, idem, fingerprint, attempt,
-                                    record={"http": req.summary(), "account": selected.name}, prepare=prepare, validate=validate_for(grant),
+                                    record={"http": req.summary(), "account": selected.name,
+                                            **({"call": call} if call else {})},
+                                    prepare=prepare, validate=validate_for(grant),
                                     account_validate=lambda: self._account_scope(selected.name, grant, "http", req),
-                                    account_pools=[selected.pool] if selected.pool else ())
+                                    account_pools=[selected.pool] if selected.pool else (), spend_pools=spend)
         else:
             use = self._use_approval(peer, grant, approval, "http.send", fingerprint)
             status = self._dispatch(peer, use.approver, idem, fingerprint,
@@ -2576,7 +2701,7 @@ class Broker:
                   admit: Callable[[], None] | None = None,
                   in_tx: Callable[[], None] | None = None,
                   validate: Callable[[], str | None] | None = None,
-                  account_validate=None, account_pools=()) -> str:
+                  account_validate=None, account_pools=(), spend_pools=()) -> str:
         """The commit path shared by every external effect.
 
         Admit, pause point, recheck, reserve every pool and record the durable
@@ -2602,6 +2727,7 @@ class Broker:
             charged += [pid for pid in also_live.pools if pid not in charged]
         if "account_unshared_budget" not in self.vulns:
             charged += [pid for pid in account_pools if pid not in charged]
+        charged += [list(entry) for entry in spend_pools]  # [pool, minor units] (D32-C2)
         # An operation ID must actually identify one operation.
         if not isinstance(idem, str) or not 1 <= len(idem) <= 200:
             self._deny("malformed", "schema", peer=peer, op="send", grant=grant.gid)
@@ -2624,8 +2750,7 @@ class Broker:
             return prior
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="send", grant=grant.gid)
-        pools = [self._pool(pid) for pid in charged]
-        if any(p.available() < 1 for p in pools):
+        if any(self._pool(pid).available() < n for pid, n in _weighted(charged)):
             self._deny("denied", "budget_exhausted", peer=peer, op="send", grant=grant.gid)
         if validate and (why := validate()):
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)

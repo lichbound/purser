@@ -1,6 +1,6 @@
 # Current project status
 
-Updated **2026-11-13**, through gateway step 43 and reviewed Bosun slice 9.
+Updated **2026-11-13**, through gateway step 44 and reviewed Bosun slice 9.
 The previous documentation reconciliation recorded source checkpoint `64416eb`.
 This is the shared current-status register for Purser and Bosun. It records
 repository evidence; it is not a live-service health check.
@@ -32,6 +32,7 @@ deployment. A recommendation in a report is not a decision by Matt.
 | Review fixes and document ownership, steps 40–41 | Step 40: W01 findings F3–F8. Step 41 (D31): owners, owner-signed revocable shares with re-share permission, per-root basis rechecked at every use; gateway schema **7** | Not independently reviewed (Claude wrote these steps) | In-process and disposable signed-mode service with the device helper's software passkey; page controls not run in a browser | No live upgrade; `doc own --owner matt` not run on the live service |
 | Recipient/endpoint envelopes, step 42 | D31(4)/D31-C1: per-person envelopes, exact-domain patterns, public providers only when named, recheck at every use, no envelope means none; gateway schema **8** | Not independently reviewed (Claude wrote this step) | In-process and disposable signed-mode service processes; no real devices | No live upgrade; no envelope configured on the live service |
 | Journal time, admission limits and read budgets, step 43 | D32-C1: indexed journal with elapsed/UTC time, limits on depth, pending approvals and root requests, and connections; optional shared read budgets; gateway schema **10** | Not independently reviewed (Claude wrote this step) | In-process and a real service over TLS; no real devices | No live upgrade; live `limits` not configured (defaults apply) |
+| Typed HTTP operations and spend pools, step 44 | D32-C2: Stripe invoice items and Gemini calls built from checked fields; per-currency spend pools; typed-only under signed roots; SDK and MCP support; gateway schema **11** | Not independently reviewed (Claude wrote this step) | Lab web service standing in for Stripe and Gemini; not run against either | No live upgrade |
 | Bosun, through slice 9 | Confined local workers, remote report workflow, metrics, scheduling, durable reservations and versioned state | Claude approved slices 7–9; [slice 9 review](Orchestrator/reports/slice-9.md#review-claude-2026-10-19) added regression coverage | [Earlier two-machine Gemini/report/Touch ID/iCloud run](Orchestrator/reports/agents.md); standing-service scheduled variant remains to be demonstrated | No timer, live state migration or standing-service setup performed by slices 8–9 |
 
 W01's earlier source-review batch covers commits `8e1befe`, `e014651`, `c421792`,
@@ -40,16 +41,16 @@ reconciliation is a separate change and does not mark that review complete.
 [Step 39](gateway/reports/gateway-39-client-onboarding.md) is in the same scope; the
 [2026-10-21 Claude review](gateway/reports/review-34-39-claude-2026-10-21.md) covers `5cbc75f..fe13488`.
 
-Latest common-source validation is recorded in [step 43](gateway/reports/gateway-43-hardening.md#result):
-**1,129 gateway tests**, **319 process tests three consecutive times**, **339 Bosun
-tests** and **19 of 19 planted bugs caught** (two after new tests). Review/hardware/live rollout remain separate.
+Latest common-source validation is recorded in [step 44](gateway/reports/gateway-44-typed-operations.md#result):
+**1,146 gateway tests**, **322 process tests three consecutive times**, **339 Bosun
+tests** and **21 of 21 planted bugs caught** (one after a new test). Review/hardware/live rollout remain separate.
 Earlier [step 38](gateway/reports/gateway-38-device-notices.md#result) records the
 JavaScript chooser probe and its hardware limits. The documentation-only
 [reconciliation](gateway/reports/docs-reconciliation-2026-10-21.md) retains its own
 dated validation; none of these runs establishes live deployment.
 
 Bosun's three SQLite store kinds use `user_version=1`; its durable JSON contracts
-use schema 1. Gateway storage schema 10 is separate from wire protocol 1 and
+use schema 1. Gateway storage schema 11 is separate from wire protocol 1 and
 negotiated features. No client should infer wire compatibility from a database
 schema number.
 
@@ -62,7 +63,7 @@ roadmap. Matt remains the sole decision-maker.
 
 | ID | Work / current state | Next owner | Evidence needed to close |
 |---|---|---|---|
-| W01 | **Reviewed; F2 implemented:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 became [D31](docs/decisions.md#d31): document ownership done in [step 41](gateway/reports/gateway-41-object-ownership.md); the recipient/endpoint envelope D31(4) followed in [step 42](gateway/reports/gateway-42-envelopes.md). Steps 40–43 still need an independent review | Matt (choose reviewer) | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
+| W01 | **Reviewed; F2 implemented:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 became [D31](docs/decisions.md#d31): document ownership done in [step 41](gateway/reports/gateway-41-object-ownership.md); the recipient/endpoint envelope D31(4) followed in [step 42](gateway/reports/gateway-42-envelopes.md). Steps 40–44 still need an independent review | Matt (choose reviewer) | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
 | W02 | **Pending hardware checks:** PC local passkey, PC/iPhone browser QR and visible Mac notices; device/provider choice remains Matt's | Matt + device helper | A recorded disposable-service enrollment/approval/revocation smoke test and visible generic notice; see [step 38 limits](gateway/reports/gateway-38-device-notices.md#limits) |
 | W03 | **Implemented/tested, reviewed with W01 (F7 fixed in step 40):** [step 39](gateway/reports/gateway-39-client-onboarding.md), request/status/adopt tools, durable retry bindings and zero-operation invitations | Gateway SDK/MCP | Synthetic-device/stdio/provider evidence covers adoption, reconnect, held work and revocation. Review remains W01; native hardware/live rollout W02/W06. Initial enrollment reply recovery remains X02 |
 | W04 | **Open:** Locker recovery, backup and key rewrapping | Matt (policy), gateway Locker (implementation) | Agreed recovery semantics and verified recovery/rotation without reviving authority or exposing keys; [current limits](gateway/reports/gateway-34-locker.md#limits) |
@@ -79,6 +80,7 @@ Requests for a new gateway contract remain proposals until Matt accepts them.
 
 | ID | Request and source | Current disposition | Next owner / closure evidence |
 |---|---|---|---|
+| X08 | Typed operations for model calls (step 44): signed roots can't grant raw HTTP to Gemini's `generateContent`, so Bosun's analysts need `gemini.generate` via `op.call` before signed-mode use | New; raised by step 44 | Bosun; analysts call `gemini.generate` when `typed_operations` is advertised, keeping raw HTTP for interim roots |
 | X01 | Finite signed root requests and renewal ([slice 8](Orchestrator/reports/slice-8.md#requests-to-purser)) | Gateway capability implemented in [step 36](gateway/reports/gateway-36-signed-roots.md); Bosun adoption outstanding (W05). Current `service_setup` still uses interim operator issuance, which signed-mode cutover refuses | Bosun, using step 39's completed client pattern; test signed setup/renewal without operator issuance |
 | X02 | Recoverable provisioning and lost enrollment reply ([slice 8](Orchestrator/reports/slice-8.md#requests-to-purser)) | Interim setup pauses after ambiguous mutations. Signed issuance alone does not prove recovery of Bosun's whole provisioning flow | Gateway client/Bosun; tests for each lost reply with stable identity and no duplicate root/work |
 | X03 | Optional signed local Unix-socket listener ([slice 6](Orchestrator/reports/slice-6.md#requests-to-purser)) | Open simplification proposal; existing confined dialer works | Matt decides whether to prioritize; gateway transport/Bosun confinement tests if adopted |

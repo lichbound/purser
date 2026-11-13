@@ -12,6 +12,7 @@ import math
 import secrets
 
 from . import display, http_tool, mail
+from . import operations as typed
 from .remote import PEER_NAME, root_message
 
 TTL = 300
@@ -34,6 +35,7 @@ VULNERABILITIES = frozenset({
     "envelope_approval_unchecked",  # an approver may approve an effect outside their envelope
     "envelope_operator_patterns",   # interim operator issuance accepts domain patterns
     "unlimited_root_requests",      # a client may keep any number of root requests pending (step 43)
+    "typed_raw_alongside",          # a signed root may grant raw HTTP to an endpoint a typed operation covers
 })
 ENVELOPE_KEYS = frozenset({"recipients", "endpoints", "public_domains"})
 
@@ -82,7 +84,14 @@ def limits(value, vulns=()):
         return None
     if isinstance(value, dict) and "envelopes" in value:
         rest = {k: v for k, v in value.items() if k != "envelopes"}
-        return {**limits(rest), "envelopes": envelopes(value["envelopes"], vulns)}
+        return {**limits(rest, vulns), "envelopes": envelopes(value["envelopes"], vulns)}
+    if isinstance(value, dict) and "spend" in value:  # per-currency caps on signed spend pools (D32-C2)
+        rest = {k: v for k, v in value.items() if k != "spend"}
+        try:
+            spend = typed.spend_pools(value["spend"])
+        except typed.OpError:
+            raise ValueError("spend caps map lowercase currencies to minor units") from None
+        return {**limits(rest, vulns), "spend": spend}
     if (not isinstance(value, dict) or set(value) != {"ops", "max_seconds", "budgets"}
             or not isinstance(value["ops"], list) or any(not isinstance(op, str) for op in value["ops"])
             or not set(value["ops"]) <= OPS
@@ -131,7 +140,7 @@ class Requests:
 
     def scope(self, peer, person, given):
         allowed = {"ops", "objects", "recipients", "endpoints", "accounts", "writes",
-                   "pins", "expires_in", "budget", "max_recipients", "max_reads"}
+                   "pins", "expires_in", "budget", "max_recipients", "max_reads", "operations", "spend"}
         if not isinstance(given, dict) or set(given) - allowed or not {"ops", "expires_in", "budget"} <= set(given):
             self.deny(peer, "schema", "malformed")
         result = {}
@@ -152,6 +161,15 @@ class Requests:
         if cap is not None and (type(cap) is not int or not 1 <= cap <= 200):
             self.deny(peer, "schema", "malformed")
         result["max_recipients"] = cap
+        try:  # optional (D32-C2); absent keeps the earlier fingerprint
+            if "operations" in given:
+                result["operations"] = typed.canonical_entries(given["operations"], self.b._origins_for)
+            if "spend" in given:
+                result["spend"] = typed.spend_pools(given["spend"])
+        except typed.OpError:
+            self.deny(peer, "schema", "malformed")
+        if result.get("operations") and "http" not in result["ops"]:
+            self.deny(peer, "schema", "malformed")
         if "max_reads" in given:  # optional (D32-C1); absent keeps the earlier fingerprint
             reads = given["max_reads"]
             if type(reads) is not int or not 0 <= reads <= 9223372036854775807:
@@ -185,9 +203,18 @@ class Requests:
         self.b._account_names(None, scope["accounts"], person, peer, "root.request")
         if self.basis(person, scope) is None:
             self.deny(peer)  # unknown, unowned or not shared: one answer (D31)
+        typed_endpoints = [ep for e in scope.get("operations", [])
+                           for ep in typed.DEFINITIONS[e["op"]].endpoints(e["origin"], e["limits"])]
         if "envelope_unchecked" not in self.b.vulns and self.outside(
-                person, recipients=scope["recipients"], endpoints=scope["endpoints"]):
+                person, recipients=scope["recipients"], endpoints=list(scope["endpoints"]) + typed_endpoints):
             self.deny(peer)  # outside this person's envelope (D31(4))
+        if "typed_raw_alongside" not in self.b.vulns and any(
+                typed.occupies(ep, self.b._origins_for) for ep in scope["endpoints"]):
+            self.deny(peer, "typed_operation_required")  # D32-C2(2): grant the typed operation instead
+        if "root_unchecked_caps" not in self.b.vulns:
+            spend_caps = limits(self.caps, self.b.vulns).get("spend", {})
+            if any(amount > spend_caps.get(c, -1) for c, amount in scope.get("spend", {}).items()):
+                self.deny(peer, "root_cap_exceeded")
 
     # ---- D31(4): the per-person envelope ----------------------------------------------
 
@@ -390,13 +417,15 @@ class Requests:
                      pins=scope["pins"], accounts=frozenset(scope["accounts"]))
         self.b._insert_grant(root)
         self.b._new_read_pool(gid, (), scope.get("max_reads"))
+        self.b._new_typed(gid, scope.get("operations", []), (), scope.get("spend", {}))
         self.b.objects.record_basis(gid, self.basis(value["person"], scope))
         self.b.db.execute("INSERT INTO root_envelopes VALUES(?,?)", (gid, value["person"]))
         grant = root
         if value["requester"] != value["person"]:
             grant = self.b._insert_child(root, value["requester"], ops, root.objects, root.recipients,
                                          root.expires_at, None, root.max_recipients, root.endpoints,
-                                         root.writes, root.pins, root.accounts)
+                                         root.writes, root.pins, root.accounts,
+                                         operations=scope.get("operations", []))
         value.update(root=root.gid, grant=grant.gid)
 
     @locked

@@ -200,6 +200,14 @@ def _read_budgets(db: sqlite3.Connection) -> None:
                "PRIMARY KEY(gid, pool))")
 
 
+def _typed_operations(db: sqlite3.Connection) -> None:
+    """11: typed operations and per-currency spend pools on grants (D32-C2, step 44)."""
+    db.execute("CREATE TABLE IF NOT EXISTS grant_operations(gid TEXT NOT NULL, op TEXT NOT NULL, "
+               "origin TEXT NOT NULL, limits TEXT NOT NULL, PRIMARY KEY(gid, op, origin))")
+    db.execute("CREATE TABLE IF NOT EXISTS grant_spend_pools(gid TEXT NOT NULL, currency TEXT NOT NULL, "
+               "pool TEXT NOT NULL, PRIMARY KEY(gid, pool))")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -212,6 +220,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (8, "signed roots bound to recipient/endpoint envelopes (D31(4), step 42)", _root_envelopes),
     (9, "indexed journal references (step 43)", _journal_index),
     (10, "per-grant read budgets (D32-C1, step 43)", _read_budgets),
+    (11, "typed operations and spend pools (D32-C2, step 44)", _typed_operations),
 ]
 LATEST = MIGRATIONS[-1][0]
 

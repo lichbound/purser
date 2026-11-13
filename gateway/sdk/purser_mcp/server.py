@@ -113,6 +113,12 @@ TOOLS = [
                              "headers": {"type": "object", "additionalProperties": {"type": "string"}},
                              "body": {"type": "string"}, "account": {"type": "string"}, "approval": {"type": "string"},
                              "repeat": _REPEAT}, ["method", "url"])},
+    {"name": "call_operation", "description": "A typed operation the grant allows, such as "
+     "stripe.invoice_item.create or gemini.generate. Give its named fields; Purser checks them against "
+     "the grant's limits and builds the request itself. purser_authority lists the operations and limits.",
+     "inputSchema": _schema({"op": {"type": "string"}, "fields": {"type": "object"},
+                             "origin": {"type": "string"}, "account": {"type": "string"},
+                             "repeat": _REPEAT}, ["op", "fields"])},
     {"name": "request_approval", "description": "Ask the person to approve one exact effect outside "
      "the grant. op is send_mail, http_request, or write_document; args are that tool's arguments "
      "(without approval or repeat). The person sees exactly what will happen.",
@@ -147,6 +153,7 @@ class PurserMCP:
         self.handlers: dict[str, Callable[[dict], Any]] = {
             "purser_authority": self._authority, "read_document": self._read,
             "write_document": self._write, "send_mail": self._mail, "http_request": self._http,
+            "call_operation": self._operation,
             "request_approval": self._request_approval, "approval_status": self._approval_status,
             "check_outcome": self._check_outcome}
         if self.access is not None:
@@ -225,6 +232,13 @@ class PurserMCP:
                                body=a.get("body", "").encode(), approval=a.get("approval"), idem=idem,
                                **self._mutation_handle(idem, "http.send", a.get("approval")),
                                **({"account": a["account"]} if "account" in a else {}))
+        return self._outcome(out, idem)
+
+    def _operation(self, a):
+        idem = self.operation_id("call_operation", a)
+        extra = {k: a[k] for k in ("origin", "account") if k in a}
+        out = self.client.operation(a["op"], a["fields"], idem=idem,
+                                    **self._mutation_handle(idem, "op.call"), **extra)
         return self._outcome(out, idem)
 
     def _outcome(self, out, idem) -> dict:

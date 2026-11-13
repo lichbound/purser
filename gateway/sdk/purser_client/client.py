@@ -46,7 +46,7 @@ FEATURE_OF = {"status.get#idem": "status_by_idem", "handle.tree": "lineage_view"
               "effects.list": "lineage_view", "approval.status": "approval_status",
               "obj.write#idem": "write_idem", "handle.derive#idem": "command_idem",
               "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem", "accounts": "accounts",
-              "root.request": "root_requests"}
+              "root.request": "root_requests", "typed_operations": "typed_operations"}
 _ID_PART = re.compile(r"[A-Za-z0-9._-]{1,80}")
 STATUSES = {"accepted", "failed", "uncertain", "cancelled"}
 
@@ -399,6 +399,19 @@ class Client:
             self._need("accounts")
             args["account"] = account
         return self._outcome(self.call("http.send", self._handle(handle), idem=_require_id(idem), **args))
+
+    def operation(self, op: str, fields: dict, *, idem: str, origin: str | None = None,
+                  account: str | None = None, handle: str | None = None) -> Outcome:
+        """A typed operation (D32-C2): named fields; the gateway checks them against the
+        grant's limits and builds the request itself. Check `.succeeded`."""
+        self._need("typed_operations")
+        args = {"op": op, "fields": dict(fields)}
+        if origin is not None:
+            args["origin"] = origin
+        if account is not None:
+            self._need("accounts")
+            args["account"] = account
+        return self._outcome(self.call("op.call", self._handle(handle), idem=_require_id(idem), **args))
 
     def send(self, recipient: str, body: bytes, *, idem: str, approval: str | None = None,
              handle: str | None = None) -> Outcome:

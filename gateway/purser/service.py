@@ -73,7 +73,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
-             "human.register", "human.revoke", "session.register", "shutdown"}
+             "human.register", "human.revoke", "session.register", "shutdown", "operation.origin"}
 
 # Service-level vulnerable controls, for tests only (`--vulns`, as the lab's broker takes).
 SERVICE_VULNERABILITIES = frozenset({

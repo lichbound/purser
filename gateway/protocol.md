@@ -228,6 +228,54 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
 
+## Typed operations and spend pools (D32-C2, step 44)
+
+Feature `typed_operations`. A typed operation takes named fields; the gateway checks
+them against limits the grant carries and builds the exact request itself. The agent
+supplies no path, header or body. Each operation is a reviewed definition in
+`purser/operations.py`; none comes from configuration.
+
+| Operation | Limits on a grant | Fields | Request built |
+|---|---|---|---|
+| `stripe.invoice_item.create` | `customers` (1–50 `cus_…`), `currency` (3 lowercase letters), `amount_max` (1 to 10^12 minor units) | `customer`, `amount` (integer minor units); optional `currency` (must equal the limit's) and `description` (≤ 500 characters, no control characters except newline and tab) | `POST /v1/invoiceitems`, form-encoded `amount`, `currency`, `customer`[, `description`]; commits `amount` in `currency` |
+| `gemini.generate` | `models` (1–50 names), `max_output_tokens` (1–65,536) | `model`, `contents` (non-empty list of objects); optional `systemInstruction` (object), `tools` (list), `max_output_tokens` (≤ the limit, default the limit), `temperature` (0–2) | `POST /v1beta/models/{model}:generateContent`, JSON with `generationConfig` set by the gateway; commits no money |
+
+A field outside the grant is `denied/out_of_scope`, a value over a ceiling
+`denied/over_limit`, and anything else malformed `malformed/<reason>`.
+
+- **Grants.** `issue_root`, `handle.derive` and `agent.invite` take `operations`, a
+  list of `{"op", "origin", "limits"}` with one entry per operation and origin, and
+  `spend`, a map of currency to minor units. An origin must be one the definition
+  lists (`https://api.stripe.com`, `https://generativelanguage.googleapis.com`); labs
+  add the test service with the control-channel `operation.origin`, which the service
+  refuses. Operations need `http` in `ops`. A delegate's entry needs a parent entry for
+  the same operation and origin that is no narrower (same currency, subset of
+  customers or models, no larger ceiling), else `denied/not_narrower`. Anything left
+  out is absent.
+- **Spend pools.** `spend` creates a pool per currency for the new grant. A grant
+  draws on every spend pool above it as well as its own. A call reserves its amount
+  in each pool of that currency at commit, in the same transaction as the durable
+  intent; the reservation is spent on delivery, released on a clean failure, and
+  held while uncertain, exactly as for a send. A pool without enough left is
+  `denied/budget_exhausted`. The call also counts one against the grant's ordinary
+  effect pools. Sends' recorded pool lists may now hold `[pool, units]` entries.
+- **`op.call`** `{op, fields, idem, origin?, account?}` returns what `http.send`
+  returns. `origin` is needed only when the grant holds the operation at more than one
+  origin. The decision records `call: {op, origin, fields}`, where `fields` is the
+  checked summary (for Gemini, the model, token cap, body size and number of turns,
+  not the prompt). Operation IDs, account selection, credential handling, redaction,
+  idempotency keys, reconciliation and the envelope recheck are those of `http.send`.
+  Typed operations are not approvable in this step.
+- **Signed roots (D32-C2(2)).** A `root.request` scope may carry `operations` and
+  `spend`. Each operation's endpoints must lie inside the person's envelope.
+  Raw `endpoints` that reach an endpoint a typed operation occupies, at an origin it
+  may be used at, are `denied/typed_operation_required`. `spend` must fit
+  `root_request_caps.spend` (`root_cap_exceeded`); caps without `spend` allow none.
+  The display adds `operation: <plain description>` per operation and `spend: <N
+  CUR> minor units in all, shared with every delegate`, only when present.
+- **Views.** `handle.describe` and `handle.tree` add `operations` and `spend_left`
+  (the least remaining per currency).
+
 ## Admission limits, read budgets and journal time (D32-C1, step 43)
 
 Features `read_budgets` and `journal_time`. No wire version changes.
@@ -872,6 +920,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 8 | `root_envelopes`: signed roots bound to their person's recipient/endpoint envelope (D31(4)) |
 | 9 | Indexed journal columns `kind`, `decision`, `grant_ref`, `requester_grant`, copied from each existing entry's body (step 43) |
 | 10 | `grant_read_pools`: the read pools each grant draws on (D32-C1); none for existing grants |
+| 11 | `grant_operations` and `grant_spend_pools`: typed operations and per-currency spend pools on grants (D32-C2) |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 

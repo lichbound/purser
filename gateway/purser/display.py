@@ -103,6 +103,13 @@ def root_request(request: str, requester: str, person: str, scope: dict, binding
     for name in ("ops", "objects", "writes", "pins", "recipients", "max_recipients", "endpoints", "accounts"):
         value = scope[name] if name != "writes" or raw_writes else effective_writes(scope)
         lines.append(name + ": " + json.dumps(value, ensure_ascii=True, sort_keys=True))
+    if scope.get("operations"):  # D32-C2: one plain line per typed operation, only when asked for
+        from . import operations as typed
+        for e in scope["operations"]:
+            lines.append("operation: " + typed.DEFINITIONS[e["op"]].display(e["origin"], e["limits"]))
+    if scope.get("spend"):
+        lines.append("spend: " + ", ".join(f"{amount} {c.upper()} minor units" for c, amount in
+                                           sorted(scope["spend"].items())) + " in all, shared with every delegate")
     if scope.get("max_reads") is not None:  # only when asked for: earlier displays are unchanged
         lines.append(f"max_reads: {scope['max_reads']} document reads in all, shared with every delegate")
     for entry in scope["recipients"]:

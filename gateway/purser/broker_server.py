@@ -87,7 +87,8 @@ ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
                       {"objects", "recipients", "max_sends", "max_recipients", "endpoints",
-                       "writes", "pins", "idem", "accounts", "max_reads"}),
+                       "writes", "pins", "idem", "accounts", "max_reads", "operations", "spend"}),
+    "op.call": ({"op", "fields", "idem"}, {"origin", "account"}),
     "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval", "account"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
@@ -119,7 +120,7 @@ ARGS = {
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
-                      "endpoints", "writes", "pins", "idem", "accounts", "max_reads"}),
+                      "endpoints", "writes", "pins", "idem", "accounts", "max_reads", "operations", "spend"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": (set(), {"decision", "idem"}),
     "handle.tree": (set(), set()),
@@ -128,7 +129,7 @@ ARGS = {
 
 # Control ops that touch broker state directly, so they take the broker's lock.
 # (Ops that call public broker methods are locked inside the broker.)
-STATE_OPS = {"store.create", "store.bind_name", "clock.advance", "clock.certain", "clock.read",
+STATE_OPS = {"operation.origin", "store.create", "store.bind_name", "clock.advance", "clock.certain", "clock.read",
              "journal", "journal.room"}
 
 
@@ -438,7 +439,13 @@ class BrokerServer:
                                            max_recipients=a.get("max_recipients"),
                                            endpoints=a.get("endpoints", ()),
                                            writes=a.get("writes"), pins=a.get("pins"), accounts=a.get("accounts", ()),
-                                           max_reads=a.get("max_reads"))}
+                                           max_reads=a.get("max_reads"), operations=a.get("operations", ()),
+                                           spend=a.get("spend"))}
+        if op == "operation.origin":  # lab only: let a typed operation reach a test service (D32-C2)
+            if a["name"] not in b.operation_origins:
+                raise ValueError("unknown operation")
+            b.operation_origins[a["name"]].add(a["origin"])
+            return {}
         if op == "http.credential":
             b.set_http_credential(a["origin"], a["header"], a["value"],
                                   bool(a.get("idempotent", False)), a.get("window"))
@@ -855,7 +862,12 @@ class BrokerServer:
                                        max_recipients=a.get("max_recipients"),
                                        endpoints=a.get("endpoints", ()), writes=a.get("writes"),
                                        pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"),
-                                       max_reads=a.get("max_reads"))}
+                                       max_reads=a.get("max_reads"), operations=a.get("operations"),
+                                       spend=a.get("spend"))}
+        if op == "op.call":
+            result = b.call(name, handle, op=a["op"], fields=a["fields"], idem=a["idem"],
+                            origin=a.get("origin"), account=a.get("account"))
+            return result
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -867,7 +879,8 @@ class BrokerServer:
                                   invite_seconds=a.get("invite_seconds", INVITE_TTL),
                                   endpoints=a.get("endpoints", ()), writes=a.get("writes"),
                                   pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"),
-                                  max_reads=a.get("max_reads"))
+                                  max_reads=a.get("max_reads"), operations=a.get("operations"),
+                                  spend=a.get("spend"))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":

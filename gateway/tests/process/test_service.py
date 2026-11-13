@@ -32,7 +32,7 @@ from purser.wire import recv_frame, send_frame  # noqa: E402  (the operator's ow
 
 TEST_ONLY = ["peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
-             "human.register", "human.revoke", "session.register", "shutdown"]
+             "human.register", "human.revoke", "session.register", "shutdown", "operation.origin"]
 
 
 class Running:
