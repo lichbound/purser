@@ -120,13 +120,33 @@ VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITI
     "ignore_newer_schema",  # state written by a newer Purser is opened anyway (step 33)
     "migrate_without_transaction",  # a migration that fails partway leaves its changes (step 33)
     "migrate_without_backup",  # an existing database is migrated without saving a copy first (step 33)
+    # Admission limits and read budgets (D32-C1, step 43)
+    "unlimited_depth",              # delegation chains may grow without bound
+    "unlimited_pending_approvals",  # a lineage may hold any number of pending approval requests
+    "unlimited_connections",        # connections are accepted without a total or per-peer limit
+    "unmetered_reads",              # reads never spend a read budget
+    "per_grant_reads",              # each delegate gets fresh copies of its parent's read budgets
 })
+
+# D32-C1: admission limits. service.json `limits` may change any of them.
+DEFAULT_LIMITS = {"connections_per_peer": 16, "connections": 256, "pending_approvals": 10,
+                  "pending_root_requests": 5, "delegation_depth": 8}
+
+
+def admission_limits(value) -> dict:
+    """The defaults, with any configured values: each a positive integer."""
+    if value is None:
+        return dict(DEFAULT_LIMITS)
+    if (not isinstance(value, dict) or set(value) - set(DEFAULT_LIMITS)
+            or any(type(v) is not int or not 1 <= v <= 1_000_000 for v in value.values())):
+        raise ValueError(f"limits takes positive integers for {sorted(DEFAULT_LIMITS)}")
+    return {**DEFAULT_LIMITS, **value}
 
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
             "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares",
-            "recipient_envelopes")
+            "recipient_envelopes", "read_budgets", "journal_time")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -276,6 +296,7 @@ class Broker:
         self.clock = clock or VirtualClock()
         self.journal = journal or Journal()
         self.vulns = vulns
+        self.limits = dict(DEFAULT_LIMITS)
         # Untrusted renderers by tool name. Each has render(request, files, decision_id) -> bytes.
         self.adapters: dict[str, Any] = dict(adapters or {})
         # The address mail is sent from. A real mail provider accepts only its account's own.
@@ -300,6 +321,7 @@ class Broker:
         if self._meta("instance") is None:  # this state database's own name, made once
             self._set_meta("instance", secrets.token_hex(8))
         self.journal.bind(self.db)
+        self.journal.clock = self.clock  # entries carry elapsed time and host UTC (D32-C1)
         self.accounts = account_store.Registry(self)
         self.root_requests = root_requests.Requests(self)
         self.account_changes = account_changes.Changes(self)
@@ -830,6 +852,7 @@ class Broker:
         writes: Iterable[str] | None = None,
         pins: Mapping[str, int] | None = None,
         accounts: Iterable[str] = (),
+        max_reads: int | None = None,
     ) -> str:
         """Issue a root handle, standing in for an owner-signed rule.
 
@@ -860,6 +883,7 @@ class Broker:
                           endpoints=endpoints, writes=None if writes is None else frozenset(writes),
                           pins=dict(pins or {}), accounts=accounts)
             self._insert_grant(grant)
+            self._new_read_pool(grant.gid, (), max_reads)
         return grant.token
 
     @_locked
@@ -908,12 +932,14 @@ class Broker:
         pins: Mapping[str, int] | None = None,
         idem: str | None = None,
         accounts: Iterable[str] | None = None,
+        max_reads: int | None = None,
     ) -> str:
         parent = self._grant_for(peer, token, "derive")
         command = self._command(parent, peer, "derive", idem, lambda: [
             for_peer, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
             max_recipients, sorted(endpoints), None if writes is None else sorted(writes),
-            dict(sorted((pins or {}).items()))] + ([sorted(accounts)] if accounts is not None else []))
+            dict(sorted((pins or {}).items()))] + ([sorted(accounts)] if accounts is not None else [])
+            + ([["max_reads", max_reads]] if max_reads is not None else []))
         if command and command.get("result") is not None:
             return command["result"]["handle"]
         if not self._known_peer(for_peer):
@@ -924,10 +950,11 @@ class Broker:
         accounts = self._account_names(parent, accounts, self.accounts.person(parent), peer, "derive")
         writes, pins = self._view(parent, objects, writes, pins, peer, "derive")
         self._check_narrower(parent, peer, "derive", ops, objects, recipients, expires_at,
-                             max_sends, max_recipients, endpoints, writes, pins)
+                             max_sends, max_recipients, endpoints, writes, pins, max_reads)
         with self._tx():
             child = self._insert_child(parent, for_peer, ops, objects, recipients, expires_at,
-                                       max_sends, max_recipients, endpoints, writes, pins, accounts)
+                                       max_sends, max_recipients, endpoints, writes, pins, accounts,
+                                       max_reads)
             self._record_command(command, {"handle": child.token})
             return child.token
 
@@ -976,7 +1003,12 @@ class Broker:
 
     def _check_narrower(self, parent: Grant, peer: str, op: str, ops, objects, recipients,
                         expires_at: float, max_sends, max_recipients,
-                        endpoints=frozenset(), writes=None, pins=None) -> None:
+                        endpoints=frozenset(), writes=None, pins=None, max_reads=None) -> None:
+        if (len(self._chain(parent)) >= self.limits["delegation_depth"]
+                and "unlimited_depth" not in self.vulns):
+            self._deny("denied", "delegation_too_deep", peer=peer, op=op, grant=parent.gid)
+        if max_reads is not None and (type(max_reads) is not int or not 0 <= max_reads <= account_store.MAX_POOL):
+            self._deny("malformed", "schema", peer=peer, op=op, grant=parent.gid)
         pins = pins or {}
         child_writable = frozenset(objects if writes is None else writes) - frozenset(pins)
         if (
@@ -1021,7 +1053,8 @@ class Broker:
 
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
                       expires_at: float, max_sends, max_recipients,
-                      endpoints=frozenset(), writes=None, pins=None, accounts=None) -> Grant:
+                      endpoints=frozenset(), writes=None, pins=None, accounts=None,
+                      max_reads=None) -> Grant:
         """Inside a transaction."""
         child_gid = self._next_gid()
         if "per_grant_budget" in self.vulns:
@@ -1039,9 +1072,33 @@ class Broker:
                       writes=None if writes is None else frozenset(writes), pins=dict(pins or {}),
                       accounts=parent.accounts if accounts is None else frozenset(accounts))
         self._insert_grant(child)
+        inherited = self._read_pools(parent)
+        if "per_grant_reads" in self.vulns:
+            inherited = [self._clone_pool(pid, child_gid) for pid in inherited]
+        self._new_read_pool(child_gid, inherited, max_reads)
         self.journal.record("derive", parent=parent.gid, child=child_gid, holder=for_peer,
-                            bounds=child.bounds())
+                            bounds=child.bounds(), **({"max_reads": max_reads} if max_reads is not None else {}))
         return child
+
+    # ---- read budgets (D32-C1) --------------------------------------------------------
+
+    def _read_pools(self, grant: Grant) -> list[str]:
+        return [p for (p,) in self.db.execute(
+            "SELECT pool FROM grant_read_pools WHERE gid = ? ORDER BY rowid", (grant.gid,))]
+
+    def _new_read_pool(self, gid: str, inherited, max_reads) -> None:
+        """Inside a transaction: a grant reads within every inherited pool, and its own if limited."""
+        pools = list(inherited)
+        if max_reads is not None:
+            own = f"reads:{gid}"
+            self._new_pool(own, max_reads)
+            pools.append(own)
+        for pid in pools:
+            self.db.execute("INSERT INTO grant_read_pools (gid, pool) VALUES (?, ?)", (gid, pid))
+
+    def _reads_left(self, grant: Grant) -> int | None:
+        pools = [self._pool(pid) for pid in self._read_pools(grant)]
+        return min(p.available() for p in pools) if pools else None
 
     # ---- inviting a remote agent ------------------------------------------------
     #
@@ -1064,7 +1121,7 @@ class Broker:
                invite_seconds: float = INVITE_TTL, endpoints: Iterable[str] = (),
                writes: Iterable[str] | None = None,
                pins: Mapping[str, int] | None = None, idem: str | None = None,
-               accounts: Iterable[str] | None = None) -> dict:
+               accounts: Iterable[str] | None = None, max_reads: int | None = None) -> dict:
         """Invite a remote agent under this handle. Returns the invitation and its code.
 
         A repeat with the same `idem` returns the invitation without its code,
@@ -1076,7 +1133,8 @@ class Broker:
             name, sorted(ops), sorted(objects), sorted(recipients), expires_in, max_sends,
             max_recipients, invite_seconds, sorted(endpoints),
             None if writes is None else sorted(writes), dict(sorted((pins or {}).items()))]
-            + ([sorted(accounts)] if accounts is not None else []))
+            + ([sorted(accounts)] if accounts is not None else [])
+            + ([["max_reads", max_reads]] if max_reads is not None else []))
         if command and command.get("result") is not None:
             return {**command["result"], "code": None}
         if (not isinstance(name, str) or not PEER_NAME.fullmatch(name)
@@ -1092,13 +1150,15 @@ class Broker:
         writes, pins = self._view(parent, objects, writes, pins, peer, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
-                                 max_sends, max_recipients, endpoints, writes, pins)
+                                 max_sends, max_recipients, endpoints, writes, pins, max_reads)
         code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
                   "writes": None if writes is None else sorted(writes), "pins": pins,
                   "expires_at": expires_at,
                   "max_sends": max_sends, "max_recipients": max_recipients, "accounts": sorted(accounts)}
+        if max_reads is not None:
+            bounds["max_reads"] = max_reads
         with self._tx():
             n = self._meta("invite_seq", 0) + 1
             self._set_meta("invite_seq", n)
@@ -1186,7 +1246,8 @@ class Broker:
         accounts = self._account_names(parent, b.get("accounts"), self.accounts.person(parent), name, op)
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, name, op, ops, objects, recipients, b["expires_at"],
-                                 b["max_sends"], b["max_recipients"], endpoints, writes, pins)
+                                 b["max_sends"], b["max_recipients"], endpoints, writes, pins,
+                                 b.get("max_reads"))
         with self._tx():
             self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
                             (hashlib.sha256(session_key).hexdigest(), iid))
@@ -1194,7 +1255,7 @@ class Broker:
                             (name, session_key))
             child = self._insert_child(parent, name, ops, objects, recipients, b["expires_at"],
                                        b["max_sends"], b["max_recipients"], endpoints,
-                                       writes, pins, accounts)
+                                       writes, pins, accounts, b.get("max_reads"))
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)
@@ -1240,6 +1301,7 @@ class Broker:
             "pins": dict(sorted(grant.pins.items())),
             "max_recipients": grant.max_recipients,
             "sends_left": min(p.available() for p in pools) if pools else None,
+            "reads_left": self._reads_left(grant),
             "expires_in": max(0.0, min(g.expires_at for g in chain) - self.clock.now()),
             "status": self._lost_authority(grant) or "active",
         }
@@ -1286,6 +1348,7 @@ class Broker:
                 "pins": dict(sorted(g.pins.items())), "recipients": sorted(g.recipients),
                 "endpoints": sorted(g.endpoints), "accounts": sorted(g.accounts), "max_recipients": g.max_recipients,
                 "sends_left": min(p.available() for p in pools) if pools else None,
+                "reads_left": self._reads_left(g),
                 "expires_in": max(0.0, min(c.expires_at for c in chain) - now),
                 "status": self._lost_authority(g) or "active",
             })
@@ -1300,9 +1363,8 @@ class Broker:
                 after is None or isinstance(after, str)):
             self._deny("malformed", "schema", peer=peer, op="effects.list", grant=grant.gid)
         mine = {g.gid for g in self._subtree(grant)}
-        listed = [e for e in self.journal.entries
-                  if e.get("kind") in ("send", "mail", "write")
-                  and (e.get("grant") in mine or e.get("requester_grant") in mine)]
+        listed = [e for e in self.journal.of_kinds(("send", "mail", "write"))
+                  if e.get("grant") in mine or e.get("requester_grant") in mine]
         if after is not None:
             ids = [e["id"] for e in listed]
             if after not in ids:  # unknown and out of lineage look the same
@@ -1368,6 +1430,14 @@ class Broker:
             v = self.store.latest(oid) if version is None else self.store.get(oid, version)
         except UnknownObject:
             self._deny("conflict", "version", peer=peer, op="read", grant=grant.gid)
+        # A read spends one from every read pool above it (D32-C1). Reads are local and
+        # either happen or not, so there's no reservation and no uncertainty to settle.
+        pools = self._read_pools(grant)
+        if pools and "unmetered_reads" not in self.vulns:
+            if any(self._pool(pid).available() < 1 for pid in pools):
+                self._deny("denied", "read_budget_exhausted", peer=peer, op="read", grant=grant.gid)
+            with self._tx():
+                self._adjust_pools(pools, spent=1)
         # Allowed reads aren't journaled one by one; access is recorded at grant time (note 09).
         return v
 
@@ -2087,6 +2157,9 @@ class Broker:
         command = self._command(grant, peer, "approval.request", idem, lambda: [op, fingerprint])
         if command and command.get("result") is not None:
             return command["result"]
+        if (self._pending_approvals(self._chain(grant)[0].gid) >= self.limits["pending_approvals"]
+                and "unlimited_pending_approvals" not in self.vulns):
+            self._deny("unavailable", "too_many_pending", peer=peer, op="approval.request", grant=grant.gid)
         aid = "a_" + secrets.token_urlsafe(16)
         with self._tx():
             self.db.execute(
@@ -2100,6 +2173,12 @@ class Broker:
                       "expires_in": APPROVAL_TTL}
             self._record_command(command, result)
         return result
+
+    def _pending_approvals(self, root_gid: str) -> int:
+        """Approval requests still open in this root's lineage (D32-C1)."""
+        rows = self.db.execute("SELECT requester FROM approvals WHERE status = 'pending' AND expires_at > ?",
+                               (self.clock.now(),)).fetchall()
+        return sum(1 for (gid,) in rows if self._chain(self._grant(gid))[0].gid == root_gid)
 
     @_locked
     def approval_status(self, peer: str, token: str, aid: str) -> dict:
@@ -2714,9 +2793,7 @@ class Broker:
         """
         self.store.cleanup_partial()
         made = []
-        for entry in list(self.journal.entries):
-            if entry["kind"] != "write" or self.journal.outcome(entry["id"]) is not None:
-                continue
+        for entry in self.journal.unsettled_writes():
             found = [v.number for v in self.store.history(entry["object"])
                      if v.attribution.get("decision") == entry["id"]]
             status = "published" if found else "not_published"

@@ -10,10 +10,10 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Decisions (2026-11-13):** [D31-C1](docs/decisions.md#d31-c1): envelopes rechecked at every use, no envelope means none. [D32](docs/decisions.md#d32): build order before the hardware test session (envelope, hardening, typed HTTP operations, local-files and Git connectors). [D32-C1](docs/decisions.md#d32-c1): step 43's timestamps, read budgets and admission limits.
-> - **Source state (2026-11-13):** [gateway step 42](gateway/reports/gateway-42-envelopes.md) implements D31(4): per-person recipient/endpoint envelopes with exact-domain patterns, migration **8**. Wire protocol 1; Bosun unchanged.
+> - **Decisions (2026-11-13):** [D31-C1](docs/decisions.md#d31-c1): envelopes rechecked at every use, no envelope means none. [D32](docs/decisions.md#d32): build order before the hardware test session (envelope, hardening, typed HTTP operations, local-files and Git connectors). [D32-C1](docs/decisions.md#d32-c1): step 43's timestamps, read budgets and admission limits. [D32-C2](docs/decisions.md#d32-c2): step 44's typed HTTP operations (repository definitions, typed-only under signed roots, per-currency spend pools; Stripe invoice items and Gemini first).
+> - **Source state (2026-11-13):** [gateway step 42](gateway/reports/gateway-42-envelopes.md) implements D31(4) envelopes (migration 8); [step 43](gateway/reports/gateway-43-hardening.md) adds journal time, admission limits and read budgets (migrations 9–10, schema **10**). Wire protocol 1; Bosun unchanged.
 > - **Upgrade notes:** after deploying, run `purser-admin doc own --owner matt` once (step 41), and add an `envelopes` entry for each person to `root_request_caps` (step 42); without one, signed roots can name no recipients or endpoints.
-> - **Next:** step 43, hardening per D32-C1: timestamped indexed journal, admission limits, optional `max_reads`. Then typed HTTP operations and connectors (D32). Real-hardware testing (W02), Bosun signed roots (W05) and cutover (W06) follow.
+> - **Next:** step 44, typed HTTP operations per D32-C2. Then the local-files and Git connectors (D32). Real-hardware testing (W02), Bosun signed roots (W05) and cutover (W06) follow.
 > - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

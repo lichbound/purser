@@ -175,6 +175,31 @@ def _root_envelopes(db: sqlite3.Connection) -> None:
     db.execute("CREATE TABLE IF NOT EXISTS root_envelopes(root TEXT PRIMARY KEY, person TEXT NOT NULL)")
 
 
+def _journal_index(db: sqlite3.Connection) -> None:
+    """9: indexed copies of each journal entry's kind and references (step 43).
+
+    Copies of fields already in each entry's body; nothing is removed or rewritten.
+    Entries recorded before this step carry no time, and none is invented for them.
+    """
+    db.execute("CREATE TABLE IF NOT EXISTS journal ("
+               "seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, body TEXT NOT NULL)")
+    have = _columns(db, "journal")
+    for name in ("kind", "decision", "grant_ref", "requester_grant"):
+        if name not in have:
+            db.execute(f"ALTER TABLE journal ADD COLUMN {name} TEXT")
+    db.execute("UPDATE journal SET kind = json_extract(body, '$.kind'), "
+               "decision = json_extract(body, '$.decision'), grant_ref = json_extract(body, '$.grant'), "
+               "requester_grant = json_extract(body, '$.requester_grant')")
+    db.execute("CREATE INDEX IF NOT EXISTS journal_decision ON journal(decision)")
+    db.execute("CREATE INDEX IF NOT EXISTS journal_kind ON journal(kind)")
+
+
+def _read_budgets(db: sqlite3.Connection) -> None:
+    """10: which read pools each grant draws on (D32-C1, step 43). None for existing grants."""
+    db.execute("CREATE TABLE IF NOT EXISTS grant_read_pools(gid TEXT NOT NULL, pool TEXT NOT NULL, "
+               "PRIMARY KEY(gid, pool))")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -185,6 +210,8 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (6, "owner-signed account changes (D28/D30, step 37)", _account_changes),
     (7, "object owners, shares and signed-root bases (D31, step 41)", _object_ownership),
     (8, "signed roots bound to recipient/endpoint envelopes (D31(4), step 42)", _root_envelopes),
+    (9, "indexed journal references (step 43)", _journal_index),
+    (10, "per-grant read budgets (D32-C1, step 43)", _read_budgets),
 ]
 LATEST = MIGRATIONS[-1][0]
 

@@ -87,7 +87,7 @@ ARGS = {
     "hello": (set(), set()),
     "handle.derive": ({"ops", "expires_in", "for"},
                       {"objects", "recipients", "max_sends", "max_recipients", "endpoints",
-                       "writes", "pins", "idem", "accounts"}),
+                       "writes", "pins", "idem", "accounts", "max_reads"}),
     "http.send": ({"method", "url", "idem"}, {"headers", "body", "approval", "account"}),
     "handle.revoke": (set(), set()),
     "handle.describe": (set(), set()),
@@ -119,7 +119,7 @@ ARGS = {
     "device.list": (set(), set()),
     "agent.invite": ({"name", "ops", "expires_in"},
                      {"objects", "recipients", "max_sends", "max_recipients", "invite_seconds",
-                      "endpoints", "writes", "pins", "idem", "accounts"}),
+                      "endpoints", "writes", "pins", "idem", "accounts", "max_reads"}),
     "agent.invite_cancel": ({"invite"}, set()),
     "status.get": (set(), {"decision", "idem"}),
     "handle.tree": (set(), set()),
@@ -140,8 +140,9 @@ class Malformed(Exception):
 class Refused(Exception):
     """A remote request whose proof doesn't hold. Nothing past the proof is looked at."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, code: str = "denied"):
         self.reason = reason
+        self.code = code
 
 
 class RemoteReceiver:
@@ -321,6 +322,8 @@ class BrokerServer:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
         self.peers: set[Peer] = set()
         self._peers_lock = threading.Lock()
+        self._opening = 0  # accepted, still in the TLS handshake
+        self.refused_connections = 0  # over the total limit (D32-C1), counted rather than journaled
         self.armed: dict[str, int] = {}
         self.pauses: list[threading.Event] = []
         self._pause_lock = threading.Lock()
@@ -434,7 +437,8 @@ class BrokerServer:
                                            expires_in=a["expires_in"], pools=a.get("pools"),
                                            max_recipients=a.get("max_recipients"),
                                            endpoints=a.get("endpoints", ()),
-                                           writes=a.get("writes"), pins=a.get("pins"), accounts=a.get("accounts", ()))}
+                                           writes=a.get("writes"), pins=a.get("pins"), accounts=a.get("accounts", ()),
+                                           max_reads=a.get("max_reads"))}
         if op == "http.credential":
             b.set_http_credential(a["origin"], a["header"], a["value"],
                                   bool(a.get("idempotent", False)), a.get("window"))
@@ -507,9 +511,11 @@ class BrokerServer:
 
     # ---- peers (untrusted), one thread each ----
 
-    def _start_peer(self, peer: Peer) -> None:
+    def _start_peer(self, peer: Peer, opening: bool = False) -> None:
         with self._peers_lock:
             self.peers.add(peer)
+            if opening:
+                self._opening -= 1
         threading.Thread(target=self._serve_peer, args=(peer,), daemon=True).start()
 
     def _close(self, peer: Peer) -> None:
@@ -527,6 +533,17 @@ class BrokerServer:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
+            # Over the total, close before any handshake. An unauthenticated caller
+            # is counted, not journaled, so it can't grow the journal (D32-C1).
+            with self._peers_lock:
+                full = len(self.peers) + self._opening >= self.broker.limits["connections"]
+                if not full or "unlimited_connections" in self.broker.vulns:
+                    self._opening += 1
+                    full = False
+            if full:
+                self.refused_connections += 1
+                conn.close()
+                continue
             # The TLS handshake happens on its own thread, so a slow client can't hold up accepts.
             threading.Thread(target=self._open_remote_connection, args=(conn,), daemon=True).start()
 
@@ -539,8 +556,10 @@ class BrokerServer:
             send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
         except (OSError, ssl.SSLError):
             conn.close()
+            with self._peers_lock:
+                self._opening -= 1
             return
-        self._start_peer(peer)
+        self._start_peer(peer, opening=True)
 
     def _serve_peer(self, peer: Peer) -> None:
         try:
@@ -680,6 +699,14 @@ class BrokerServer:
                 raise Refused("bad_proof")
         if peer.bound is not None and peer.device != device:
             raise Refused("session_mismatch")  # one device per connection
+        if peer.bound is None and "unlimited_connections" not in self.broker.vulns:
+            with self._peers_lock:
+                mine = sum(1 for p in self.peers if p.bound == name)
+            if mine >= self.broker.limits["connections_per_peer"]:  # D32-C1
+                with self.broker.lock, self.broker._tx():
+                    self.broker.journal.record("deny", code="unavailable", reason="too_many_connections",
+                                               peer=name, op="connect")
+                raise Refused("too_many_connections", "unavailable")
         peer.last_seq = max(peer.last_seq, seq)
         peer.bound, peer.device = name, device
         try:
@@ -716,7 +743,7 @@ class BrokerServer:
         except Refused as r:
             peer.malformed += 1
             reply = {"v": VERSION, "re": None, "ok": False,
-                     "error": {"code": "denied", "reason": r.reason}}
+                     "error": {"code": r.code, "reason": r.reason}}
         except Malformed as m:
             peer.malformed += 1
             reply = {"v": VERSION, "re": msg.get("id") if isinstance(msg, dict) else None,
@@ -827,7 +854,8 @@ class BrokerServer:
                                        expires_in=a["expires_in"], max_sends=a.get("max_sends"),
                                        max_recipients=a.get("max_recipients"),
                                        endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                       pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"))}
+                                       pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"),
+                                       max_reads=a.get("max_reads"))}
         if op == "handle.revoke":
             b.revoke(name, handle)
             return {}
@@ -838,7 +866,8 @@ class BrokerServer:
                                   max_recipients=a.get("max_recipients"),
                                   invite_seconds=a.get("invite_seconds", INVITE_TTL),
                                   endpoints=a.get("endpoints", ()), writes=a.get("writes"),
-                                  pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"))
+                                  pins=a.get("pins"), idem=a.get("idem"), accounts=a.get("accounts"),
+                                  max_reads=a.get("max_reads"))
             # The agent pins this certificate when it enrolls: give both to the launcher.
             return {**invitation, "certificate_sha256": self.certificate_sha256}
         if op == "agent.invite_cancel":

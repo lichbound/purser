@@ -33,6 +33,7 @@ VULNERABILITIES = frozenset({
     "envelope_widen_derive",      # a delegate may add a domain pattern its parent lacks
     "envelope_approval_unchecked",  # an approver may approve an effect outside their envelope
     "envelope_operator_patterns",   # interim operator issuance accepts domain patterns
+    "unlimited_root_requests",      # a client may keep any number of root requests pending (step 43)
 })
 ENVELOPE_KEYS = frozenset({"recipients", "endpoints", "public_domains"})
 
@@ -130,7 +131,7 @@ class Requests:
 
     def scope(self, peer, person, given):
         allowed = {"ops", "objects", "recipients", "endpoints", "accounts", "writes",
-                   "pins", "expires_in", "budget", "max_recipients"}
+                   "pins", "expires_in", "budget", "max_recipients", "max_reads"}
         if not isinstance(given, dict) or set(given) - allowed or not {"ops", "expires_in", "budget"} <= set(given):
             self.deny(peer, "schema", "malformed")
         result = {}
@@ -151,6 +152,11 @@ class Requests:
         if cap is not None and (type(cap) is not int or not 1 <= cap <= 200):
             self.deny(peer, "schema", "malformed")
         result["max_recipients"] = cap
+        if "max_reads" in given:  # optional (D32-C1); absent keeps the earlier fingerprint
+            reads = given["max_reads"]
+            if type(reads) is not int or not 0 <= reads <= 9223372036854775807:
+                self.deny(peer, "schema", "malformed")
+            result["max_reads"] = reads
         writes, pins = given.get("writes"), given.get("pins", {})
         if (writes is not None and (not isinstance(writes, list)
                 or any(not isinstance(x, str) for x in writes) or not set(writes) <= set(result["objects"]))
@@ -239,6 +245,12 @@ class Requests:
             self.check_binding(value, peer)
         return value
 
+    def pending_from(self, peer) -> int:
+        """Requests from this client still awaiting a decision (D32-C1)."""
+        now = self.b.clock.now()
+        return sum(1 for (body,) in self.b.db.execute("SELECT body FROM root_requests WHERE requester=?", (peer,))
+                   if (v := json.loads(body))["status"] == "pending" and v["expires_at"] > now)
+
     @locked
     def request(self, peer, person, scope, idem):
         self.enabled(peer)
@@ -260,6 +272,9 @@ class Requests:
                 self.deny(peer, "replay_mismatch", "conflict")
             return self._status(peer, prior[0])
         self.check(peer, person, scope)
+        if (self.pending_from(peer) >= self.b.limits["pending_root_requests"]
+                and "unlimited_root_requests" not in self.b.vulns):
+            self.deny(peer, "too_many_pending", "unavailable")
         if not self.b.clock.certain:
             self.deny(peer, "clock_uncertain", "unavailable")
         if not self.b.journal.has_room():
@@ -374,6 +389,7 @@ class Requests:
                      writes=None if scope["writes"] is None else frozenset(scope["writes"]),
                      pins=scope["pins"], accounts=frozenset(scope["accounts"]))
         self.b._insert_grant(root)
+        self.b._new_read_pool(gid, (), scope.get("max_reads"))
         self.b.objects.record_basis(gid, self.basis(value["person"], scope))
         self.b.db.execute("INSERT INTO root_envelopes VALUES(?,?)", (gid, value["person"]))
         grant = root

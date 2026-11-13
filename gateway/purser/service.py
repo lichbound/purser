@@ -49,7 +49,7 @@ from pathlib import Path
 
 from . import health
 from . import operator_views as views
-from .broker import FEATURES, INVITE_TTL
+from .broker import FEATURES, INVITE_TTL, admission_limits
 from .broker_server import BrokerServer, STATE_OPS
 from .smtp import MAIL_EFFECT_SECONDS, load_config
 from .locker import FileBackend, TpmBackend, Locked
@@ -59,7 +59,7 @@ from .wire import recv_frame, send_frame
 DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "ack_timeout": 5.0, "smtp_config": None,
             "settle_seconds": 60, "health_seconds": 300, "locker": "tpm",
-            "root_request_caps": None}  # loops: 0 disables
+            "root_request_caps": None, "limits": None}  # loops: 0 disables; limits: D32-C1 defaults
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -131,6 +131,7 @@ def load_settings(state: Path, args) -> dict:
     if settings["locker"] not in {"file", "tpm"}:
         raise ValueError("locker must be tpm or explicitly file for a lab")
     settings["root_request_caps"] = root_limits(settings["root_request_caps"])
+    settings["limits"] = admission_limits(settings["limits"])
     return settings
 
 
@@ -154,6 +155,7 @@ class Service:
         self.server.effect_seconds["mail.send"] = MAIL_EFFECT_SECONDS
         b = self.server.broker
         b.root_requests.caps = root_limits(settings.get("root_request_caps"))
+        b.limits = admission_limits(settings.get("limits"))
         # Once cut over, deleting the config cannot reopen unsigned issuance.
         if b.root_requests.caps is not None:
             with b.lock, b._tx():
@@ -319,7 +321,9 @@ class Service:
                 "clock": {"certain": clock.certain}, "features": list(self.server.advertise),
                 "effect_seconds": self.server.effect_seconds,
                 "mail": "smtp" if self._has_mail_accounts() else "none",
-                "journal_entries": len(self.server.journal.entries), **self._counts(),
+                "journal_entries": len(self.server.journal), **self._counts(),
+                "limits": dict(self.server.broker.limits),
+                "refused_connections": self.server.refused_connections,
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
                 **({"legacy_mail_ignored": self.server.broker.legacy_mail_ignored}

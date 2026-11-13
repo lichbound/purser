@@ -90,7 +90,7 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 | `hello` | `{}` | `{"peer", "protocol": 1, "features": [...], "effect_seconds"?: {op: seconds}}` | Returns the identity the broker bound, the features this gateway supports (see "Recoverable commands"), and, with the `effect_seconds` feature, how long each effect may take once it reaches the gateway's handoff: `http.send` twice the HTTP timeout, `mail.send` twice the mail server's timeout (or the receiver's acknowledgment timeout), `dispatch.send` the acknowledgment timeout. Service mode advertises 60 seconds for mail, including accounts imported later. Queueing behind the broker comes on top |
 | `handle.derive` | `{"ops": […], "objects": […], "recipients": […], "expires_in": s, "for": peer, "max_sends": n?, "accounts"?: [name]}` | `{"handle": …}` | Requires the `derive` operation. The child can be no wider than the presented handle in operations, objects, recipients, and expiry (equal is allowed). It shares every budget pool of its parent; `max_sends` adds its own smaller pool on top. `for` names a connection the broker knows, which is how a service passes work to a worker |
 | `handle.revoke` | `{}` | `{}` | Revokes the presented handle and every descendant. Allowed for its holder or the holder of any ancestor, never upward |
-| `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "accounts", "sends_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
+| `handle.describe` | `{}` | `{"ops", "objects", "recipients", "max_recipients", "accounts", "sends_left", "reads_left", "expires_in", "status"}` | What the presented handle allows, for its holder only. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`; `expires_in` is the soonest deadline along the chain |
 | `obj.read` | `{"object": id, "version": n?}` | `{"version": n, "data": b64}` | Object IDs, not paths (note 46). A pinned object (below) reads at its pinned version; any other version is `out_of_scope` |
 | `obj.write` | `{"object": id, "expect_version": n, "data": b64, "idem"?: key}` | `{"version": n+1}` | Rechecks the handle at commit. A version mismatch gives `conflict`. With `idem`, repeating the same write returns the version it published, from any connection and after a restart; the same `idem` with another object, expected version, or data is `conflict`/`replay_mismatch`. IDs are scoped to the root lineage. After a crash, a retry is `conflict`/`in_progress` until recovery settles the first attempt; if it never published, the retry runs |
 | `dispatch.send` | `{"recipient": id, "body": b64, "idem": key}` | `{"status": "accepted"\|"uncertain"\|"failed"}` | Reserves one unit in every pool on the handle and records a durable intent, in one transaction. Authority is checked once more just before handoff; a revocation there cancels the send and releases the reservation. `idem` is scoped to the handle's root lineage and is checked again at commit. Repeating it returns the original status and never sends twice; reusing it with different content is `replay_mismatch` (T2, T7, T8). An uncertain send keeps its reservation |
@@ -107,7 +107,7 @@ A grant may carry `writes` (a list of object IDs) and `pins` (`{object ID: versi
 | `person.challenge` | `{"action", "target"?}` | `{"nonce", "action", "target", "display", "expires_in"}` | For a person: start an action to sign on one of their devices (below) |
 | `person.act` | `{"nonce", "signature"?, "passkey"?}` | depends on the action | Carry it out, signed |
 | `approval.pending` | `{}` | `{"pending": [{"approval", "op", "requested_by", "expires_in"}]}` | For a person: pending, unexpired approvals requested under any of their grants. Agents are refused (`not_a_person`) |
-| `handle.tree` | `{}` | `{"chain": [holder names above, root first], "grants": [{"grant", "parent", "holder", "ops", "objects", "writes", "pins", "recipients", "endpoints", "accounts", "max_recipients", "sends_left", "expires_in", "status"}, ...]}` | The lineage view (D25). The first grant is the caller's own (`parent: null`), then every grant derived below it, parents first. For the holder of the handle, even revoked or expired; never a handle, never anything above but holder names |
+| `handle.tree` | `{}` | `{"chain": [holder names above, root first], "grants": [{"grant", "parent", "holder", "ops", "objects", "writes", "pins", "recipients", "endpoints", "accounts", "max_recipients", "sends_left", "reads_left", "expires_in", "status"}, ...]}` | The lineage view (D25). The first grant is the caller's own (`parent: null`), then every grant derived below it, parents first. For the holder of the handle, even revoked or expired; never a handle, never anything above but holder names |
 | `effects.list` | `{"after"?, "limit"?}` | `{"effects": [{"decision", "op", "grant", "holder", "requester_grant"?, "idem"?, "target", "status", "reservation", "account"?}, ...], "next"}` | Every effect decision made by a grant in the caller's subtree, plus approved effects it requested, in decision order, `limit` 1–200 (default 100). `status`: `in_flight`, `uncertain`, `accepted`, `failed`, `cancelled`, `published`, `not_published`; `reservation`: `held`, `spent`, `released` (`null` for writes). `after` outside the lineage is `unknown_decision` |
 | `status.get` | exactly one of `{"decision": id}` or `{"idem": key}` | `{"entries": [the decision's record, its outcomes, any `http_answer` or `mail_answer`]}` | Lets a caller reconcile after a crash or a lost acknowledgment. `idem` finds the send, mail, HTTP request, or write with that ID in the presented handle's root lineage. Either way, only for a handle held by the caller whose grant is the acting grant or above it (for an approved effect, the requester's or above); a revoked or expired handle still works. Anything else, real or not, is `denied`/`unknown_decision` |
 
@@ -227,6 +227,48 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 `view.approvals` includes root requests under `op: "root.grant"`, and the pane
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
+
+## Admission limits, read budgets and journal time (D32-C1, step 43)
+
+Features `read_budgets` and `journal_time`. No wire version changes.
+
+**Read budgets.** `issue_root`, `handle.derive` and `agent.invite` take an optional
+`max_reads` (integer, 0 to the maximum SQLite integer); `root.request`'s scope
+takes it too. It creates a pool of that many reads for the new grant. A grant
+reads within every read pool above it as well as its own, so a delegate's larger
+number never adds reads (`per_grant_reads` is the broken build). Absent means no
+new pool: existing grants and clients are unchanged. Each successful `obj.read`
+(including attributed reads) spends one from every pool, in one transaction,
+before the bytes are returned; an exhausted pool is `denied/read_budget_exhausted`.
+Reads are local, so there is no reservation and no uncertainty. Mail attachments
+are not counted as reads: they are governed by the send budget and the exact
+approval. `handle.describe` and `handle.tree` add `reads_left` (null for no
+limit). A signed root's display adds `max_reads: N document reads in all,
+shared with every delegate` only when it is set, so earlier displays and
+fingerprints are unchanged. Derive and invite operation IDs include `max_reads`
+only when it is given.
+
+**Admission limits.** `service.json` takes `limits`, any subset of these, each a
+positive integer; labs use the same defaults.
+
+| Limit | Default | Answer when reached |
+|---|---|---|
+| `delegation_depth` | 8 grants in one chain, root included | `denied/delegation_too_deep` on `handle.derive`, `agent.invite` and enrollment |
+| `pending_approvals` | 10 open approval requests per root lineage | `unavailable/too_many_pending` on `approval.request`; a replayed ID still returns its request |
+| `pending_root_requests` | 5 undecided, unexpired `root.request`s per client | `unavailable/too_many_pending`; replays and other clients are unaffected |
+| `connections_per_peer` | 16 authenticated remote connections per peer | The connection's first signed request is refused `unavailable/too_many_connections` and journaled; three refusals close it |
+| `connections` | 256 remote connections, including ones mid-handshake | Closed before any TLS handshake; counted in status `refused_connections`, never journaled, so an unauthenticated caller can't grow the journal |
+
+The service's `status` adds `limits` and `refused_connections`. Local control-channel
+peers in a lab are not counted against connection limits.
+
+**Journal time.** Each entry recorded from step 43 on carries
+`at: {"elapsed", "certain", "utc", "utc_source": "host"}`. `elapsed` is the
+gateway's elapsed-time reading (D7) and `certain` whether that clock was certain
+then; `utc` is the host's wall clock in ISO 8601 with milliseconds. Authority
+never depends on `utc`. Earlier entries have no `at`, and none is invented.
+Entries appear wherever journal entries already do, such as `status.get` and the
+operator views. The journal is no longer mirrored in memory; lookups use migration 9's indexes.
 
 ## Recipient and endpoint envelopes (D31(4), D31-C1, step 42)
 
@@ -826,6 +868,10 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 4 | Accounts and shared pools; grant account scope; effect-account associations; all transmitted credential versions for reply redaction |
 | 5 | Person-signed root requests and durable request replay/proof records (D28) |
 | 6 | Owner-signed account requests with sealed pending credentials and account revision counters (D28/D30) |
+| 7 | Object owners, owner-signed shares and each signed root's per-object basis (D31) |
+| 8 | `root_envelopes`: signed roots bound to their person's recipient/endpoint envelope (D31(4)) |
+| 9 | Indexed journal columns `kind`, `decision`, `grant_ref`, `requester_grant`, copied from each existing entry's body (step 43) |
+| 10 | `grant_read_pools`: the read pools each grant draws on (D32-C1); none for existing grants |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 
