@@ -68,7 +68,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "reconcile", "session.revoke", "pool", "clock.read", "recovered", "remote.port",
                 "root.issue", "root.list", "root.invite", "root.revoke",
                 "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
-                "object.assign_owners", "object.list",
+                "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
@@ -285,7 +285,7 @@ class Service:
             raise ValueError("signed mode: a new object needs --owner (D31)")
         result = self._lab_control(op, args)
         if op in ("store.create", "store.bind_name", "http.credential", "pair.open",
-                  "session.revoke", "reconcile", "object.assign_owners"):
+                  "session.revoke", "reconcile", "object.assign_owners", "mount.add", "mount.sync"):
             with b.lock:
                 b.journal.record("operator", action=op, **_audit(op, args))
         return result
@@ -501,6 +501,8 @@ def _audit(op: str, a: dict) -> dict:
         return {"object": a.get("object"), "name": a.get("name"), "owner": a.get("owner")}
     if op == "object.assign_owners":
         return {"owner": a.get("owner"), "objects": a.get("objects")}
+    if op in ("mount.add", "mount.sync"):
+        return {"name": a.get("name"), "path": a.get("path"), "owner": a.get("owner")}
     if op in ("pair.open", "session.revoke"):
         return {"peer": a.get("peer")}
     return {}

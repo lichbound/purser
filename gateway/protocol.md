@@ -228,6 +228,63 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
 
+## Mapped directories and GitHub operations (D32-C3, step 45)
+
+Feature `mapped_files`. No wire operation changes: mapped files are documents.
+
+**Mapping.** The operator runs `purser-admin mount add NAME PATH --owner PERSON`
+(operator op `mount.add` `{name, path, owner}`), then `mount sync NAME` to import
+new files and `mount list` (`mount.list`) to see them. `NAME` is 1–32 lowercase
+letters, digits and dashes; `PATH` must be an absolute path to a directory with no
+symbolic link anywhere in it; the owner must be an enrolled person, who owns every
+imported file (D31). Each change is journaled as an operator action and as
+`mount_added`. Lab control channels accept the same three operations.
+
+**Which files.** Every regular file under the root, at most 10 MB and 16 levels deep,
+up to 10,000 files, becomes the document `NAME:relative/path`. Each path component
+must match `[A-Za-z0-9_][A-Za-z0-9._ +=,@-]{0,127}`, so hidden names (a leading dot)
+and anything else are skipped. Symbolic links, devices, pipes and sockets are never
+mapped. Agents can't create, rename or delete files. A mapped file's version 1 is
+attributed `{"origin": "mount", "mount", "path", "sha256"}`. In the file store, an
+object whose ID holds `/` lives in a directory named `m~` plus the URL-safe base64 of
+its ID.
+
+**Reaching a file.** Every access opens the path one component at a time from the
+mapped root's descriptor with `O_NOFOLLOW`, and requires a regular file at the end.
+A file that is gone, replaced by a link or a non-regular file, or too large is
+`unavailable/file_unavailable`.
+
+**Outside edits.** Before each read or write, the file's SHA-256 is compared with the
+last one Purser saw. A difference is published as its own version attributed
+`{"origin": "changed outside Purser", "mount", "path", "sha256"}` and journaled as
+`mount_changed`. A write whose `expect_version` predates it is `conflict/version`.
+
+**Writes.** `obj.write` to a mapped file replaces the real file atomically, through a
+temporary hidden file in the same directory, keeping its mode and syncing the file
+and directory, but only while the file still holds exactly the expected version's
+content; otherwise the write is `conflict/file_changed`, its intent is settled
+`not_published`, and nothing is overwritten. The real file is replaced before the store
+version is published. The write intent records the new content's `sha256`; recovery
+after a crash between the two publishes the version under the original decision,
+marked `recovered`, only if the file holds exactly that content, and otherwise settles
+it `not_published`. The previous content stays in the store as a version.
+
+**GitHub operations.** Three typed operations on step 44's framework, at
+`https://api.github.com` (labs add an origin with `operation.origin`). Requests carry
+`accept: application/vnd.github+json` and JSON bodies; GitHub's default API version
+applies. GitHub honors no idempotency key, so set its credential non-idempotent:
+an uncertain call is never resent.
+
+| Operation | Limits | Fields | Request |
+|---|---|---|---|
+| `github.issue.create` | `repos` (`owner/name`, 1–50) | `repo`, `title` (≤ 256); optional `body` (≤ 65,536) | `POST /repos/{repo}/issues` |
+| `github.issue.comment` | `repos` | `repo`, `number` (≥ 1), `body` | `POST /repos/{repo}/issues/{number}/comments`, for issues and pull requests |
+| `github.pull.create` | `repos`, `bases` (branch names) | `repo`, `head` (a branch of the same repository: no `:`; not the base), `base` (listed), `title`; optional `body`, `draft` (default true) | `POST /repos/{repo}/pulls`; nothing is pushed |
+
+Their endpoints for the envelope are `POST origin/repos/{repo}/issues` (issues and
+comments) and `POST origin/repos/{repo}/pulls`. Every `POST /repos/...` at a GitHub
+origin is occupied, so signed roots grant these operations, never raw access there.
+
 ## Typed operations and spend pools (D32-C2, step 44)
 
 Feature `typed_operations`. A typed operation takes named fields; the gateway checks
@@ -921,6 +978,7 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 9 | Indexed journal columns `kind`, `decision`, `grant_ref`, `requester_grant`, copied from each existing entry's body (step 43) |
 | 10 | `grant_read_pools`: the read pools each grant draws on (D32-C1); none for existing grants |
 | 11 | `grant_operations` and `grant_spend_pools`: typed operations and per-currency spend pools on grants (D32-C2) |
+| 12 | `mounts` and `mount_files`: mapped directories and the last content hash seen for each file (D32-C3) |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 

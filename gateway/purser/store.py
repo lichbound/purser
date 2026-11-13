@@ -29,10 +29,10 @@ class VersionedStore:
         self._objects: dict[str, list[Version]] = {}
         self._names: dict[str, str] = {}
 
-    def create(self, object_id: str, data: bytes, name: str | None = None) -> None:
+    def create(self, object_id: str, data: bytes, name: str | None = None, attribution: dict | None = None) -> None:
         if object_id in self._objects:
             raise ValueError(f"object {object_id} exists")
-        self._objects[object_id] = [Version(1, data, {"origin": "fixture"})]
+        self._objects[object_id] = [Version(1, data, attribution or {"origin": "fixture"})]
         if name is not None:
             self._names[name] = object_id
 

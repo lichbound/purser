@@ -18,6 +18,7 @@ themselves survive.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -38,6 +39,15 @@ def _sync_dir(path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+ENCODED = "m~"  # directory names of mapped files' objects, whose IDs hold "/"
+
+
+def _decode(name: str) -> str:
+    if name.startswith(ENCODED):
+        return base64.urlsafe_b64decode(name[len(ENCODED):].encode()).decode()
+    return name
 
 
 class FileStore:
@@ -61,8 +71,13 @@ class FileStore:
     # -- layout helpers --
 
     def _dir(self, object_id: str) -> Path:
-        if not object_id or "/" in object_id or object_id.startswith("."):
+        if not isinstance(object_id, str) or not object_id or object_id.startswith(".") \
+                or object_id.startswith(ENCODED):
             raise UnknownObject(object_id)
+        if "/" in object_id:  # a mapped file's path (step 45): one directory, its name encoded
+            if ":" not in object_id.split("/", 1)[0]:  # only a mapped file's ID holds "/"
+                raise UnknownObject(object_id)
+            return self.root / "objects" / (ENCODED + base64.urlsafe_b64encode(object_id.encode()).decode())
         return self.root / "objects" / object_id
 
     def _names(self) -> dict[str, str]:
@@ -92,13 +107,13 @@ class FileStore:
 
     # -- VersionedStore interface --
 
-    def create(self, object_id: str, data: bytes, name: str | None = None) -> None:
+    def create(self, object_id: str, data: bytes, name: str | None = None, attribution: dict | None = None) -> None:
         d = self._dir(object_id)
         if d.exists():
             raise ValueError(f"object {object_id} exists")
         d.mkdir()
         self._synced(d.parent)
-        self._write_version(object_id, 1, data, {"origin": "fixture"})
+        self._write_version(object_id, 1, data, attribution or {"origin": "fixture"})
         if name is not None:
             self.bind_name(name, object_id)
 
@@ -118,7 +133,7 @@ class FileStore:
         return ref
 
     def ids(self) -> list[str]:
-        return sorted(p.name for p in (self.root / "objects").iterdir()
+        return sorted(_decode(p.name) for p in (self.root / "objects").iterdir()
                       if p.is_dir() and not p.name.startswith(".") and any(p.glob("*.data")))
 
     def get(self, object_id: str, number: int) -> Version:

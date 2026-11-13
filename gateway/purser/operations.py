@@ -188,7 +188,140 @@ class GeminiGenerate:
                 f"at most {limits['max_output_tokens']} output tokens per call")
 
 
-DEFINITIONS = {d.name: d for d in (StripeInvoiceItem(), GeminiGenerate())}
+REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
+BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+# GitHub's default API version applies: the HTTP tool's header allowlist stays as it is.
+GITHUB_HEADERS = {"content-type": "application/json", "accept": "application/vnd.github+json"}
+MAX_TEXT = 65536
+
+
+def _text(value, limit, what, required=True) -> str | None:
+    if value is None and not required:
+        return None
+    if not _no_controls(value) or not 0 < len(value) <= limit:
+        raise OpError(f"bad_{what}")
+    return value
+
+
+def _repo_limits(value, extra=()) -> dict:
+    if not isinstance(value, dict) or set(value) != {"repos", *extra}:
+        raise OpError("bad_limits")
+    return {"repos": _names(value["repos"], REPO, "repos")}
+
+
+def _repo(fields, limits) -> str:
+    repo = fields.get("repo")
+    if not isinstance(repo, str) or not REPO.fullmatch(repo):
+        raise OpError("bad_repo")
+    if repo not in limits["repos"]:
+        raise OpError("out_of_scope")
+    return repo
+
+
+class _GitHub:
+    method = "POST"
+    origins = frozenset({"https://api.github.com"})
+
+    def narrower(self, parent: dict, child: dict) -> bool:
+        return set(child["repos"]) <= set(parent["repos"]) and all(
+            set(child.get(k, [])) <= set(parent.get(k, [])) for k in ("bases",))
+
+    def occupied(self) -> list[tuple[str, str]]:
+        return [(self.method, "/repos/")]
+
+    def _json(self, path, body, summary) -> Built:
+        raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        return Built(self.method, path, dict(GITHUB_HEADERS), raw, {}, summary)
+
+
+class GitHubIssue(_GitHub):
+    """Open an issue in a listed repository."""
+
+    name = "github.issue.create"
+
+    def limits(self, value) -> dict:
+        return _repo_limits(value)
+
+    def build(self, fields, limits: dict) -> Built:
+        if not isinstance(fields, dict) or set(fields) - {"repo", "title", "body"} or not {"repo", "title"} <= set(fields):
+            raise OpError("bad_fields")
+        repo = _repo(fields, limits)
+        title = _text(fields["title"], 256, "title")
+        body = _text(fields.get("body"), MAX_TEXT, "body", required=False)
+        return self._json(f"/repos/{repo}/issues", {"title": title, **({"body": body} if body else {})},
+                          {"repo": repo, "title": title, "body_chars": len(body or "")})
+
+    def endpoints(self, origin: str, limits: dict) -> list[str]:
+        return [f"POST {origin}/repos/{r}/issues" for r in limits["repos"]]
+
+    def display(self, origin: str, limits: dict) -> str:
+        return f"open GitHub issues at {origin} in {', '.join(limits['repos'])}"
+
+
+class GitHubComment(_GitHub):
+    """Comment on an issue or pull request in a listed repository."""
+
+    name = "github.issue.comment"
+
+    def limits(self, value) -> dict:
+        return _repo_limits(value)
+
+    def build(self, fields, limits: dict) -> Built:
+        if not isinstance(fields, dict) or set(fields) != {"repo", "number", "body"}:
+            raise OpError("bad_fields")
+        repo = _repo(fields, limits)
+        number = _int(fields["number"], 1, 10**9, "number")
+        body = _text(fields["body"], MAX_TEXT, "body")
+        return self._json(f"/repos/{repo}/issues/{number}/comments", {"body": body},
+                          {"repo": repo, "number": number, "body_chars": len(body)})
+
+    def endpoints(self, origin: str, limits: dict) -> list[str]:
+        return [f"POST {origin}/repos/{r}/issues" for r in limits["repos"]]
+
+    def display(self, origin: str, limits: dict) -> str:
+        return f"comment on GitHub issues and pull requests at {origin} in {', '.join(limits['repos'])}"
+
+
+class GitHubPull(_GitHub):
+    """Open a pull request from an existing branch into a listed base branch. Pushes nothing."""
+
+    name = "github.pull.create"
+
+    def limits(self, value) -> dict:
+        base = _repo_limits(value, extra=("bases",))
+        return {**base, "bases": _names(value["bases"], BRANCH, "bases")}
+
+    def build(self, fields, limits: dict) -> Built:
+        allowed = {"repo", "head", "base", "title", "body", "draft"}
+        if not isinstance(fields, dict) or set(fields) - allowed or not {"repo", "head", "base", "title"} <= set(fields):
+            raise OpError("bad_fields")
+        repo = _repo(fields, limits)
+        head, base = fields["head"], fields["base"]
+        if not isinstance(head, str) or not BRANCH.fullmatch(head) or ":" in head:
+            raise OpError("bad_head")  # a branch of this repository, never another fork's
+        if base not in limits["bases"]:
+            raise OpError("out_of_scope")
+        if head == base:
+            raise OpError("bad_head")
+        title = _text(fields["title"], 256, "title")
+        body = _text(fields.get("body"), MAX_TEXT, "body", required=False)
+        draft = fields.get("draft", True)
+        if type(draft) is not bool:
+            raise OpError("bad_draft")
+        request = {"head": head, "base": base, "title": title, "draft": draft, **({"body": body} if body else {})}
+        return self._json(f"/repos/{repo}/pulls", request,
+                          {"repo": repo, "head": head, "base": base, "title": title, "draft": draft})
+
+    def endpoints(self, origin: str, limits: dict) -> list[str]:
+        return [f"POST {origin}/repos/{r}/pulls" for r in limits["repos"]]
+
+    def display(self, origin: str, limits: dict) -> str:
+        return (f"open GitHub pull requests at {origin} in {', '.join(limits['repos'])}, "
+                f"into {', '.join(limits['bases'])} only, from existing branches; nothing is pushed")
+
+
+DEFINITIONS = {d.name: d for d in (StripeInvoiceItem(), GeminiGenerate(), GitHubIssue(), GitHubComment(),
+                                   GitHubPull())}
 
 
 def canonical_entry(value, origins_for) -> dict:

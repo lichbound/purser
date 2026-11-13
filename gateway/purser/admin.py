@@ -11,6 +11,9 @@ never printed; handles never leave the gateway.
                                            add a document (version 1) owned by a person (D31)
     doc own --owner PERSON [OBJECT ...]    give unowned documents an owner (all unowned if none named)
     doc list                               documents, owners and shares (no content)
+    mount add NAME PATH --owner PERSON     map a real directory: each plain file is a document NAME:path
+    mount sync NAME                        import new files and record outside edits
+    mount list                             mapped directories and their file counts
     credential set ORIGIN [--header H] [--idempotent [--window SECONDS]]
                                            store an HTTP origin's credential (asks for it)
     pair open PERSON                       open a 5-minute pairing window for a person
@@ -161,6 +164,13 @@ def main(argv=None) -> int:
     own.add_argument("objects", nargs="*", help="unowned objects (default: every unowned object)")
     own.add_argument("--owner", required=True)
     docs.add_parser("list")
+    mounts = sub.add_parser("mount").add_subparsers(dest="sub", required=True)
+    mount_add = mounts.add_parser("add")
+    mount_add.add_argument("name")
+    mount_add.add_argument("path")
+    mount_add.add_argument("--owner", required=True, help="the person who owns its files (D31)")
+    mounts.add_parser("sync").add_argument("name")
+    mounts.add_parser("list")
     cred = sub.add_parser("credential").add_subparsers(dest="sub", required=True).add_parser("set")
     cred.add_argument("origin")
     cred.add_argument("--header", default="Authorization")
@@ -244,6 +254,13 @@ def main(argv=None) -> int:
                              **({"objects": args.objects} if args.objects else {}))
         elif args.cmd == "doc" and args.sub == "list":
             result = request(state, "object.list")
+        elif args.cmd == "mount" and args.sub == "add":
+            result = request(state, "mount.add", name=args.name, path=str(Path(args.path).expanduser().resolve()),
+                             owner=args.owner)
+        elif args.cmd == "mount" and args.sub == "sync":
+            result = request(state, "mount.sync", name=args.name)
+        elif args.cmd == "mount" and args.sub == "list":
+            result = request(state, "mount.list")
         elif args.cmd == "doc":
             result = request(state, "store.create", object=args.object,
                              data=base64.b64encode(args.file.read_bytes()).decode(),

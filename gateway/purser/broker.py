@@ -65,12 +65,13 @@ from . import root_requests
 from . import account_changes
 from . import objects as object_store
 from . import operations as typed
+from . import mounts as mount_store
 from .receiver import FakeReceiver, LostAck, Rejected
 from .store import UnknownObject, VersionedStore
 
 OPS = frozenset({"read", "write", "send", "derive", "http"})
 
-VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | account_changes.VULNERABILITIES | object_store.VULNERABILITIES | frozenset({
+VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES | account_store.VULNERABILITIES | root_requests.VULNERABILITIES | account_changes.VULNERABILITIES | object_store.VULNERABILITIES | frozenset({
     "no_commit_recheck",  # commit trusts the admission check (T3)
     "name_resolution",    # check the admitted object, write whatever the name means now (T1)
     "no_peer_binding",    # a handle works from any connection (T1, T2)
@@ -158,7 +159,7 @@ def admission_limits(value) -> dict:
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
             "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares",
-            "recipient_envelopes", "read_budgets", "journal_time", "typed_operations")
+            "recipient_envelopes", "read_budgets", "journal_time", "typed_operations", "mapped_files")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -340,6 +341,7 @@ class Broker:
         self.root_requests = root_requests.Requests(self)
         self.account_changes = account_changes.Changes(self)
         self.objects = object_store.Ownership(self)
+        self.mounts = mount_store.Mounts(self)
         self._load_clock()
         self.clock.listener = self._save_clock
         self._peers: set[str] = set()
@@ -1519,6 +1521,7 @@ class Broker:
         grant = self._grant_for(peer, token, "read")
         oid = self._in_scope(grant, ref, peer, "read")
         version = self._pinned(grant, oid, version, peer, "read")
+        self._refresh_mount(oid, peer, "read", grant)
         try:
             v = self.store.latest(oid) if version is None else self.store.get(oid, version)
         except UnknownObject:
@@ -1576,6 +1579,7 @@ class Broker:
         target = self.store.resolve(ref) if "name_resolution" in self.vulns else oid
         if not self.journal.has_room(2):
             self._deny("unavailable", "journal_full", peer=peer, op="write", grant=grant.gid)
+        self._refresh_mount(target, peer, "write", grant)  # an outside edit is its own version first
         latest = self.store.latest(target).number
         # Another write between its intent and publish already owns the next
         # version: this one conflicts, as it would if that write had landed.
@@ -1617,11 +1621,13 @@ class Broker:
                         op_key=None) -> int:
         chain = self._chain(grant)
         extra = use.extra if use else {}
+        mounted = self.mounts.is_mount(target)
         with self._tx():
             did = self.journal.record(
                 "write", peer=peer, grant=grant.gid, object=target, version=latest + 1,
                 chain=[g.gid for g in chain], holders=[g.holder for g in chain],
                 bounds=grant.bounds(), **extra,
+                **({"sha256": mount_store.sha256(data)} if mounted else {}),  # for recovery (D32-C3)
             )
             if use:
                 use.mark_used()
@@ -1630,6 +1636,15 @@ class Broker:
                                 (*op_key, did))
         self._point("write.intent", attempt)
 
+        if mounted:  # the real file first, only while it holds the expected content
+            try:
+                self.mounts.apply(target, self.store.get(target, latest).data, data)
+            except mount_store.MountError as exc:
+                with self._tx():
+                    self.journal.record("outcome", protected=True, decision=did, status="not_published",
+                                        reason=exc.reason)
+                code = "conflict" if exc.reason == "file_changed" else "unavailable"
+                self._deny(code, exc.reason, peer=peer, op="write", grant=grant.gid)
         version = self.store.publish(target, data, {
             "decision": did,
             "chain": [g.gid for g in chain],
@@ -2921,6 +2936,8 @@ class Broker:
         for entry in self.journal.unsettled_writes():
             found = [v.number for v in self.store.history(entry["object"])
                      if v.attribution.get("decision") == entry["id"]]
+            if not found and self.mounts.recover_write(entry):  # file replaced, store not yet (D32-C3)
+                found = [self.store.latest(entry["object"]).number]
             status = "published" if found else "not_published"
             with self._tx():
                 self.journal.record("outcome", protected=True, decision=entry["id"],
@@ -3053,6 +3070,15 @@ class Broker:
         if why := self.objects.lost(grant, oid, "write" if op == "write" else "read"):
             self._deny("denied", why, peer=peer, op=op, grant=grant.gid)
         return oid
+
+    def _refresh_mount(self, oid: str, peer: str, op: str, grant: Grant) -> None:
+        """A mapped file's outside edit becomes its own version before anyone reads or writes it."""
+        if not self.mounts.is_mount(oid):
+            return
+        try:
+            self.mounts.refresh(oid)
+        except mount_store.MountError as exc:
+            self._deny("unavailable", exc.reason, peer=peer, op=op, grant=grant.gid)
 
     def _replayed(self, key, fingerprint: str, peer: str, grant: Grant) -> str | None:
         prior = self._send_row(key)

@@ -208,6 +208,14 @@ def _typed_operations(db: sqlite3.Connection) -> None:
                "pool TEXT NOT NULL, PRIMARY KEY(gid, pool))")
 
 
+def _mounts(db: sqlite3.Connection) -> None:
+    """12: mapped directories and the files imported from them (D32-C3, step 45)."""
+    db.execute("CREATE TABLE IF NOT EXISTS mounts(name TEXT PRIMARY KEY, path TEXT NOT NULL, "
+               "owner TEXT NOT NULL, at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS mount_files(object TEXT PRIMARY KEY, mount TEXT NOT NULL, "
+               "rel TEXT NOT NULL, sha256 TEXT NOT NULL)")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -221,6 +229,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (9, "indexed journal references (step 43)", _journal_index),
     (10, "per-grant read budgets (D32-C1, step 43)", _read_budgets),
     (11, "typed operations and spend pools (D32-C2, step 44)", _typed_operations),
+    (12, "mapped directories (D32-C3, step 45)", _mounts),
 ]
 LATEST = MIGRATIONS[-1][0]
 

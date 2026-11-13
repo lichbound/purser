@@ -129,7 +129,7 @@ ARGS = {
 
 # Control ops that touch broker state directly, so they take the broker's lock.
 # (Ops that call public broker methods are locked inside the broker.)
-STATE_OPS = {"operation.origin", "store.create", "store.bind_name", "clock.advance", "clock.certain", "clock.read",
+STATE_OPS = {"mount.add", "mount.sync", "mount.list", "operation.origin", "store.create", "store.bind_name", "clock.advance", "clock.certain", "clock.read",
              "journal", "journal.room"}
 
 
@@ -441,6 +441,12 @@ class BrokerServer:
                                            writes=a.get("writes"), pins=a.get("pins"), accounts=a.get("accounts", ()),
                                            max_reads=a.get("max_reads"), operations=a.get("operations", ()),
                                            spend=a.get("spend"))}
+        if op == "mount.add":  # D32-C3: map a real directory; its files become documents
+            return b.mounts.add(a["name"], a["path"], a["owner"])
+        if op == "mount.sync":
+            return b.mounts.sync(a["name"])
+        if op == "mount.list":
+            return {"mounts": b.mounts.views()}
         if op == "operation.origin":  # lab only: let a typed operation reach a test service (D32-C2)
             if a["name"] not in b.operation_origins:
                 raise ValueError("unknown operation")
