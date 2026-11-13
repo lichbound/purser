@@ -15,7 +15,9 @@ from purser.root_requests import limits, MAX_SECONDS, TTL
 from purser.store import VersionedStore
 
 CAPS = {"ops": ["read", "write", "send", "http", "derive"], "max_seconds": 3600,
-        "budgets": {"send": 3, "http": 5}}
+        "budgets": {"send": 3, "http": 5},
+        "envelopes": {p: {"recipients": ["recipient@example.test"], "endpoints": ["POST https://api.example/"]}
+                      for p in ("matt", "bob")}}
 SCOPE = {"ops": ["read", "send", "derive"], "objects": ["obj-notes"],
          "recipients": ["recipient@example.test"], "budget": 2, "expires_in": 300}
 

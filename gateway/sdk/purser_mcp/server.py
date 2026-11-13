@@ -62,7 +62,9 @@ _ADDRESSES = {"type": "array", "items": {"type": "string"}}
 
 _SCOPE = _schema({
     "ops": {"type": "array", "items": {"type": "string", "enum": ["read", "write", "send", "http", "derive"]}},
-    "objects": _ADDRESSES, "recipients": _ADDRESSES, "endpoints": _ADDRESSES, "accounts": _ADDRESSES,
+    "objects": _ADDRESSES, "endpoints": _ADDRESSES, "accounts": _ADDRESSES,
+    "recipients": {**_ADDRESSES, "description": "Mail addresses, or @domain for anyone at exactly that "
+                   "domain (never subdomains). The person's envelope must allow each one."},
     "writes": {"type": ["array", "null"], "items": {"type": "string"}},
     "pins": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
     "expires_in": {"type": "number", "exclusiveMinimum": 0, "maximum": 604800},

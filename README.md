@@ -10,10 +10,10 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Decision (2026-10-22):** [D31](docs/decisions.md#d31): documents have owners; people grant only what they own or were shared; owner-signed shares need explicit re-share permission; recipient domain patterns match exactly, public providers only when named.
-> - **Source state (2026-10-23):** [gateway step 41](gateway/reports/gateway-41-object-ownership.md) implements D31(1)–(3): owners, shares, per-root recorded basis rechecked at every use, migration **7**. Wire protocol 1; Bosun unchanged.
-> - **Upgrade note:** after deploying, run `purser-admin doc own --owner matt` once; until then signed roots can't name existing documents. New documents need `--owner` after cutover.
-> - **Next:** D31(4), the per-person recipient/endpoint envelope with exact-domain patterns. Then Bosun signed-root adoption (W05/X01) before live cutover (W06); Locker recovery W04; hardware checks W02.
+> - **Decisions (2026-11-13):** [D31-C1](docs/decisions.md#d31-c1): envelopes rechecked at every use, no envelope means none. [D32](docs/decisions.md#d32): build order before the hardware test session (envelope, hardening, typed HTTP operations, local-files and Git connectors). [D32-C1](docs/decisions.md#d32-c1): step 43's timestamps, read budgets and admission limits.
+> - **Source state (2026-11-13):** [gateway step 42](gateway/reports/gateway-42-envelopes.md) implements D31(4): per-person recipient/endpoint envelopes with exact-domain patterns, migration **8**. Wire protocol 1; Bosun unchanged.
+> - **Upgrade notes:** after deploying, run `purser-admin doc own --owner matt` once (step 41), and add an `envelopes` entry for each person to `root_request_caps` (step 42); without one, signed roots can name no recipients or endpoints.
+> - **Next:** step 43, hardening per D32-C1: timestamped indexed journal, admission limits, optional `max_reads`. Then typed HTTP operations and connectors (D32). Real-hardware testing (W02), Bosun signed roots (W05) and cutover (W06) follow.
 > - **Live service:** not inspected, upgraded, enrolled or cut over. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

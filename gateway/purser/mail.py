@@ -70,6 +70,60 @@ def normalize_address(raw) -> str:
     return s.lower()
 
 
+_PATTERN = re.compile(rf"@({_DOMAIN})")
+
+# D31(4): shared public mail providers. A domain pattern for one of these means
+# strangers, so an envelope must name it explicitly (`public_domains`).
+PUBLIC_PROVIDERS = frozenset({
+    "aol.com", "fastmail.com", "gmail.com", "gmx.com", "gmx.net", "googlemail.com",
+    "hotmail.com", "icloud.com", "live.com", "mac.com", "mail.com", "me.com", "msn.com",
+    "outlook.com", "proton.me", "protonmail.com", "yahoo.com", "yandex.com", "zoho.com",
+})
+
+
+def is_pattern(entry: str) -> bool:
+    return entry.startswith("@")
+
+
+def normalize_domain(raw) -> str:
+    """A bare domain in canonical form (lowercased, ASCII, no trailing dot), or raise MailError."""
+    if not isinstance(raw, str) or not raw.isascii() or len(raw) > 255 or not re.fullmatch(_DOMAIN, raw):
+        raise MailError("ambiguous_domain", repr(raw))
+    return raw.lower()
+
+
+def normalize_entry(raw) -> str:
+    """A grant's recipient entry: an address, or a domain pattern `@example.com` (D31(4))."""
+    if isinstance(raw, str) and raw.startswith("@"):
+        if not raw.isascii() or len(raw) > 256 or not _PATTERN.fullmatch(raw):
+            raise MailError("ambiguous_domain", raw)
+        return raw.lower()
+    return normalize_address(raw)
+
+
+def domain_of(address: str) -> str:
+    return address.rsplit("@", 1)[1]
+
+
+def covers(entries, entry: str, subdomains: bool = False) -> bool:
+    """Whether canonical `entries` cover a canonical address or pattern.
+
+    A pattern matches exactly its domain, never a subdomain; a pattern is
+    covered only by the same pattern, so an address never widens to a domain.
+    `subdomains` is the vulnerable control that also matches subdomains.
+    """
+    if entry in entries:
+        return True
+    if "@" not in entry:
+        return False  # not a mail address: only an exact entry covers it
+    domain = entry[1:] if is_pattern(entry) else domain_of(entry)
+    if is_pattern(entry) and not subdomains:
+        return False
+    if not is_pattern(entry) and "@" + domain in entries:
+        return True
+    return subdomains and any(is_pattern(e) and domain.endswith("." + e[1:]) for e in entries)
+
+
 @dataclass(frozen=True)
 class MailRequest:
     """A normalized request. Every field is in its one canonical form."""

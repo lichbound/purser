@@ -32,8 +32,9 @@ def client_identity(s, device, passkey, origin):
 def test_cli_stages_device_signs_provider_uses_new_key_only_after_consent(tmp_path, monkeypatch, capsys):
     from purser import admin
     state = tmp_path / "service"
-    configured(state)
-    s, api = Running(state).start(), WebService()
+    api = WebService()
+    configured(state, origins=[api.origin])
+    s = Running(state).start()
     try:
         device, passkey = pair(s)
         monkeypatch.setattr(admin.getpass, "getpass", lambda _: SECRET)

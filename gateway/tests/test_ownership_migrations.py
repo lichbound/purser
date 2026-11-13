@@ -9,7 +9,7 @@ def test_ownership_tables_arrive_and_nothing_old_changes(tmp_path):
     db, handles = copy_of("step40", tmp_path)
     b, _ = open_broker(db)
     assert (b.schema["from"], b.schema["to"]) == (6, migrations.LATEST)
-    assert [m["version"] for m in b.schema["applied"]] == [7]
+    assert [m["version"] for m in b.schema["applied"]] == list(range(7, migrations.LATEST + 1))
     for table in ("object_owners", "object_shares", "root_object_basis"):
         assert b.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     assert len(b.journal.entries) == handles["journal_entries"]

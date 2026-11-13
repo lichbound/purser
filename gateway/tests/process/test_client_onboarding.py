@@ -20,8 +20,9 @@ from purser_client import AccessSession, default_access_path
 @pytest.fixture
 def onboard(tmp_path):
     state = tmp_path / "service"
-    configured(state)
-    s, api = Running(state).start(), WebService()
+    api = WebService()
+    configured(state, origins=[api.origin])
+    s = Running(state).start()
     clients = []
     try:
         device, passkey = pair(s)

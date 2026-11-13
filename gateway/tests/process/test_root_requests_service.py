@@ -16,7 +16,11 @@ CAPS = {"ops": ["read", "write", "send", "http", "derive"], "max_seconds": 3600,
         "budgets": {"send": 3, "http": 5}}
 
 
-def configured(path, caps=CAPS):
+def configured(path, caps=CAPS, origins=()):
+    """Signed mode; matt's envelope (D31(4)) holds the lab mail recipient and these origins."""
+    if caps is not None and "envelopes" not in caps:
+        caps = {**caps, "envelopes": {"matt": {"recipients": ["friend@example.test"],
+                                               "endpoints": [f"POST {o}/" for o in origins]}}}
     path.mkdir(parents=True, exist_ok=True)
     (path / "service.json").write_text(json.dumps({"locker": "file", "root_request_caps": caps,
                                                   "settle_seconds": 0, "health_seconds": 0}))
@@ -44,9 +48,9 @@ def body(s, request):
 
 def test_fresh_device_can_approve_without_an_effect_grant_then_sdk_asks(tmp_path):
     state = tmp_path / "service"
-    configured(state)
-    s = Running(state).start()
     api = WebService()
+    configured(state, origins=[api.origin])
+    s = Running(state).start()
     try:
         assert s.ok("status")["root_authority"]["mode"] == "signed"
         assert s.op("root.issue", holder="matt", ops=["http"], expires_in=300)["error"]["reason"] == "person_signature_required"

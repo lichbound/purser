@@ -125,7 +125,8 @@ VULNERABILITIES = credential_store.VULNERABILITIES | account_store.VULNERABILITI
 # What `hello` reports, so a client asks instead of guessing.
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
-            "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares")
+            "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares",
+            "recipient_envelopes")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -841,6 +842,9 @@ class Broker:
         endpoints = frozenset(endpoints)
         for e in endpoints:
             http_tool.parse_endpoint(e)  # raises on a malformed endpoint
+        recipients = frozenset(recipients)
+        if any(mail.is_pattern(r) for r in recipients) and "envelope_operator_patterns" not in self.vulns:
+            raise ValueError("domain patterns need a person's envelope; interim issuance names addresses only")
         accounts = self._account_names(None, accounts, holder, holder, "root.issue")
         self.register_peer(holder)
         with self._tx():
@@ -984,7 +988,7 @@ class Broker:
             or any(pins.get(o) != v for o, v in parent.pins.items() if o in objects)
             or not http_tool.endpoints_within(parent.endpoints, endpoints)
             or not objects <= parent.objects
-            or not recipients <= parent.recipients
+            or not self._recipients_within(parent.recipients, recipients)
             or expires_at <= self.clock.now()
             or expires_at > parent.expires_at
             or (max_sends is not None and max_sends < 0)
@@ -993,6 +997,27 @@ class Broker:
                 and max_recipients > parent.max_recipients)
         ):
             self._deny("denied", "not_narrower", peer=peer, op=op, grant=parent.gid)
+
+    def _recipients_within(self, parent, child) -> bool:
+        """A delegate's recipients: each exactly its parent's, or an address under its parent's
+        domain pattern. A domain narrows to addresses, never an address to a domain (D31(4))."""
+        sub = "envelope_subdomains" in self.vulns
+        for entry in child:
+            if entry in parent:
+                continue
+            if not isinstance(entry, str):
+                return False
+            if mail.is_pattern(entry):
+                if "envelope_widen_derive" in self.vulns:
+                    continue
+                return False
+            try:
+                canonical = mail.normalize_address(entry)
+            except mail.MailError:
+                return False
+            if canonical != entry or not mail.covers(parent, entry, sub):
+                return False
+        return True
 
     def _insert_child(self, parent: Grant, for_peer: str, ops, objects, recipients,
                       expires_at: float, max_sends, max_recipients,
@@ -1475,6 +1500,7 @@ class Broker:
                 peer, grant, idem, fingerprint, Attempt("send", peer, grant, recipient),
                 record={"recipient": recipient},
                 prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
+                validate=lambda: self.root_requests.lost(grant, recipients=(recipient,)),
             )
         use = self._use_approval(peer, grant, approval, "dispatch.send", fingerprint)
         return self._dispatch(
@@ -1482,6 +1508,7 @@ class Broker:
             record={"recipient": recipient, **use.extra},
             prepare=lambda did: lambda: self.receiver.deliver(recipient, body, did),
             also_live=grant, admit=use.still_usable, in_tx=use.mark_used,
+            validate=lambda: self.root_requests.lost(use.approver, recipients=(recipient,)),
         )
 
     # ---- account scope and operator-only administration (D30) ----------------------
@@ -1954,8 +1981,11 @@ class Broker:
         seen: dict = {}
         metadata = self.locker.metadata(selected.credential_ref)
         expected_version = metadata["version"] if metadata else None
-        def validate_credential():
-            return self._account_credential_guard(selected, expected_version)
+        def validate_for(effect_grant):
+            def validate():
+                return (self._account_credential_guard(selected, expected_version)
+                        or self.root_requests.lost(effect_grant, request=req))
+            return validate
 
         def prepare(did: str):
             seen["did"] = did
@@ -1989,7 +2019,7 @@ class Broker:
             if not http_tool.in_scope(req, grant.endpoints, loose="loose_paths" in self.vulns):
                 self._deny("denied", "out_of_scope", peer=peer, op="http.send", grant=grant.gid)
             status = self._dispatch(peer, grant, idem, fingerprint, attempt,
-                                    record={"http": req.summary(), "account": selected.name}, prepare=prepare, validate=validate_credential,
+                                    record={"http": req.summary(), "account": selected.name}, prepare=prepare, validate=validate_for(grant),
                                     account_validate=lambda: self._account_scope(selected.name, grant, "http", req),
                                     account_pools=[selected.pool] if selected.pool else ())
         else:
@@ -1998,7 +2028,7 @@ class Broker:
                                     Attempt("send", peer, use.approver, req.url),
                                     record={"http": req.summary(), "account": selected.name, **use.extra},
                                     prepare=prepare, also_live=grant, admit=use.still_usable,
-                                    in_tx=use.mark_used, validate=validate_credential,
+                                    in_tx=use.mark_used, validate=validate_for(use.approver),
                                     account_validate=lambda: self._account_scope(selected.name, grant, "http", req),
                                     account_pools=[selected.pool] if selected.pool else ())
         if "got" in seen:
@@ -2295,9 +2325,12 @@ class Broker:
             if "object_approval_unowned" not in self.vulns and self.objects.lost(grant, summary["object"], "write"):
                 refuse()
             return
+        envelope = "envelope_approval_unchecked" not in self.vulns
         if op == "http.send":
             req = http_tool.parse_request(summary["method"], summary["url"], {}, b"")
             if "http" not in grant.ops or not http_tool.in_scope(req, grant.endpoints):
+                refuse()
+            if envelope and self.root_requests.lost(grant, request=req):
                 refuse()
             return
         if "send" not in grant.ops:
@@ -2305,13 +2338,17 @@ class Broker:
         if op == "dispatch.send":
             if summary["recipient"] not in grant.recipients:
                 refuse()
+            if envelope and self.root_requests.lost(grant, recipients=(summary["recipient"],)):
+                refuse()
             return
         # mail.send
         recipients = set(summary["to"] + summary["cc"] + summary["bcc"])
+        if envelope and self.root_requests.lost(grant, recipients=sorted(recipients)):
+            refuse()
         authorized = set()
         for r in grant.recipients:
             try:
-                authorized.add(mail.normalize_address(r))
+                authorized.add(mail.normalize_entry(r))
             except mail.MailError:
                 pass
         attachments = {oid for oid, _ in summary["attachments"]}
@@ -2320,7 +2357,8 @@ class Broker:
             refuse()
         if any(grant.pins.get(oid, v) != v for oid, v in summary["attachments"]):
             refuse()
-        if (not recipients <= authorized
+        sub = "envelope_subdomains" in self.vulns
+        if (not all(mail.covers(authorized, r, sub) for r in recipients)
                 or (attachments and ("read" not in grant.ops or not attachments <= grant.objects))):
             refuse()
         if grant.max_recipients is not None and len(recipients) > grant.max_recipients:
@@ -2339,10 +2377,11 @@ class Broker:
             authorized = set()
             for r in grant.recipients:
                 try:
-                    authorized.add(mail.normalize_address(r))
+                    authorized.add(mail.normalize_entry(r))
                 except mail.MailError:
                     pass  # a grant entry that isn't a mail address authorizes no mail
-            if not set(to + cc + bcc) <= authorized:
+            sub = "envelope_subdomains" in self.vulns
+            if not all(mail.covers(authorized, r, sub) for r in set(to + cc + bcc)):
                 self._deny("denied", "out_of_scope", peer=peer, op=op, grant=grant.gid)
             if grant.max_recipients is not None and len(set(to + cc + bcc)) > grant.max_recipients:
                 self._deny("denied", "too_many_recipients", peer=peer, op=op, grant=grant.gid)
@@ -2430,7 +2469,8 @@ class Broker:
             record={"op": "mail.send", "account": req.account, "mail": content_summary, **(extra or {})},
             prepare=prepare, kind="mail", also_live=also_live, admit=admit, in_tx=in_tx,
             validate=lambda: ((self._account_credential_guard(account, version) if account else None)
-                              or self._attachments_lost(req, [grant] + ([also_live] if also_live else []))),
+                              or self._attachments_lost(req, [grant] + ([also_live] if also_live else []))
+                              or self.root_requests.lost(grant, recipients=sorted(req.recipients))),
             account_validate=(lambda: self._account_scope(account.name, requester, "mail", req)) if account else None,
             account_pools=[account.pool] if account and account.pool else (),
         )

@@ -228,6 +228,50 @@ adds `root_authority: {mode: "signed" | "interim", requests_enabled, caps}`.
 observes them without signing controls. Signed mode also enables the owner-signed
 account changes described below; pre-cutover person accounts remain interim.
 
+## Recipient and endpoint envelopes (D31(4), D31-C1, step 42)
+
+`root_request_caps` may add `envelopes`, mapping each person to the recipients and
+HTTP endpoints their signed roots may name. Feature `recipient_envelopes`
+advertises this. No wire operation or wire version changes.
+
+```json
+{"ops":["send","http"],"max_seconds":3600,"budgets":{"send":5,"http":20},
+ "envelopes":{"matt":{"recipients":["accountant@firm.example","@home.example"],
+                      "public_domains":["gmail.com"],
+                      "endpoints":["POST https://api.stripe.com/v1/invoiceitems"]}}}
+```
+
+- **Entries.** `recipients` holds canonical addresses (the mail grammar, lowercased)
+  and **domain patterns** `@domain`: ASCII, at least two labels, no trailing dot,
+  lowercased. `endpoints` uses the HTTP tool's endpoint grammar. Each list has at
+  most 1,000 entries; other keys are refused. Envelopes are optional; a person with
+  none may name **no** recipients or endpoints (D31-C1).
+- **Public providers.** A pattern for a shared public provider (`gmail.com`,
+  `icloud.com`, `outlook.com` and the others in `mail.PUBLIC_PROVIDERS`) in
+  `recipients` refuses the configuration. To allow everyone at one, name the
+  domain under `public_domains`. An address at such a provider is an ordinary entry.
+- **Matching.** A pattern matches addresses at exactly its domain, never a
+  subdomain. An address entry never covers its domain's pattern.
+- **Signing.** `root.request` and `root.decide` deny any recipient or endpoint the
+  person's current envelope does not cover with `denied/out_of_scope`, the same
+  answer as an unowned document. A root's `recipients` may contain patterns; the
+  display adds one line per pattern: `recipients @d means anyone at exactly d, not
+  its subdomains`. Requests without patterns keep the earlier display.
+- **Every use (D31-C1).** Each root issued from step 42 on is recorded in
+  `root_envelopes`. For a grant under such a root, mail and plain-send recipients
+  and HTTP requests are checked against the person's **current** envelope at
+  admission, at commit and before handoff, and the approver's coverage check in
+  `approval.decide` applies it too. A tightened envelope therefore stops live
+  roots at once; an effect stopped before handoff is cancelled and its reservation
+  released. Removing `root_request_caps` leaves signed roots with no envelope,
+  so they can no longer reach any recipient or endpoint.
+- **Delegation.** A child's recipient entry must equal one of its parent's, or be
+  a canonical address whose domain pattern its parent holds. A child can never add
+  a pattern its parent lacks (`denied/not_narrower`).
+- **Earlier roots.** Interim operator roots and roots signed before step 42 have no
+  envelope binding and keep the earlier rules until they end (signed roots last at
+  most seven days). Interim `root.issue` refuses domain patterns.
+
 ## Document owners and shares (D31, step 41)
 
 Every object may have an **owner**, a person. Signed roots cover only what their

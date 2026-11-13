@@ -13,8 +13,9 @@ from purser.receiver import FakeReceiver
 from purser.remote import approval_message, person_message, root_message
 from purser.store import VersionedStore
 
-CAPS = {"ops": ["read", "write", "send", "derive"], "max_seconds": 3600, "budgets": {"send": 5}}
 TO = "someone@example.test"
+CAPS = {"ops": ["read", "write", "send", "derive"], "max_seconds": 3600, "budgets": {"send": 5},
+        "envelopes": {p: {"recipients": [TO]} for p in ("matt", "bob", "carol")}}
 
 
 def office(tmp_path, vulns=()):

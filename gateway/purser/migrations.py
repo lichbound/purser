@@ -170,6 +170,11 @@ def _object_ownership(db: sqlite3.Connection) -> None:
                "share TEXT, PRIMARY KEY(root, object))")
 
 
+def _root_envelopes(db: sqlite3.Connection) -> None:
+    """8: which signed roots are bound to their person's recipient/endpoint envelope (D31(4))."""
+    db.execute("CREATE TABLE IF NOT EXISTS root_envelopes(root TEXT PRIMARY KEY, person TEXT NOT NULL)")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -179,6 +184,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (5, "person-signed root requests (D28, step 36)", _root_requests),
     (6, "owner-signed account changes (D28/D30, step 37)", _account_changes),
     (7, "object owners, shares and signed-root bases (D31, step 41)", _object_ownership),
+    (8, "signed roots bound to recipient/endpoint envelopes (D31(4), step 42)", _root_envelopes),
 ]
 LATEST = MIGRATIONS[-1][0]
 

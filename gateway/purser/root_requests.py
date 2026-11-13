@@ -24,17 +24,64 @@ VULNERABILITIES = frozenset({
     "root_nonatomic", "root_unsigned_revoke",
     "root_rebound_client",
     "root_raw_writes",  # display an omitted write scope as `null` (step 40)
+    # D31(4): the per-person recipient/endpoint envelope (step 42)
+    "envelope_unchecked",         # a signed root may name recipients/endpoints outside its person's envelope
+    "envelope_skip_recheck",      # the envelope is checked at issuance only, never again at use
+    "envelope_default_open",      # a person with no envelope may name any recipient or endpoint
+    "envelope_public_patterns",   # a public-provider domain pattern is accepted without being named explicitly
+    "envelope_subdomains",        # a domain pattern also matches its subdomains
+    "envelope_widen_derive",      # a delegate may add a domain pattern its parent lacks
+    "envelope_approval_unchecked",  # an approver may approve an effect outside their envelope
+    "envelope_operator_patterns",   # interim operator issuance accepts domain patterns
 })
+ENVELOPE_KEYS = frozenset({"recipients", "endpoints", "public_domains"})
 
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-def limits(value):
+def envelopes(value, vulns=()):
+    """D31(4): per-person recipient/endpoint envelopes, in canonical form.
+
+    `recipients` holds addresses and domain patterns (`@example.com`). A pattern
+    for a shared public provider must instead be named in `public_domains`, so
+    nobody grants "everyone at gmail.com" by writing what looks like a home domain.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("envelopes must map each person to their envelope")
+    result = {}
+    for person, env in value.items():
+        if (not isinstance(person, str) or not PEER_NAME.fullmatch(person)
+                or not isinstance(env, dict) or set(env) - ENVELOPE_KEYS):
+            raise ValueError("an envelope names a person and holds recipients, endpoints and public_domains")
+        lists = {k: env.get(k, []) for k in ENVELOPE_KEYS}
+        if any(not isinstance(v, list) or len(v) > 1000 or any(not isinstance(x, str) for x in v)
+               for v in lists.values()):
+            raise ValueError("envelope fields are lists of strings")
+        try:
+            recipients = {mail.normalize_entry(x) for x in lists["recipients"]}
+            public = {mail.normalize_domain(x) for x in lists["public_domains"]}
+            for endpoint in lists["endpoints"]:
+                http_tool.parse_endpoint(endpoint)
+        except (ValueError, http_tool.HttpError) as exc:
+            raise ValueError(f"envelope for {person}: {exc}") from None
+        named = sorted(e for e in recipients if mail.is_pattern(e) and e[1:] in mail.PUBLIC_PROVIDERS)
+        if named and "envelope_public_patterns" not in vulns:
+            raise ValueError(f"envelope for {person}: {named[0]} is a shared public provider; "
+                             "name it under public_domains to allow everyone there")
+        result[person] = {"recipients": sorted(recipients), "public_domains": sorted(public),
+                          "endpoints": sorted(set(lists["endpoints"]))}
+    return result
+
+
+def limits(value, vulns=()):
     """No invented policy defaults: enabling requests requires explicit caps."""
     if value is None:
         return None
+    if isinstance(value, dict) and "envelopes" in value:
+        rest = {k: v for k, v in value.items() if k != "envelopes"}
+        return {**limits(rest), "envelopes": envelopes(value["envelopes"], vulns)}
     if (not isinstance(value, dict) or set(value) != {"ops", "max_seconds", "budgets"}
             or not isinstance(value["ops"], list) or any(not isinstance(op, str) for op in value["ops"])
             or not set(value["ops"]) <= OPS
@@ -113,7 +160,7 @@ class Requests:
         result["writes"] = None if writes is None else sorted(set(writes))
         result["pins"] = dict(sorted(pins.items()))
         try:
-            result["recipients"] = sorted({mail.normalize_address(x) for x in result["recipients"]})
+            result["recipients"] = sorted({mail.normalize_entry(x) for x in result["recipients"]})
             for endpoint in result["endpoints"]:
                 http_tool.parse_endpoint(endpoint)
         except ValueError:
@@ -123,7 +170,7 @@ class Requests:
     def check(self, peer, person, scope):
         self.enabled(peer)
         if "root_unchecked_caps" not in self.b.vulns:
-            caps = limits(self.caps)
+            caps = limits(self.caps, self.b.vulns)
             if (not set(scope["ops"]) <= set(caps["ops"])
                     or scope["expires_in"] > caps["max_seconds"]
                     or any(scope["budget"] > caps["budgets"][op]
@@ -132,6 +179,49 @@ class Requests:
         self.b._account_names(None, scope["accounts"], person, peer, "root.request")
         if self.basis(person, scope) is None:
             self.deny(peer)  # unknown, unowned or not shared: one answer (D31)
+        if "envelope_unchecked" not in self.b.vulns and self.outside(
+                person, recipients=scope["recipients"], endpoints=scope["endpoints"]):
+            self.deny(peer)  # outside this person's envelope (D31(4))
+
+    # ---- D31(4): the per-person envelope ----------------------------------------------
+
+    def envelope(self, person):
+        """(recipient entries, endpoints) this person's roots may name, or None for nothing."""
+        caps = limits(self.caps, self.b.vulns)  # canonical, however the caps were set
+        env = ((caps or {}).get("envelopes") or {}).get(person)
+        if env is None:
+            return None
+        return (frozenset(env["recipients"]) | {"@" + d for d in env["public_domains"]},
+                frozenset(env["endpoints"]))
+
+    def outside(self, person, *, recipients=(), endpoints=(), request=None) -> bool:
+        """Whether any recipient, endpoint or HTTP request lies outside the person's envelope."""
+        if not recipients and not endpoints and request is None:
+            return False
+        env = self.envelope(person)
+        if env is None:
+            return "envelope_default_open" not in self.b.vulns  # no envelope: nothing (D31-C1)
+        entries, allowed = env
+        sub = "envelope_subdomains" in self.b.vulns
+        return (any(not mail.covers(entries, r, sub) for r in recipients)
+                or (bool(endpoints) and not http_tool.endpoints_within(allowed, frozenset(endpoints)))
+                or (request is not None and not http_tool.in_scope(request, allowed)))
+
+    def bound(self, root_gid) -> bool:
+        return self.b.db.execute("SELECT 1 FROM root_envelopes WHERE root=?", (root_gid,)).fetchone() is not None
+
+    def lost(self, grant, *, recipients=(), request=None) -> str | None:
+        """Why this effect now lies outside the envelope its root was signed under (D31-C1).
+
+        Checked at every use. Roots from interim operator issuance, and roots
+        signed before step 42, have no envelope binding and keep earlier rules.
+        """
+        if "envelope_skip_recheck" in self.b.vulns:
+            return None
+        root = self.b._chain(grant)[0]
+        if not self.bound(root.gid):
+            return None
+        return "out_of_scope" if self.outside(root.holder, recipients=recipients, request=request) else None
 
     def basis(self, person, scope):
         return self.b.objects.scope_basis(person, scope, set(display.effective_writes(scope)))
@@ -285,6 +375,7 @@ class Requests:
                      pins=scope["pins"], accounts=frozenset(scope["accounts"]))
         self.b._insert_grant(root)
         self.b.objects.record_basis(gid, self.basis(value["person"], scope))
+        self.b.db.execute("INSERT INTO root_envelopes VALUES(?,?)", (gid, value["person"]))
         grant = root
         if value["requester"] != value["person"]:
             grant = self.b._insert_child(root, value["requester"], ops, root.objects, root.recipients,
