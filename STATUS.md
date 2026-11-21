@@ -1,6 +1,6 @@
 # Current project status
 
-Updated **2026-11-13**, through gateway step 45 and reviewed Bosun slice 9.
+Updated **2026-11-20**, through gateway step 46 and reviewed Bosun slice 9.
 The previous documentation reconciliation recorded source checkpoint `64416eb`.
 This is the shared current-status register for Purser and Bosun. It records
 repository evidence; it is not a live-service health check.
@@ -42,9 +42,9 @@ reconciliation is a separate change and does not mark that review complete.
 [Step 39](gateway/reports/gateway-39-client-onboarding.md) is in the same scope; the
 [2026-10-21 Claude review](gateway/reports/review-34-39-claude-2026-10-21.md) covers `5cbc75f..fe13488`.
 
-Latest common-source validation is recorded in [step 45](gateway/reports/gateway-45-connectors.md#result):
-**1,169 gateway tests**, **323 process tests three consecutive times**, **339 Bosun
-tests** and **19 of 19 planted bugs caught** (five after new tests). Review/hardware/live rollout remain separate.
+Latest common-source validation is recorded in [step 46](gateway/reports/gateway-46-reconcile-envelope.md#result):
+**1,174 gateway tests**, **323 process tests three consecutive times**, **339 Bosun
+tests** and **4 of 5 planted bugs caught** (one after a new assertion; the fifth equivalent). Review/hardware/live rollout remain separate.
 Earlier [step 38](gateway/reports/gateway-38-device-notices.md#result) records the
 JavaScript chooser probe and its hardware limits. The documentation-only
 [reconciliation](gateway/reports/docs-reconciliation-2026-10-21.md) retains its own
@@ -64,7 +64,7 @@ roadmap. Matt remains the sole decision-maker.
 
 | ID | Work / current state | Next owner | Evidence needed to close |
 |---|---|---|---|
-| W01 | **Reviewed; F2 implemented:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 became [D31](docs/decisions.md#d31): document ownership done in [step 41](gateway/reports/gateway-41-object-ownership.md); the recipient/endpoint envelope D31(4) followed in [step 42](gateway/reports/gateway-42-envelopes.md). Steps 40–45 still need an independent review | Matt (choose reviewer) | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
+| W01 | **Reviewed; F2 implemented:** gateway steps 34–39; [Claude review 2026-10-21](gateway/reports/review-34-39-claude-2026-10-21.md). [Step 40](gateway/reports/gateway-40-review-fixes.md) fixed F3–F8; F1 became [D28-C2](docs/decisions.md#d28-c2), F4 [D30-C2](docs/decisions.md#d30-c2). F2 became [D31](docs/decisions.md#d31): document ownership done in [step 41](gateway/reports/gateway-41-object-ownership.md); the recipient/endpoint envelope D31(4) followed in [step 42](gateway/reports/gateway-42-envelopes.md). Steps 40–45 have a [self-review 2026-11-20](gateway/reports/review-40-45-claude-2026-11-20.md) (same model as the author, so not independent); its R1, an HTTP reconciliation resend that ignored a tightened envelope, is fixed in [step 46](gateway/reports/gateway-46-reconcile-envelope.md); R2–R9 are low severity, to schedule with W06. An independent review is still needed | Matt (choose reviewer) | A dated review scoped to the commits, with findings resolved or explicitly accepted; separate from the outside human review below |
 | W02 | **Pending hardware checks:** PC local passkey, PC/iPhone browser QR and visible Mac notices; device/provider choice remains Matt's | Matt + device helper | A recorded disposable-service enrollment/approval/revocation smoke test and visible generic notice; see [step 38 limits](gateway/reports/gateway-38-device-notices.md#limits) |
 | W03 | **Implemented/tested, reviewed with W01 (F7 fixed in step 40):** [step 39](gateway/reports/gateway-39-client-onboarding.md), request/status/adopt tools, durable retry bindings and zero-operation invitations | Gateway SDK/MCP | Synthetic-device/stdio/provider evidence covers adoption, reconnect, held work and revocation. Review remains W01; native hardware/live rollout W02/W06. Initial enrollment reply recovery remains X02 |
 | W04 | **Open:** Locker recovery, backup and key rewrapping | Matt (policy), gateway Locker (implementation) | Agreed recovery semantics and verified recovery/rotation without reviving authority or exposing keys; [current limits](gateway/reports/gateway-34-locker.md#limits) |

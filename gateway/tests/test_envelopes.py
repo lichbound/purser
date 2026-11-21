@@ -38,7 +38,7 @@ def office(tmp_path, vulns=(), envelopes=None, http=None):
     keys = {n: Ed25519PrivateKey.generate() for n in ("matt", "carol")}
     b = Broker(VersionedStore(), FakeReceiver(), VirtualClock(), Journal(),
                db_path=tmp_path / "broker.db", vulnerabilities=vulns,
-               **({"http_client": HttpClient(timeout=1.0)} if http else {}))
+               **({"http_client": HttpClient(timeout=1.0) if http is True else http} if http else {}))
     for n, key in keys.items():
         b.register_human(n, key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw))
     b.register_peer("client")
@@ -281,3 +281,90 @@ def test_envelopes_canonicalize_and_are_optional():
     assert env["envelopes"]["matt"] == {"recipients": ["@corp.test", ALICE], "public_domains": ["gmail.com"],
                                         "endpoints": []}
     assert json.loads(json.dumps(env)) == env
+
+
+class FirstLost(HttpClient):
+    """The first request never reaches the service and its reply is lost; later ones go
+    through. `on_connect` runs as a later connection opens, before anything is sent."""
+
+    def __init__(self):
+        super().__init__(timeout=1.0)
+        self.lost, self.on_connect, self.later_connects = False, None, 0
+
+    def connect(self, req):
+        if self.lost:
+            self.later_connects += 1
+            if self.on_connect:
+                self.on_connect()
+        return super().connect(req)
+
+    def transmit(self, conn, req, credential, idem):
+        if not self.lost:
+            self.lost = True
+            conn.close()
+            def wait():
+                raise TimeoutError("lost before arrival")
+            return wait
+        return super().transmit(conn, req, credential, idem)
+
+
+def lost_http_call(tmp_path, vulns, api):
+    """A signed root's idempotent HTTP call that is lost before it arrives: uncertain."""
+    client = FirstLost()
+    b, keys = office(tmp_path, vulns, envelopes={"matt": {"endpoints": [f"POST {api.origin}/v1/"]}}, http=client)
+    b.set_http_credential(api.origin, "Authorization", "Bearer sk_test_envelope", True)
+    handle = root(b, keys, ops=("http",), endpoints=[f"POST {api.origin}/v1/expenses"])
+    call = lambda idem: b.http_send("client", handle, method="POST", url=api.origin + "/v1/expenses",
+                                    headers={"content-type": "application/json"}, body=b"{}", idem=idem)
+    assert call("e1")["status"] == "uncertain"
+    assert api.effects() == []
+    return b, client, call
+
+
+@pytest.mark.parametrize("vulns", [(), ("envelope_reconcile_unchecked",)])
+def test_a_reconciliation_resend_honors_a_tightened_envelope(tmp_path, vulns):
+    """Review 40–45 R1: a resend is a handoff, so the envelope is rechecked (D31-C1)."""
+    api = Service()
+    try:
+        b, client, call = lost_http_call(tmp_path, vulns, api)
+        tighten(b, "matt", endpoints=[f"POST {api.origin}/v2/"])
+        assert reason(lambda: call("e2")) == ("denied", "out_of_scope")
+        settled = b.reconcile()
+        if vulns:
+            assert [s["status"] for s in settled] == ["accepted"]
+            assert len(api.effects()) == 1
+        else:
+            assert settled == []
+            assert client.later_connects == 0  # refused before contacting anything
+            assert api.effects() == []  # the effect never happened, and its budget stays held
+            assert call("e1")["status"] == "uncertain"
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("vulns", [(), ("envelope_reconcile_unchecked",)])
+def test_tightening_while_a_resend_connects_stops_it(tmp_path, vulns):
+    """The envelope is checked again after connecting, just before the resend leaves."""
+    api = Service()
+    try:
+        b, client, call = lost_http_call(tmp_path, vulns, api)
+        client.on_connect = lambda: tighten(b, "matt", endpoints=[f"POST {api.origin}/v2/"])
+        settled = b.reconcile()
+        if vulns:
+            assert [s["status"] for s in settled] == ["accepted"]
+            assert len(api.effects()) == 1
+        else:
+            assert settled == [] and api.effects() == []
+    finally:
+        api.close()
+
+
+def test_an_untightened_envelope_lets_the_resend_settle(tmp_path):
+    api = Service()
+    try:
+        b, _, call = lost_http_call(tmp_path, (), api)
+        assert [s["status"] for s in b.reconcile()] == ["accepted"]
+        assert len(api.effects()) == 1
+        assert call("e1")["status"] == "accepted"
+    finally:
+        api.close()

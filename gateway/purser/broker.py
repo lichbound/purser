@@ -1915,6 +1915,11 @@ class Broker:
         entry = next((e for e in self.journal.find(did) if e["id"] == did), None)
         return self._grant(entry.get("requester_grant", entry["grant"])) if entry else None
 
+    def _effect_grant(self, did):
+        """The grant an effect was dispatched under: the approver's for an approved effect."""
+        entry = next((e for e in self.journal.find(did) if e["id"] == did), None)
+        return self._grant(entry["grant"]) if entry else None
+
 
     # ---- the HTTP tool ------------------------------------------------------------
 
@@ -2067,6 +2072,7 @@ class Broker:
         if account is None or not exchange.get("credential_ref") or exchange.get("credential_version") is None:
             return None
         grant = self._decision_grant(did)
+        effect_grant = self._effect_grant(did)  # the approver's, for an approved effect
         try:
             version = self.locker.check(account.credential_ref)
         except credential_store.Locked:
@@ -2083,6 +2089,11 @@ class Broker:
                 if self._account_credential_guard(current, version):
                     return False
             if "reconcile_unauthorized" not in self.vulns and self._authority_lost(did):
+                return False
+            # A resend is a handoff: if the original never arrived, it creates the
+            # effect. The envelope it was signed under is rechecked (D31-C1).
+            if "envelope_reconcile_unchecked" not in self.vulns and (
+                    effect_grant is None or self.root_requests.lost(effect_grant, request=req)):
                 return False
             if current.window is not None and "resend_after_window" not in self.vulns:
                 sent = exchange.get("sent_at")

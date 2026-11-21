@@ -33,6 +33,7 @@ VULNERABILITIES = frozenset({
     "envelope_subdomains",        # a domain pattern also matches its subdomains
     "envelope_widen_derive",      # a delegate may add a domain pattern its parent lacks
     "envelope_approval_unchecked",  # an approver may approve an effect outside their envelope
+    "envelope_reconcile_unchecked",  # an HTTP reconciliation resend ignores the envelope (step 46)
     "envelope_operator_patterns",   # interim operator issuance accepts domain patterns
     "unlimited_root_requests",      # a client may keep any number of root requests pending (step 43)
     "typed_raw_alongside",          # a signed root may grant raw HTTP to an endpoint a typed operation covers
