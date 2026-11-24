@@ -938,6 +938,76 @@ retains JSON integers and the budget arithmetic remains SQLite/Python integers.
 Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
 `pane_no_origin_check`, `pane_account_mutation`, `pane_rounded_budgets`.
 
+## The portal (service mode, D33)
+
+With a `portal` entry in `service.json`, the service also serves a person's own
+view over HTTPS (step 47; read-only until step 50):
+
+```json
+"portal": {"origin": "https://gateway.tail1234.ts.net:8755",
+           "cert": "/path/cert.pem", "key": "/path/key.pem",
+           "listen": "0.0.0.0", "port": 8755}
+```
+
+- **Configuration:** `origin` must be `https://` plus a lower-case host name (not an IP address)
+  and an optional port, with no path, query, user or trailing slash; otherwise the service
+  refuses to start. `listen` defaults to `0.0.0.0` and `port` to the origin's port (443 if
+  none); `port` 0 picks a free port. The relying party ID is the origin's host name. TLS 1.3
+  only. The certificate and key are reread when either file changes, so a renewed
+  `tailscale cert` needs no restart; a half-written renewal keeps the last good pair.
+- **Host and Origin:** every request's `Host` must equal the origin's host and port exactly
+  (`403` otherwise). Every `POST` needs `Origin` equal to the configured origin and
+  `X-Purser-Portal: 1` (`403` otherwise). JSON object bodies only, up to 8 KiB (`400`, `413`).
+  Methods other than `GET` and `POST`, and unknown `POST` paths, get `405`.
+- **The page:** `GET /`, `/app.js`, `/style.css`, `/manifest.webmanifest` and `/icon.svg`
+  hold no data and need no session.
+- **Signing in:**
+  - `POST /api/signin/begin {}` gives `{"id", "challenge", "rp_id", "expires_in": 120}`.
+    `challenge` is base64url of SHA-256(`purser-portal-signin-v1\n` || nonce), where `id` is
+    base64url of the 32-byte random nonce. At most 256 challenges are outstanding; the
+    oldest is dropped first.
+  - The browser calls `navigator.credentials.get` with that challenge, `rpId`, and
+    `userVerification: "required"`, and no `allowCredentials` (a discoverable passkey).
+  - `POST /api/signin/finish {"id", "credential_id", "client_data_json",
+    "authenticator_data", "signature"}`, all base64url, gives
+    `{"token", "person", "device", "idle_seconds": 900}`, or `401 {"error": "signin_failed"}`
+    for every kind of failure. The challenge is used up by the attempt, whether it holds or
+    not, and expires after 120 s.
+  - The assertion must come from an **active passkey device of a person, enrolled with
+    exactly this relying party ID and origin**, and pass the same checks as an approval
+    passkey (`webauthn.get`, the challenge, the origin, not cross-origin, the relying party
+    hash, user present and verified, the signature). A device the helper paired on
+    `localhost` never signs in. A success is journaled as `{"kind": "portal",
+    "event": "signin", "peer", "device"}`; failures are not.
+- **Sessions:** send `Authorization: Bearer <token>`; no cookie is set. The gateway keeps
+  only SHA-256 of the token, in memory, at most 256 sessions. A session ends after 900 s
+  without a request, after 8 hours in all, at `POST /api/signout`, at a service restart,
+  and at its next request after its device is revoked or retired. Then `401
+  {"error": "signed_out"}`.
+- **Views** (`GET`, the session's own person only; no request names a person):
+  - `/api/me`: `{"person", "device", "origin"}`.
+  - `/api/pending`: `{"pending": [...]}`: approvals waiting under the person's live roots
+    (`kind: "approval"`, with `approval`, `op`, `requested_by`, `expires_in`), undecided root
+    requests (`kind: "root"`) and account changes (`kind: "account"`) addressed to them.
+  - `/api/approval?id=ID`: `{"approval", "kind", "op", "requested_by", "expires_in",
+    "status", "display"}`, where `display` is the gateway's exact text, as `approval.show`,
+    `root.show` or `account.show` gives it. An ID that isn't waiting for this person is `404`.
+  - `/api/grants`: `root.mine` without `handle`: no response carries a handle.
+  - `/api/accounts`: `account.mine`. `/api/objects`: `object.mine`. `/api/devices`:
+    `device.list`, with `current` marking the session's device.
+- **Headers:** every response has `Cache-Control: no-store`, `nosniff`,
+  `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000`,
+  `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, and a
+  Content Security Policy allowing only the portal's own script, style, images and manifest.
+- **Limits:** at most 64 connections at once (more are closed before the handshake); 15 s
+  to send a request.
+- `status` gains `"portal": {"origin", "port", "sessions"}`, or `null` with no portal.
+
+Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
+`portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
+`portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
+`portal_no_idle_timeout`.
+
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 
 ## Durability and recovery

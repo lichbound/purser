@@ -812,6 +812,43 @@ class Broker:
         d = self._device(did)
         return None if d is None else d["peer"]
 
+    # ---- the portal's sign-in (D33): a passkey bound to the portal's own origin ----
+
+    @_locked
+    def portal_signin(self, credential_id, challenge: bytes, passkey: dict, *,
+                      rp_id: str | None, origin: str | None) -> tuple[str, str] | None:
+        """The person and device whose portal passkey signed `challenge`, or None.
+
+        Only an active passkey device enrolled for exactly this relying party
+        and origin counts. `rp_id`/`origin` None (a vulnerable portal only)
+        accepts a passkey on whatever origin it was enrolled for. Failures are
+        not journaled: anyone may try, and must not grow the journal (D32-C1).
+        """
+        if not isinstance(credential_id, str) or not credential_id:
+            return None
+        cur = self.db.execute("SELECT * FROM devices WHERE credential_id = ? AND kind = 'webauthn' "
+                              "ORDER BY rowid", (credential_id,))
+        cols = [c[0] for c in cur.description]
+        for d in (dict(zip(cols, row)) for row in cur.fetchall()):
+            if not self._device_active(d) or not self._is_person(d["peer"]):
+                continue
+            want_rp, want_origin = rp_id or d["rp_id"], origin or d["origin"]
+            if (d["rp_id"], d["origin"]) != (want_rp, want_origin):
+                continue
+            if check_assertion(d["key"], want_rp, want_origin, challenge,
+                               passkey.get("client_data_json", b""), passkey.get("authenticator_data", b""),
+                               passkey.get("signature", b"")) is None:
+                with self._tx():
+                    self.journal.record("portal", peer=d["peer"], event="signin", device=d["device"])
+                return d["peer"], d["device"]
+        return None
+
+    @_locked
+    def portal_device_live(self, peer: str, did: str) -> bool:
+        """Whether a portal session's device is still one of the person's active devices."""
+        d = self._device(did)
+        return d is not None and d["peer"] == peer and self._device_active(d) and self._is_person(peer)
+
     @_locked
     def register_session(self, peer: str, public_key: bytes) -> None:
         """A remote agent session's key (not a person's device)."""

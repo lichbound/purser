@@ -1,0 +1,469 @@
+"""The Purser portal (D33, step 47): a person's own view, from a phone or any browser.
+
+The service serves it over HTTPS at a real host name (a Tailscale name, D33(2)),
+configured in `service.json`:
+
+    "portal": {"origin": "https://gateway.tail1234.ts.net:8755",
+               "cert": "/path/cert.pem", "key": "/path/key.pem",
+               "listen": "0.0.0.0", "port": 8755}
+
+`listen` and `port` are optional (all interfaces; the origin's port). The
+certificate is reread when its file changes, so a renewed `tailscale cert`
+needs no restart.
+
+**Sign-in is a passkey bound to this origin** (D33(5)): the page asks the
+browser for any discoverable passkey on the portal's relying party, with user
+verification, over a single-use random challenge. The gateway accepts it only
+from an active passkey device enrolled for exactly this relying party and
+origin. A passkey the device helper made on localhost doesn't count. Every
+failure gets the same answer and none is journaled (D32-C1); a success is.
+
+**A session** is a random bearer token held in the page's `sessionStorage`
+and sent as `Authorization: Bearer`. No cookie is used. The gateway keeps only
+the token's hash, in memory: it ends after 15 minutes idle or 8 hours in all,
+at sign-out, at a restart, and at once when its device is revoked or retired
+(rechecked on every request).
+
+**In this step the portal only reads** (D33(1); deciding comes in step 50):
+what waits for the person, their root grants (never a handle), accounts,
+documents and shares, and devices. Every view is the signed-in person's own;
+no request names a person. The page itself carries no data. Each request
+must name the portal's own Host; each POST must carry the portal's exact
+Origin and `X-Purser-Portal: 1`. The Content Security Policy allows only
+the portal's own script and style, and the page builds every string as text.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import http.server
+import json
+import os
+import secrets
+import socket
+import ssl
+import threading
+import time
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from .broker import Denied
+
+ASSETS = Path(__file__).resolve().parent / "portal_assets"
+FILES = {"/": ("index.html", "text/html; charset=utf-8"),
+         "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+         "/style.css": ("style.css", "text/css; charset=utf-8"),
+         "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+         "/icon.svg": ("icon.svg", "image/svg+xml")}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+       "img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
+       "frame-ancestors 'none'")
+SIGNIN_PREFIX = b"purser-portal-signin-v1\n"
+
+IDLE_SECONDS = 15 * 60
+SESSION_SECONDS = 8 * 3600
+CHALLENGE_SECONDS = 120
+MAX_CHALLENGES = 256  # outstanding sign-in challenges; the oldest goes first
+MAX_SESSIONS = 256
+MAX_CONNECTIONS = 64
+READ_TIMEOUT = 15.0
+BODY_LIMIT = 8192
+
+# Vulnerable controls, for tests only: each removes one protection.
+VULNERABILITIES = frozenset({
+    "portal_any_host",  # any Host header is accepted (DNS rebinding reaches the portal)
+    "portal_no_origin_check",  # a POST is taken without its Origin or header (CSRF)
+    "portal_any_origin",  # sign-in takes a passkey enrolled for another origin (the helper's localhost)
+    "portal_no_session",  # data is served without a session, for the person a query names
+    "portal_other_persons_view",  # a view takes `?person=` over the session's person
+    "portal_reusable_challenge",  # a sign-in challenge is not used up (a captured assertion replays)
+    "portal_session_outlives_device",  # a session continues after its device is revoked
+    "portal_shows_handles",  # the grants view includes each grant's handle
+    "portal_no_idle_timeout",  # a session never ends while unused
+})
+
+GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
+             "/api/objects", "/api/devices"}
+POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout"}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def settings(value) -> dict | None:
+    """Check the `portal` entry of service.json. None: no portal."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not {"origin", "cert", "key"} <= set(value) <= {
+            "origin", "cert", "key", "listen", "port"}:
+        raise ConfigError("portal: origin, cert and key, and optionally listen and port")
+    origin = value["origin"]
+    url = urlparse(origin) if isinstance(origin, str) else None
+    if (url is None or url.scheme != "https" or not url.hostname or url.path or url.query
+            or url.fragment or url.username or url.password or origin != origin.lower().rstrip("/")
+            or _is_address(url.hostname)):
+        raise ConfigError("portal origin: https://host[:port], lower case, a name not an address")
+    try:
+        origin_port = url.port or 443
+    except ValueError:
+        raise ConfigError("portal origin: bad port") from None
+    port = value.get("port", origin_port)
+    listen = value.get("listen", "0.0.0.0")
+    if type(port) is not int or not 0 <= port <= 65535 or not isinstance(listen, str):
+        raise ConfigError("portal listen/port")
+    if not all(isinstance(value[k], str) and value[k] for k in ("cert", "key")):
+        raise ConfigError("portal cert and key are file paths")
+    return {"origin": origin, "rp_id": url.hostname, "host": url.netloc,
+            "cert": str(Path(value["cert"]).expanduser()), "key": str(Path(value["key"]).expanduser()),
+            "listen": listen, "port": port}
+
+
+def _is_address(host: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _unb64(value) -> bytes:
+    if not isinstance(value, str) or len(value) > BODY_LIMIT:
+        raise ValueError
+    try:
+        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (binascii.Error, ValueError):
+        raise ValueError from None
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+class Portal:
+    """The portal's HTTPS listener and its sessions, inside the service."""
+
+    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic):
+        unknown = set(vulns) - VULNERABILITIES
+        if unknown:
+            raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
+        self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
+        self._lock = threading.Lock()
+        self.challenges: dict[str, tuple[bytes, float]] = {}  # id -> (challenge, issued)
+        self.sessions: dict[bytes, dict] = {}  # sha256(token) -> session
+        self._tls_stamp = None
+        self._tls = None
+        self._context()  # fail now, plainly, on a missing or bad certificate
+        self.server = _Server((config["listen"], config["port"]), self)
+        self.thread = None
+
+    @property
+    def port(self) -> int:
+        return self.server.server_address[1]
+
+    def start(self) -> "Portal":
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _context(self) -> ssl.SSLContext:
+        """The TLS context, rebuilt when the certificate or key file changes."""
+        cert, key = self.config["cert"], self.config["key"]
+        stamp = tuple(os.stat(p).st_mtime_ns for p in (cert, key))
+        with self._lock:
+            if stamp != self._tls_stamp:
+                tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                tls.minimum_version = ssl.TLSVersion.TLSv1_3
+                tls.load_cert_chain(cert, key)
+                self._tls, self._tls_stamp = tls, stamp
+            return self._tls
+
+    def tls(self) -> ssl.SSLContext:
+        try:
+            return self._context()
+        except (OSError, ssl.SSLError):
+            return self._tls  # a renewal half-written: keep the last good one
+
+    # ---- sign-in ----
+
+    def begin(self) -> dict:
+        nonce = secrets.token_bytes(32)
+        cid = _b64url(nonce)
+        challenge = hashlib.sha256(SIGNIN_PREFIX + nonce).digest()
+        with self._lock:
+            self._expire()
+            while len(self.challenges) >= MAX_CHALLENGES:
+                self.challenges.pop(next(iter(self.challenges)))
+            self.challenges[cid] = (challenge, self.now())
+        return {"id": cid, "challenge": _b64url(challenge), "rp_id": self.config["rp_id"],
+                "expires_in": CHALLENGE_SECONDS}
+
+    def _expire(self) -> None:
+        now = self.now()
+        for cid in [c for c, (_, at) in self.challenges.items() if now - at > CHALLENGE_SECONDS]:
+            del self.challenges[cid]
+        for key in [k for k, s in self.sessions.items() if self._ended(s, now)]:
+            del self.sessions[key]
+
+    def _ended(self, s: dict, now: float) -> bool:
+        if now - s["started"] > SESSION_SECONDS:
+            return True
+        return now - s["used"] > IDLE_SECONDS and "portal_no_idle_timeout" not in self.vulns
+
+    def finish(self, body: dict) -> dict | None:
+        """A signed-in session's token, or None. Every failure is the same."""
+        try:
+            cid = body["id"]
+            passkey = {k: _unb64(body[k]) for k in ("client_data_json", "authenticator_data", "signature")}
+            credential_id = body["credential_id"]
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not isinstance(cid, str) or not isinstance(credential_id, str) or len(credential_id) > 512:
+            return None
+        with self._lock:
+            self._expire()
+            entry = (self.challenges.get(cid) if "portal_reusable_challenge" in self.vulns
+                     else self.challenges.pop(cid, None))  # used up even if the passkey fails
+        if entry is None:
+            return None
+        any_origin = "portal_any_origin" in self.vulns
+        found = self.b.portal_signin(credential_id, entry[0], passkey,
+                                     rp_id=None if any_origin else self.config["rp_id"],
+                                     origin=None if any_origin else self.config["origin"])
+        if found is None:
+            return None
+        token = secrets.token_urlsafe(32)
+        now = self.now()
+        with self._lock:
+            while len(self.sessions) >= MAX_SESSIONS:
+                self.sessions.pop(next(iter(self.sessions)))
+            self.sessions[_digest(token)] = {"peer": found[0], "device": found[1],
+                                             "started": now, "used": now}
+        return {"token": token, "person": found[0], "device": found[1],
+                "idle_seconds": IDLE_SECONDS}
+
+    def session(self, header: str) -> dict | None:
+        scheme, _, token = header.partition(" ")
+        if scheme != "Bearer" or not token:
+            return None
+        now = self.now()
+        with self._lock:
+            s = self.sessions.get(_digest(token))
+            if s is None or self._ended(s, now):
+                self.sessions.pop(_digest(token), None)
+                return None
+            s["used"] = now
+        if ("portal_session_outlives_device" not in self.vulns
+                and not self.b.portal_device_live(s["peer"], s["device"])):
+            with self._lock:
+                self.sessions.pop(_digest(token), None)
+            return None
+        return s
+
+    def sign_out(self, header: str) -> None:
+        _, _, token = header.partition(" ")
+        with self._lock:
+            self.sessions.pop(_digest(token), None)
+
+    # ---- the person's own views (read-only) ----
+
+    def view(self, path: str, peer: str, device: str, query: dict):
+        b = self.b
+        if path == "/api/me":
+            return {"person": peer, "device": device, "origin": self.config["origin"]}
+        if path == "/api/pending":
+            return {"pending": [{k: v for k, v in p.items() if k != "handle"}
+                                for p in self._pending(peer).values()]}
+        if path == "/api/approval":
+            return self._approval(peer, query.get("id", [""])[0])
+        if path == "/api/grants":
+            shown = "portal_shows_handles" in self.vulns
+            return {"grants": [{k: v for k, v in g.items() if shown or k != "handle"}
+                               for g in b.root_requests.mine(peer)["grants"]]}
+        if path == "/api/accounts":
+            return b.account_changes.mine(peer)
+        if path == "/api/objects":
+            return b.objects_mine(peer)
+        return b.device_list(peer, device)  # /api/devices
+
+    def _pending(self, peer: str) -> dict:
+        """Everything waiting for this person, by ID; approvals keep their root's handle here only."""
+        b = self.b
+        out = {}
+        for root in b.root_handles(peer):
+            try:
+                found = b.approval_pending(peer, root["handle"])
+            except Denied:  # the root ended since it was listed
+                continue
+            for p in found:
+                out.setdefault(p["approval"], {**p, "kind": "approval", "handle": root["handle"]})
+        for p in b.root_requests.pending(peer)["pending"]:
+            out[p["request"]] = {**p, "approval": p["request"], "kind": "root"}
+        for p in b.account_changes.pending(peer)["pending"]:
+            out[p["request"]] = {**p, "approval": p["request"], "kind": "account"}
+        return out
+
+    def _approval(self, peer: str, aid: str):
+        item = self._pending(peer).get(aid)
+        if item is None:
+            return None  # unknown, someone else's, or no longer waiting: all the same
+        try:
+            if item["kind"] == "root":
+                shown = self.b.root_requests.show(peer, aid)
+            elif item["kind"] == "account":
+                shown = self.b.account_changes.show(peer, aid)
+            else:
+                shown = self.b.approval_show(peer, item["handle"], aid)
+        except Denied:
+            return None
+        return {"approval": aid, "kind": item["kind"], "op": item.get("op"),
+                "requested_by": item.get("requested_by"), "expires_in": item.get("expires_in"),
+                "status": shown.get("status"), "display": shown["display"]}
+
+
+class _Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, portal: Portal):
+        self.portal = portal
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(address, _handler(portal))
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):  # over the limit: close before any handshake
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(READ_TIMEOUT)
+            try:  # the TLS handshake runs on the request's own thread, not the accept loop
+                request = self.portal.tls().wrap_socket(request, server_side=True)
+            except (OSError, ssl.SSLError):
+                self.shutdown_request(request)
+                return
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+def _handler(portal: Portal):
+    vulns = portal.vulns
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        server_version = "purser-portal"
+        sys_version = ""
+        timeout = READ_TIMEOUT
+
+        def log_message(self, *args):
+            pass
+
+        def _send(self, status: int, body=b"", kind="text/plain; charset=utf-8"):
+            if isinstance(body, (dict, list)):
+                body, kind = json.dumps(body).encode(), "application/json"
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _host_ok(self) -> bool:
+            return "portal_any_host" in vulns or self.headers.get("Host", "") == portal.config["host"]
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._send(403, "Not here.")
+            url = urlparse(self.path)
+            if url.path in FILES:  # the page itself: no data in it, so no session needed
+                name, kind = FILES[url.path]
+                return self._send(200, (ASSETS / name).read_bytes(), kind)
+            if url.path not in GET_VIEWS:
+                return self._send(404, "Not found.")
+            query = parse_qs(url.query)
+            s = portal.session(self.headers.get("Authorization", ""))
+            if s is None and "portal_no_session" in vulns and "person" in query:
+                s = {"peer": query["person"][0], "device": None}
+            if s is None:
+                return self._send(401, {"error": "signed_out"})
+            peer = s["peer"]
+            if "portal_other_persons_view" in vulns and "person" in query:
+                peer = query["person"][0]
+            try:
+                result = portal.view(url.path, peer, s["device"], query)
+            except Denied:
+                result = None
+            if result is None:
+                return self._send(404, {"error": "not_found"})
+            return self._send(200, result)
+
+        def _refuse(self):
+            self.send_response(405)
+            self.send_header("Allow", "GET, POST")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse
+
+        def _same_origin(self) -> bool:
+            if "portal_no_origin_check" in vulns:
+                return True
+            return (self.headers.get("X-Purser-Portal") == "1"
+                    and self.headers.get("Origin") == portal.config["origin"])
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._send(403, "Not here.")
+            path = urlparse(self.path).path
+            if path not in POSTS:
+                return self._refuse()
+            if not self._same_origin():
+                return self._send(403, "Only the portal itself may ask.")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._send(400, "A JSON object, please.")
+            if not 0 <= length <= BODY_LIMIT:
+                return self._send(413, "Too large.")
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+            except (ValueError, UnicodeDecodeError):
+                return self._send(400, "A JSON object, please.")
+            if path == "/api/signin/begin":
+                return self._send(200, portal.begin())
+            if path == "/api/signin/finish":
+                result = portal.finish(body)
+                if result is None:
+                    return self._send(401, {"error": "signin_failed"})
+                return self._send(200, result)
+            portal.sign_out(self.headers.get("Authorization", ""))  # /api/signout
+            return self._send(200, {"signed_out": True})
+
+    return Handler

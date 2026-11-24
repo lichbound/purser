@@ -19,6 +19,9 @@ and survives restarts:
   changes, attaching a peer or receiver, the unfiltered journal, journal
   room, registering keys directly) are refused, and the refusal is
   journaled. `purser.admin` is its command-line client.
+- **The portal** (D33, `purser/portal.py`), when `service.json` has a `portal`
+  entry: a person's own view over HTTPS at a real host name, signed in with a
+  passkey bound to that origin.
 - **One instance per state directory**, by an exclusive lock.
 - **Stops cleanly** on SIGTERM or SIGINT (systemd's stop). In-flight
   effects settle as usual; anything a stop interrupts is resolved by
@@ -48,6 +51,7 @@ import time
 from pathlib import Path
 
 from . import health
+from . import portal as portal_mod
 from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL, admission_limits
 from .broker_server import BrokerServer, STATE_OPS
@@ -59,7 +63,8 @@ from .wire import recv_frame, send_frame
 DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "ack_timeout": 5.0, "smtp_config": None,
             "settle_seconds": 60, "health_seconds": 300, "locker": "tpm",
-            "root_request_caps": None, "limits": None}  # loops: 0 disables; limits: D32-C1 defaults
+            "root_request_caps": None, "limits": None,  # loops: 0 disables; limits: D32-C1 defaults
+            "portal": None}  # D33: the person's HTTPS portal; None: off
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -132,6 +137,7 @@ def load_settings(state: Path, args) -> dict:
         raise ValueError("locker must be tpm or explicitly file for a lab")
     settings["root_request_caps"] = root_limits(settings["root_request_caps"])
     settings["limits"] = admission_limits(settings["limits"])
+    settings["portal"] = portal_mod.settings(settings["portal"])
     return settings
 
 
@@ -139,7 +145,7 @@ class Service:
     def __init__(self, state: Path, settings: dict, vulns=()):
         self.state = state
         self.vulns = set(vulns)
-        broker_vulns = [v for v in vulns if v not in SERVICE_VULNERABILITIES]
+        broker_vulns = [v for v in vulns if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES]
         cert, key = make_certificate(state / "tls")
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -175,6 +181,8 @@ class Service:
                          "error": None}
         self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
         self.operator = self._open_operator_socket()
+        self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES])
+                       if settings.get("portal") else None)
 
     # ---- the operator socket ----
 
@@ -331,7 +339,9 @@ class Service:
                 "root_authority": {"mode": "signed" if self.signed_roots else "interim",
                                    "requests_enabled": self.server.broker.root_requests.caps is not None,
                                    "caps": self.server.broker.root_requests.caps},
-                "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])}}
+                "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])},
+                "portal": ({"origin": self.settings["portal"]["origin"], "port": self.portal.port,
+                            "sessions": len(self.portal.sessions)} if self.portal else None)}
 
     def _has_mail_accounts(self):
         with self.server.broker.lock:
@@ -468,6 +478,10 @@ class Service:
             print(f"purser service: migrated state from schema {schema['from']} to {schema['to']} "
                   f"({', '.join(m['what'] for m in schema['applied'])}); copy saved at {schema['backup']}",
                   flush=True)
+        if self.portal:
+            self.portal.start()
+            print(f"purser service: portal {self.settings['portal']['origin']} on port {self.portal.port}",
+                  flush=True)
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
               f"certificate {self.fingerprint}", flush=True)
         self.start_background()  # settling and health checks, from the first moment
@@ -477,6 +491,8 @@ class Service:
 
     def stop(self) -> None:
         self.stopping.set()
+        if self.portal:
+            self.portal.stop()
         try:
             self.operator.close()
             (self.state / "operator.sock").unlink(missing_ok=True)
