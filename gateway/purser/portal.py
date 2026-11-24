@@ -33,6 +33,10 @@ person's own device's window, until they sign `confirm_device` on an enrolled
 device that shows the same key fingerprint the phone shows; active at once
 under the operator's windows (a first key, or a recovery past its wait).
 
+**Notices** (D33-C2, step 49): a signed-in device may subscribe to Web Push
+(`purser/push.py`); the service then tells it, in fixed generic words, that
+something waits. The service worker at `/sw.js` holds no session.
+
 **Otherwise the portal only reads** (D33(1); deciding comes in step 50):
 what waits for the person, their root grants (never a handle), accounts,
 documents and shares, and devices. Every view is the signed-in person's own;
@@ -67,9 +71,10 @@ FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8"),
          "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
-         "/icon.svg": ("icon.svg", "image/svg+xml")}
+         "/icon.svg": ("icon.svg", "image/svg+xml"),
+         "/sw.js": ("sw.js", "text/javascript; charset=utf-8")}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-       "img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
+       "img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
 SIGNIN_PREFIX = b"purser-portal-signin-v1\n"
 ENROLL_PREFIX = b"purser-portal-enroll-v1\n"
@@ -99,9 +104,10 @@ VULNERABILITIES = frozenset({
 })
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
-             "/api/objects", "/api/devices"}
+             "/api/objects", "/api/devices", "/api/push"}
 POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",
-         "/api/enroll/finish"}
+         "/api/enroll/finish", "/api/push/subscribe", "/api/push/unsubscribe"}
+SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe"}
 
 
 class ConfigError(ValueError):
@@ -112,9 +118,9 @@ def settings(value) -> dict | None:
     """Check the `portal` entry of service.json. None: no portal."""
     if value is None:
         return None
-    if not isinstance(value, dict) or not {"origin", "cert", "key"} <= set(value) <= {
-            "origin", "cert", "key", "listen", "port"}:
-        raise ConfigError("portal: origin, cert and key, and optionally listen and port")
+    optional = {"listen", "port", "push_hosts", "push_ca", "push_interval", "push_contact"}
+    if not isinstance(value, dict) or not {"origin", "cert", "key"} <= set(value) <= {"origin", "cert", "key"} | optional:
+        raise ConfigError(f"portal: origin, cert and key, and optionally {sorted(optional)}")
     origin = value["origin"]
     url = urlparse(origin) if isinstance(origin, str) else None
     if (url is None or url.scheme != "https" or not url.hostname or url.path or url.query
@@ -131,9 +137,22 @@ def settings(value) -> dict | None:
         raise ConfigError("portal listen/port")
     if not all(isinstance(value[k], str) and value[k] for k in ("cert", "key")):
         raise ConfigError("portal cert and key are file paths")
+    hosts = value.get("push_hosts", [])  # a lab's own push service only (D33-C2(5))
+    if not isinstance(hosts, list) or not all(isinstance(h, str) and h and h == h.lower() for h in hosts):
+        raise ConfigError("portal push_hosts: a list of lower-case host names")
+    interval = value.get("push_interval", 5.0)
+    if type(interval) not in (int, float) or not 0 < interval <= 3600:
+        raise ConfigError("portal push_interval: seconds, more than 0")
+    contact = value.get("push_contact", origin)
+    if not isinstance(contact, str) or not contact.startswith(("https://", "mailto:")):
+        raise ConfigError("portal push_contact: an https: or mailto: address")
+    ca = value.get("push_ca")
+    if ca is not None and not (isinstance(ca, str) and ca):
+        raise ConfigError("portal push_ca: a file path")
     return {"origin": origin, "rp_id": url.hostname, "host": url.netloc,
             "cert": str(Path(value["cert"]).expanduser()), "key": str(Path(value["key"]).expanduser()),
-            "listen": listen, "port": port}
+            "listen": listen, "port": port, "push_hosts": hosts, "push_interval": float(interval),
+            "push_contact": contact, "push_ca": str(Path(ca).expanduser()) if ca else None}
 
 
 def _is_address(host: str) -> bool:
@@ -171,6 +190,7 @@ class Portal:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
         self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
+        self.notifier = None  # the push sender, when the service runs one (D33-C2)
         self._lock = threading.Lock()
         self.challenges: dict[str, tuple[bytes, float]] = {}  # id -> (challenge, issued)
         self.sessions: dict[bytes, dict] = {}  # sha256(token) -> session
@@ -363,7 +383,35 @@ class Portal:
             return b.account_changes.mine(peer)
         if path == "/api/objects":
             return b.objects_mine(peer)
+        if path == "/api/push":
+            n = self.notifier
+            return {"available": bool(n and n.available), "key": n.public_key() if n else None,
+                    "subscribed": self.b.push_subscribed(device) if device else False}
         return b.device_list(peer, device)  # /api/devices
+
+    def subscribe(self, s: dict, body: dict) -> tuple[int, dict]:
+        """A signed-in device's push subscription: an allowed endpoint and valid keys (D33-C2)."""
+        from .push import unb64url, valid_p256
+        n = self.notifier
+        if n is None or not n.available:
+            return 409, {"error": "unavailable"}
+        try:
+            endpoint = body["endpoint"]
+            p256dh, auth = unb64url(body["p256dh"]), unb64url(body["auth"])
+        except (KeyError, TypeError, ValueError):
+            return 400, {"error": "malformed"}
+        if not n.allowed(endpoint):
+            return 400, {"error": "endpoint"}
+        if not valid_p256(p256dh) or len(auth) != 16:
+            return 400, {"error": "keys"}
+        try:
+            self.b.push_subscribe(s["peer"], s["device"], endpoint, p256dh, auth)
+        except Denied:
+            return 400, {"error": "refused"}
+        return 200, {"subscribed": True}
+
+    def pending(self, peer: str) -> dict:
+        return self._pending(peer)
 
     def _pending(self, peer: str) -> dict:
         """Everything waiting for this person, by ID; approvals keep their root's handle here only."""
@@ -512,6 +560,11 @@ def _handler(portal: Portal):
                 return self._refuse()
             if not self._same_origin():
                 return self._send(403, "Only the portal itself may ask.")
+            s = None
+            if path in SESSION_POSTS:
+                s = portal.session(self.headers.get("Authorization", ""))
+                if s is None:
+                    return self._send(401, {"error": "signed_out"})
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -530,6 +583,10 @@ def _handler(portal: Portal):
                 return self._send(200, portal.begin("enroll"))
             if path == "/api/enroll/finish":
                 return self._send(*portal.enroll(body))
+            if path == "/api/push/subscribe":
+                return self._send(*portal.subscribe(s, body))
+            if path == "/api/push/unsubscribe":
+                return self._send(200, {"unsubscribed": portal.b.push_unsubscribe(s["peer"], s["device"])})
             if path == "/api/signin/finish":
                 result = portal.finish(body)
                 if result is None:

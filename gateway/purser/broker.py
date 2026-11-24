@@ -52,6 +52,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import urlparse
 
 from . import display, http_tool, mail
 from .remote import PEER_NAME, approval_message, person_message, verify_signature
@@ -913,6 +914,60 @@ class Broker:
                     self.journal.record("portal", peer=d["peer"], event="signin", device=d["device"])
                 return d["peer"], d["device"]
         return None
+
+    # ---- Web Push subscriptions (D33-C2): one per device, ending with it ----
+
+    @_locked
+    def push_subscribe(self, peer: str, did: str, endpoint: str, p256dh: bytes, auth: bytes) -> None:
+        """A signed-in device's push subscription (the portal checked the endpoint and keys)."""
+        d = self._device(did)
+        if d is None or d["peer"] != peer or not self._device_active(d):
+            self._deny("denied", "unknown_device", peer=peer, op="push.subscribe")
+        host = urlparse(endpoint).hostname
+        with self._tx():
+            self.db.execute("INSERT OR REPLACE INTO push_subscriptions VALUES (?, ?, ?, ?, ?, ?)",
+                            (did, peer, endpoint, p256dh, auth, self.clock.now()))
+            self.journal.record("push", peer=peer, device=did, event="subscribed", host=host)
+
+    @_locked
+    def push_unsubscribe(self, peer: str, did: str) -> bool:
+        with self._tx():
+            gone = self.db.execute("DELETE FROM push_subscriptions WHERE device = ? AND peer = ?",
+                                   (did, peer)).rowcount
+            if gone:
+                self.journal.record("push", peer=peer, device=did, event="unsubscribed")
+        return bool(gone)
+
+    @_locked
+    def push_subscribed(self, did: str) -> bool:
+        return self.db.execute("SELECT 1 FROM push_subscriptions WHERE device = ?", (did,)).fetchone() is not None
+
+    @_locked
+    def push_drop(self, did: str, endpoint: str, why: str) -> None:
+        """End a subscription the push service no longer knows, or whose device has ended."""
+        with self._tx():
+            gone = self.db.execute("DELETE FROM push_subscriptions WHERE device = ? AND endpoint = ?",
+                                   (did, endpoint)).rowcount
+            if gone:
+                self.journal.record("push", device=did, event="dropped", why=why)
+
+    @_locked
+    def push_subscriptions(self, *, drop_inactive: bool = True) -> list[dict]:
+        """Subscriptions to send to. Those whose device is no longer active end here."""
+        rows = self.db.execute("SELECT device, peer, endpoint, p256dh, auth FROM push_subscriptions "
+                               "ORDER BY created_at, device").fetchall()
+        out = []
+        for did, peer, endpoint, p256dh, auth in rows:
+            d = self._device(did)
+            live = d is not None and d["peer"] == peer and self._device_active(d) and self._is_person(peer)
+            if not live and drop_inactive:
+                with self._tx():
+                    self.db.execute("DELETE FROM push_subscriptions WHERE device = ?", (did,))
+                    self.journal.record("push", peer=peer, device=did, event="dropped",
+                                        why="device no longer active")
+                continue
+            out.append({"device": did, "peer": peer, "endpoint": endpoint, "p256dh": p256dh, "auth": auth})
+        return out
 
     @_locked
     def portal_device_live(self, peer: str, did: str) -> bool:

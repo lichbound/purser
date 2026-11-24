@@ -233,7 +233,46 @@ async function renderDevices(el) {
   const warn = recoveries.map((r) => h("div", { class: "card" },
     h("h3", {}, `Recovery ${r.recovery} is waiting`),
     h("div", { class: "meta" }, `Someone asked the operator to add a device for you. Ready in ${ago(r.ready_in)}. Cancel it from your device helper if it wasn't you.`)));
-  el.replaceChildren(...warn, ...cards);
+  el.replaceChildren(await pushPanel(), ...warn, ...cards);
+}
+
+// ---- notices on this device (D33-C2) ----
+
+async function pushPanel() {
+  const box = h("div", { class: "card" }, h("h3", {}, "Notices on this device"));
+  const status = h("p", { class: "meta" });
+  box.append(status);
+  const info = await get("/api/push").catch(() => null);
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  if (!info || !info.available) { status.textContent = "Notices aren't available on this gateway."; return box; }
+  if (!supported) {
+    status.textContent = "This browser can't receive notices here. On an iPhone, add Purser to your Home Screen "
+      + "(Share, then Add to Home Screen), open it from there, and try again.";
+    return box;
+  }
+  status.textContent = info.subscribed
+    ? "On. You'll be told when something is waiting, never what it is."
+    : "Off. Turn on to be told when something is waiting.";
+  const button = h("button", { class: "btn", type: "button" }, info.subscribed ? "Turn off" : "Turn on");
+  button.addEventListener("click", async () => {
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      if (info.subscribed) {
+        const existing = await reg.pushManager.getSubscription();
+        if (existing) await existing.unsubscribe();
+        await post("/api/push/unsubscribe");
+      } else {
+        if (await Notification.requestPermission() !== "granted") { status.textContent = "Notices weren't allowed."; return; }
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64url(info.key) });
+        const keys = sub.toJSON().keys || {};
+        const r = await post("/api/push/subscribe", { endpoint: sub.endpoint, p256dh: keys.p256dh, auth: keys.auth });
+        if (!r.ok) { await sub.unsubscribe(); status.textContent = "The gateway didn't accept this device's push service."; return; }
+      }
+      show("devices");
+    } catch { status.textContent = "That didn't work."; }
+  });
+  box.append(button);
+  return box;
 }
 
 const RENDER = { pending: renderPending, grants: renderGrants, accounts: renderAccounts,

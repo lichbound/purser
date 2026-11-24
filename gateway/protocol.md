@@ -1009,12 +1009,49 @@ view over HTTPS (step 47; read-only until step 50):
   - The page calls `navigator.credentials.create` with ES256, `residentKey: "required"`, `userVerification: "required"` and `attestation: "none"`, and shows the new key's fingerprint, computed from `getPublicKey()` on the device itself.
   - `POST /api/enroll/finish {"id", "code", "credential_id", "client_data_json", "authenticator_data", "label"?}` (base64url; `authenticator_data` from `getAuthenticatorData()`). The gateway checks the creation: `webauthn.create`, the challenge, the origin, not cross-origin, the relying party hash, user present and verified, an attached credential whose ID is `credential_id`, and an ES256 P-256 key; no attestation. A label is collapsed to single spaces and must be at most 40 printable characters. Only then is the code used up. Answers: `200 {"person", "device", "status", "fingerprint"}`, or `400` with `{"error"}`: `malformed`, `label`, `passkey` (the code is kept), `code` (no window, expired, wrong, or used; five wrong codes close the window), or `refused` (what opened the window has ended, such as a revoked device).
   - The device is enrolled for the portal's relying party and origin, with no session key. Under a person's own device's window it is `pending` until `confirm_device`.
-- `status` gains `"portal": {"origin", "port", "sessions"}`, or `null` with no portal.
+- **Notices** (D33-C2, step 49), Web Push to signed-in devices:
+  - `GET /api/push` gives `{"available", "key", "subscribed"}`: whether the gateway can send
+    (its VAPID key, kept in the Locker as `push:vapid`, can be read), that key as base64url
+    (uncompressed P-256, the browser's `applicationServerKey`), and whether this session's
+    device is subscribed.
+  - `POST /api/push/subscribe {"endpoint", "p256dh", "auth"}` (a session is needed; keys
+    base64url) stores one subscription for the session's device, replacing any earlier one.
+    `endpoint` must be `https://` to a known push service: `push.apple.com`,
+    `fcm.googleapis.com`, `updates.push.services.mozilla.com` or `notify.windows.com`, or a
+    subdomain of one, on port 443, with no user, fragment or IP address. `p256dh` must be an
+    uncompressed P-256 point and `auth` 16 bytes. Answers: `200 {"subscribed": true}`, `400
+    {"error"}` with `malformed`, `endpoint`, `keys` or `refused` (the device isn't active), or
+    `409 {"error": "unavailable"}`. Journaled: `{"kind": "push", "event": "subscribed", "peer",
+    "device", "host"}`, never the endpoint.
+  - `POST /api/push/unsubscribe {}` gives `{"unsubscribed": bool}` and journals `unsubscribed`.
+  - **Sending:** every `push_interval` seconds (default 5) the service looks at what waits for
+    each subscribed person: approvals under their live roots, undecided root requests, account
+    changes, and recoveries. A device gets **"waiting"** when an item it hasn't been told of
+    appears, at most once every 120 s and never twice for the same items. It gets **"recovery"**
+    when a recovery starts, then every 6 hours while one waits. After a restart, anything still
+    waiting is notified once. The message is `{"title": "Purser", "body", "kind"}` with the
+    body `Something is waiting for you.` or `A recovery is waiting. Open Purser.`, padded with
+    spaces to 160 bytes, as one aes128gcm record (RFC 8291, record size 4096). Headers:
+    `Content-Encoding: aes128gcm`, `TTL: 86400`, `Urgency: normal` or `high` (recovery), and
+    `Authorization: vapid t=<JWT>, k=<key>` (RFC 8292; ES256; `aud` is the endpoint's origin,
+    `exp` 12 hours, `sub` the `push_contact`, by default the portal origin).
+  - **Answers:** 2xx counts as sent. 404 or 410 ends the subscription (journaled `dropped`). 5xx,
+    429, a timeout or a refused connection is tried 3 times in all, with backoff, then counted
+    as failed. Any other answer, including a redirect, is a failure that isn't retried or
+    followed. No answer changes authority.
+  - A subscription whose device is no longer active (revoked, retired, discarded, or the person
+    gone) ends at the next pass (journaled `dropped`) and is never sent to.
+  - The service worker `/sw.js` (scope `/`, allowed by `worker-src 'self'`) shows the notice and
+    opens the portal; it holds no session.
+  - Lab settings in `portal`: `push_hosts` (more host names, any port), `push_ca` (a CA file
+    for them), `push_interval`, `push_contact` (`https:` or `mailto:`).
+- `status` gains `"portal": {"origin", "port", "sessions", "push": {"available", "sent", "failed",
+  "dropped", "subscriptions"}}`, or `null` with no portal.
 
 Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
 `portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
 `portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
-`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`.
+`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

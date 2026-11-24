@@ -10,10 +10,10 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Decisions (2026-11-24):** [D33](docs/decisions.md#d33), the Purser portal (phone-reachable person view over Tailscale, QR enrollment, Web Push, operator localhost-only, a portal-bound passkey per device). [D33-C1](docs/decisions.md#d33-c1): step 48's choices (10-minute single-use window, pending until confirmed by fingerprint, checked creation, no migration, own QR encoder). Tracked as W10 in [STATUS.md](STATUS.md).
-> - **Source state (2026-11-24):** [step 47](gateway/reports/gateway-47-portal.md) added the portal listener, passkey sign-in and read-only views. [Step 48](gateway/reports/gateway-48-phone-enrollment.md) adds phone enrollment: the helper's `pair` shows a QR link; the phone's passkey is checked and added as pending; `confirm_device` on an enrolled device activates it. This also applies to wire pairing under a device's window, so D20 device-to-device pairing now needs that confirmation. No schema migration (schema **12**, protocol 1).
-> - **Test environment:** `zbar-tools` is now installed in WSL for the QR decode tests (without it they skip).
-> - **Next:** step 49, Web Push notices (sub-choices to Matt first), then 50 (deciding from the phone) and 51 (operator tab). The hardware session (W02), and phone/Tailscale checks for W10, remain, as does an independent review (W01).
+> - **Decisions (2026-11-24):** [D33](docs/decisions.md#d33), the Purser portal. [D33-C1](docs/decisions.md#d33-c1), step 48's phone enrollment. [D33-C2](docs/decisions.md#d33-c2), step 49's Web Push notices (two fixed encrypted texts, known push hosts only, rate limits, subscriptions ending with their device, VAPID key in the Locker). Tracked as W10 in [STATUS.md](STATUS.md).
+> - **Source state (2026-11-24):** [step 47](gateway/reports/gateway-47-portal.md) added the portal and passkey sign-in. [Step 48](gateway/reports/gateway-48-phone-enrollment.md) added phone enrollment by QR, pending until confirmed. [Step 49](gateway/reports/gateway-49-push-notices.md) adds Web Push notices to subscribed devices (`purser/push.py`, `/sw.js`, migration 13). Schema **13**, wire protocol 1.
+> - **Test environment:** `zbar-tools` is installed in WSL for the QR decode tests.
+> - **Next:** step 50, deciding and acting from the phone (sub-choices to Matt first), then 51 (operator tab). Then the phone, Tailscale, Apple and Google checks for W10, the hardware session (W02), and an independent review (W01). Matt has a domain available if internet-facing tests are ever wanted; that would amend D33(2).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

@@ -52,6 +52,7 @@ from pathlib import Path
 
 from . import health
 from . import portal as portal_mod
+from . import push as push_mod
 from . import operator_views as views
 from .broker import FEATURES, INVITE_TTL, admission_limits
 from .broker_server import BrokerServer, STATE_OPS
@@ -145,7 +146,8 @@ class Service:
     def __init__(self, state: Path, settings: dict, vulns=()):
         self.state = state
         self.vulns = set(vulns)
-        broker_vulns = [v for v in vulns if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES]
+        broker_vulns = [v for v in vulns
+                        if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES | push_mod.VULNERABILITIES]
         cert, key = make_certificate(state / "tls")
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -184,8 +186,14 @@ class Service:
         self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES],
                                          pairing=self.server.take_pairing)
                        if settings.get("portal") else None)
+        self.notifier = None
         if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)
             self.server.portal_origin = settings["portal"]["origin"]
+            p = settings["portal"]
+            self.notifier = push_mod.Notifier(b, self.portal, p["push_contact"], extra_hosts=p["push_hosts"],
+                                              cafile=p["push_ca"],
+                                              vulns=[v for v in vulns if v in push_mod.VULNERABILITIES])
+            self.portal.notifier = self.notifier
 
     # ---- the operator socket ----
 
@@ -344,7 +352,14 @@ class Service:
                                    "caps": self.server.broker.root_requests.caps},
                 "settling": dict(self.settling), "health": {**self.health, "tools": dict(self.health["tools"])},
                 "portal": ({"origin": self.settings["portal"]["origin"], "port": self.portal.port,
-                            "sessions": len(self.portal.sessions)} if self.portal else None)}
+                            "sessions": len(self.portal.sessions),
+                            "push": {"available": self.notifier.available, **self.notifier.stats,
+                                     "subscriptions": self._push_count()}} if self.portal else None)}
+
+    def _push_count(self) -> int:
+        b = self.server.broker
+        with b.lock:
+            return b.db.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
 
     def _has_mail_accounts(self):
         with self.server.broker.lock:
@@ -483,6 +498,7 @@ class Service:
                   flush=True)
         if self.portal:
             self.portal.start()
+            self.notifier.start(self.settings["portal"]["push_interval"])
             print(f"purser service: portal {self.settings['portal']['origin']} on port {self.portal.port}",
                   flush=True)
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
@@ -495,6 +511,7 @@ class Service:
     def stop(self) -> None:
         self.stopping.set()
         if self.portal:
+            self.notifier.stop()
             self.portal.stop()
         try:
             self.operator.close()

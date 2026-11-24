@@ -216,6 +216,12 @@ def _mounts(db: sqlite3.Connection) -> None:
                "rel TEXT NOT NULL, sha256 TEXT NOT NULL)")
 
 
+def _push_subscriptions(db: sqlite3.Connection) -> None:
+    """13: one Web Push subscription per device (D33-C2, step 49)."""
+    db.execute("CREATE TABLE IF NOT EXISTS push_subscriptions(device TEXT PRIMARY KEY, peer TEXT NOT NULL, "
+               "endpoint TEXT NOT NULL, p256dh BLOB NOT NULL, auth BLOB NOT NULL, created_at REAL NOT NULL)")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -230,6 +236,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (10, "per-grant read budgets (D32-C1, step 43)", _read_budgets),
     (11, "typed operations and spend pools (D32-C2, step 44)", _typed_operations),
     (12, "mapped directories (D32-C3, step 45)", _mounts),
+    (13, "Web Push subscriptions (D33-C2, step 49)", _push_subscriptions),
 ]
 LATEST = MIGRATIONS[-1][0]
 
