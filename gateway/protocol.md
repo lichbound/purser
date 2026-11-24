@@ -924,12 +924,13 @@ Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the so
 **The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
 - **Signing in:** the link printed at start is `http://localhost:PORT/#token=T`. The fragment is never sent to a server; the page keeps `T` in `sessionStorage` and sends `Authorization: Bearer T` with every `/api/...` request, or the answer is `401`. The page itself (`/`, `/app.js`, `/style.css`) holds no data and needs no token. **No cookie is used**, because cookies are scoped to a host name, not a port (step 32).
 - **Host:** must be `localhost`, `127.0.0.1`, or `[::1]` with the pane's port, or the answer is `403`.
-- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals`, `/api/agents` and `/api/accounts` return the views, and `/api/journal?after=N` the journal.
+- **Paths:** `GET /`, `/app.js` and `/style.css` serve the page. `/api/status`, `/api/grants`, `/api/effects`, `/api/approvals`, `/api/agents`, `/api/accounts`, `/api/devices` and `/api/portal` return the views (the last two from `view.devices` and `view.portal`, D33-C4), and `/api/journal?after=N` the journal.
 - **Actions (phase 3):** `POST /api/act/<action>` with a JSON object body (up to 4 KiB). It needs the token header, `Origin: http://<the Host>`, and `X-Purser-Pane: act`; otherwise `401` or `403`. Bad input is `400`, and an operator socket refusal is `409`.
   - `settle {}` gives `{"settled": [records]}`;
   - `pair {"person"}` gives the `pair.open` result;
   - `stop {"grant": id or "all", "confirm": "stop"}` gives `{"revoked": [ids]}`, active root grants only;
-  - `revoke_session {"peer", "confirm": peer}` gives `{"revoked_session"}`.
+  - `revoke_session {"peer", "confirm": peer}` gives `{"revoked_session"}`;
+  - `portal_signout {"person"?, "confirm": "sign out"}` gives `{"signed_out": n}`: ends every portal session, or one person's (D33-C4). It ends sessions only; people sign in again with their passkeys.
 
   Any other method or path gets `405`.
 - **Headers:** every response has `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and a Content Security Policy allowing only the pane's own script and style.
@@ -940,7 +941,14 @@ as decimal strings, recursively, including journal budgets. The operator socket
 retains JSON integers and the budget arithmetic remains SQLite/Python integers.
 
 Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
-`pane_no_origin_check`, `pane_account_mutation`, `pane_rounded_budgets`.
+`pane_no_origin_check`, `pane_account_mutation`, `pane_rounded_budgets`, `pane_signout_unconfirmed`.
+
+**Beside the portal (D33-C4, step 51)**, operator-socket operations:
+- `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
+- `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.
+- `portal.signout {"person"?}` gives `{"signed_out": n}` and journals `{"kind": "operator", "action": "portal.signout", "person", "ended"}`. Without a portal it fails.
+
+Service vulnerable controls for these views (tests only): `pane_shows_session_tokens`, `pane_shows_push_endpoints`, `pane_shows_device_keys`.
 
 ## The portal (service mode, D33)
 

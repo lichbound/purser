@@ -374,6 +374,23 @@ class Portal:
             return None
         return s
 
+    def sessions_view(self, with_hashes: bool = False) -> list[dict]:
+        """Live sessions for the operator (D33-C4): who and which device, never a token or its hash."""
+        now = self.now()
+        with self._lock:
+            self._expire()
+            return [{"person": s["peer"], "device": s["device"], "signed_in_for": round(now - s["started"], 1),
+                     "idle": round(now - s["used"], 1), **({"token_sha256": k.hex()} if with_hashes else {})}
+                    for k, s in self.sessions.items()]
+
+    def sign_out_all(self, person: str | None = None) -> int:
+        """The operator's stop (D33-C4): end every session, or one person's. Returns how many."""
+        with self._lock:
+            doomed = [k for k, s in self.sessions.items() if person is None or s["peer"] == person]
+            for k in doomed:
+                del self.sessions[k]
+        return len(doomed)
+
     def sign_out(self, header: str) -> None:
         _, _, token = header.partition(" ")
         with self._lock:

@@ -143,6 +143,26 @@ def agents(b) -> dict:
             "recoveries": recoveries}
 
 
+def devices(b, vulns=()) -> dict:
+    """Every person's devices and their status (D33-C4). Never a key or a credential ID."""
+    out = []
+    for row in b.db.execute("SELECT device, peer, kind, status, added_by, added_at, credential_id, key, rp_id "
+                            "FROM devices ORDER BY rowid").fetchall():
+        did, peer, kind, status, added_by, added_at, credential_id, key, rp_id = row
+        d = b._device(did)
+        shown = status
+        if status == "pending" and b._pending_device(peer, did) is None:
+            shown = "expired"
+        elif status == "active" and not b._device_active(d):
+            shown = "revoked"
+        entry = {"device": did, "person": peer, "kind": kind, "status": shown, "added_by": added_by,
+                 "where": "portal" if rp_id not in (None, "localhost") else "helper"}
+        if "pane_shows_device_keys" in vulns:
+            entry.update(credential_id=credential_id, key=key.hex() if key else None)
+        out.append(entry)
+    return {"devices": out}
+
+
 def summary(b) -> dict:
     """Counts for the health pane."""
     held = b.db.execute("SELECT COUNT(*) FROM sends WHERE status IN ('intent', 'uncertain')").fetchone()[0]

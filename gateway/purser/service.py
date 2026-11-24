@@ -49,6 +49,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import health
 from . import portal as portal_mod
@@ -75,7 +76,8 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "root.issue", "root.list", "root.invite", "root.revoke",
                 "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
                 "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
-                "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents"}
+                "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
+                "view.portal", "view.devices", "portal.signout"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -91,6 +93,9 @@ SERVICE_VULNERABILITIES = frozenset({
     "operator_unsigned_person_accounts",  # person credential changes apply without an owner's signature
     "health_unlocked_config",  # health builds a mail receiver and decrypts outside the broker lock
     "health_uncaught_errors",  # one failing account check ends the background health loop
+    "pane_shows_session_tokens",  # the portal view includes each session's token hash (D33-C4)
+    "pane_shows_push_endpoints",  # the notices view includes each subscription's full endpoint
+    "pane_shows_device_keys",  # the devices view includes keys and credential IDs
 })
 
 
@@ -285,6 +290,21 @@ class Service:
             if op == "account.import-mail":
                 return b.account_import_mail(**args)
             return getattr(b, op.replace(".", "_"))(**args)
+        if op == "view.portal":
+            return self._portal_view()
+        if op == "view.devices":
+            with b.lock:
+                return views.devices(b, self.vulns)
+        if op == "portal.signout":
+            person = args.get("person")
+            if person is not None and not isinstance(person, str):
+                raise ValueError("person: a name, or none for everyone")
+            if self.portal is None:
+                raise ValueError("no portal is configured")
+            ended = self.portal.sign_out_all(person)
+            with b.lock:
+                b.journal.record("operator", action=op, person=person, ended=ended)
+            return {"signed_out": ended}
         if op == "view.journal":
             with b.lock:
                 return views.journal_since(b, args.get("after", 0), args.get("limit", 200))
@@ -355,6 +375,23 @@ class Service:
                             "sessions": len(self.portal.sessions),
                             "push": {"available": self.notifier.available, **self.notifier.stats,
                                      "subscriptions": self._push_count()}} if self.portal else None)}
+
+    def _portal_view(self) -> dict:
+        """What the operator may see of the portal (D33-C4): never a token, its hash, or an endpoint."""
+        if self.portal is None:
+            return {"portal": None}
+        sessions = self.portal.sessions_view(with_hashes="pane_shows_session_tokens" in self.vulns)
+        b = self.server.broker
+        with b.lock:
+            rows = b.db.execute("SELECT device, peer, endpoint, created_at FROM push_subscriptions "
+                                "ORDER BY created_at, device").fetchall()
+        subscriptions = [{"device": did, "person": peer, "host": urlparse(endpoint).hostname,
+                          **({"endpoint": endpoint} if "pane_shows_push_endpoints" in self.vulns else {})}
+                         for did, peer, endpoint, _ in rows]
+        return {"portal": {"origin": self.settings["portal"]["origin"], "port": self.portal.port,
+                           "sessions": sessions,
+                           "push": {"available": self.notifier.available, **self.notifier.stats,
+                                    "subscriptions": subscriptions}}}
 
     def _push_count(self) -> int:
         b = self.server.broker

@@ -178,3 +178,9 @@ td.mono, .mono { font: 12.5px var(--mono); }
   .feed li { grid-template-columns: 1fr; gap: 2px; }
   table { font-size: 12.5px; }
 }
+
+/* The portal's look (D33-C4): the same palette, rounder cards and buttons, the same brand. */
+table, .feed, .grant, .notice { border-radius: 14px; }
+.btn { border-radius: 10px; padding: 6px 13px; }
+.form input { border-radius: 10px; }
+.panel a { color: var(--accent); }

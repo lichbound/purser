@@ -14,9 +14,12 @@ is localhost, so another site can't reach it by rebinding a name to
 127.0.0.1. Its data comes from the operator socket's `view.*` operations,
 the same records the tests check.
 
-**It may only stop or observe** (D28, decision 4). Its four actions are
+**It may only stop or observe** (D28, decision 4). Its five actions are
 POSTs to `/api/act/<action>`: settle now, open pairing, emergency stop (a
-typed "stop"), and revoke a session (the agent's name typed). Each needs
+typed "stop"), revoke a session (the agent's name typed), and sign everyone,
+or one person, out of the portal (a typed "sign out"; D33-C4). Beside the
+portal (D33-C4) it also shows the portal's sessions and notices and every
+person's devices, and links to the portal, which never links back. Each needs
 the token, a localhost Host, an Origin naming the pane itself, and the
 header `X-Purser-Pane: act`, which a form on another site can't send. None
 can start an effect or touch a credential; the service journals each as
@@ -41,7 +44,8 @@ from .admin import AdminError, request
 
 ASSETS = Path(__file__).resolve().parent / "pane_assets"
 API = {"/api/status": "status", "/api/grants": "view.grants", "/api/effects": "view.effects",
-       "/api/approvals": "view.approvals", "/api/agents": "view.agents", "/api/accounts": "view.accounts"}
+       "/api/approvals": "view.approvals", "/api/agents": "view.agents", "/api/accounts": "view.accounts",
+       "/api/portal": "view.portal", "/api/devices": "view.devices"}
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
          "/style.css": ("style.css", "text/css; charset=utf-8")}
@@ -55,8 +59,9 @@ VULNERABILITIES = frozenset({
     "pane_no_origin_check",  # an action is taken without checking its Origin or header (CSRF)
     "pane_account_mutation",  # expose an account mutation outside the CLI (D30 control)
     "pane_rounded_budgets",  # send integers beyond JavaScript's exact range as numbers
+    "pane_signout_unconfirmed",  # signing people out of the portal needs no typed confirmation (D33-C4)
 })
-ACTIONS = {"settle", "pair", "stop", "revoke_session"}
+ACTIONS = {"settle", "pair", "stop", "revoke_session", "portal_signout"}
 BODY_LIMIT = 4096
 
 
@@ -182,6 +187,13 @@ def act(state: Path, action: str, body: dict, vulns=()) -> dict:
         if not isinstance(name, str) or body.get("confirm") != name:
             raise ValueError("type the account name to confirm")
         return request(state, "account.revoke", name=name)
+    if action == "portal_signout":  # a stop: ends portal sessions, starts nothing (D33-C4)
+        person = body.get("person")
+        if person is not None and (not isinstance(person, str) or not person):
+            raise ValueError("name a person, or none for everyone")
+        if body.get("confirm") != "sign out" and "pane_signout_unconfirmed" not in vulns:
+            raise ValueError('type "sign out" to confirm')
+        return request(state, "portal.signout", **({"person": person} if person else {}))
     if action == "pair":
         person = body.get("person")
         if not isinstance(person, str) or not person:

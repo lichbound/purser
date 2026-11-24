@@ -326,7 +326,62 @@ async function renderAccounts() {
     ])));
 }
 
-const RENDER = { accounts: renderAccounts, grants: renderGrants, effects: renderEffects, approvals: renderApprovals, agents: renderAgents };
+// ---- beside the portal (D33-C4) ----
+
+async function renderDevices() {
+  const { devices } = await get("/api/devices");
+  const panel = document.getElementById("devices");
+  panel.replaceChildren(h("h2", {}, "People's devices"),
+    h("p", {}, "Added and removed by each person on their own devices. Pending ones wait for the person to confirm them."),
+    devices.length ? table(["Device", "Person", "Kind", "Where", "Status", "Added by"], devices.map((d) => [
+      h("span", { class: "mono" }, d.device), d.person, d.kind, d.where, badge(d.status), d.added_by]))
+      : h("p", { class: "empty" }, "No devices yet."));
+}
+
+async function signOut(person) {
+  const who = person ? `${person}'s portal sessions` : "every portal session";
+  const typed = window.prompt(`End ${who}. They can sign in again with their passkeys.
+Type sign out to confirm.`);
+  if (typed === null) return;
+  const r = await run("Sign out", "portal_signout", { ...(person ? { person } : {}), confirm: typed.trim() });
+  if (r) notice(`Ended ${r.signed_out} portal session${r.signed_out === 1 ? "" : "s"}.`);
+}
+
+async function renderPortal() {
+  const { portal } = await get("/api/portal");
+  const panel = document.getElementById("portal");
+  if (!portal) {
+    panel.replaceChildren(h("h2", {}, "Portal"), h("p", { class: "empty" }, "No portal is configured (service.json, portal)."));
+    return;
+  }
+  const link = h("a", { href: portal.origin, target: "_blank", rel: "noopener noreferrer" }, portal.origin);
+  const push = portal.push;
+  panel.replaceChildren(
+    h("h2", {}, "Portal"),
+    h("p", {}, "People sign in at ", link, " with their own passkeys. Operator controls are only here, never there."),
+    h("h2", {}, `Signed in (${portal.sessions.length})`),
+    portal.sessions.length ? table(["Person", "Device", "Signed in for", "Idle", ""], portal.sessions.map((s) => [
+      s.person, h("span", { class: "mono" }, s.device), ago(s.signed_in_for), ago(s.idle),
+      h("button", { class: "btn danger" }, "Sign out")]))
+      : h("p", { class: "empty" }, "No one is signed in."),
+    portal.sessions.length ? h("div", { class: "actions" },
+      h("button", { class: "btn danger", id: "signout-all" }, "Sign everyone out")) : "",
+    h("h2", {}, "Notices"),
+    h("p", {}, push.available ? `Sent ${push.sent}, failed ${push.failed}, dropped ${push.dropped}.`
+      : "Unavailable: the Locker can't provide the signing key."),
+    push.subscriptions.length ? table(["Person", "Device", "Push service"], push.subscriptions.map((s) => [
+      s.person, h("span", { class: "mono" }, s.device), s.host]))
+      : h("p", { class: "empty" }, "No device has notices on."));
+  const rows = panel.querySelectorAll("tbody")[0];
+  if (rows && portal.sessions.length) {
+    [...rows.querySelectorAll("button")].forEach((b, i) => b.addEventListener("click", () => signOut(portal.sessions[i].person)));
+  }
+  const all = document.getElementById("signout-all");
+  if (all) all.addEventListener("click", () => signOut(null));
+}
+
+const RENDER = { accounts: renderAccounts, grants: renderGrants, effects: renderEffects, approvals: renderApprovals,
+                 agents: renderAgents, devices: renderDevices, portal: renderPortal };
 
 async function tick() {
   if (!TOKEN) signedOut();
