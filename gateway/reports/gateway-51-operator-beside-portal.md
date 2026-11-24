@@ -56,6 +56,6 @@ New vulnerable builds:
 
 - **The pane and the portal are separate pages, not one** (D33-C4(1)). That keeps D28's operator
   boundary physically apart.
-- **Signing out isn't revocation.** A person signed out can sign straight back in. To stop a
-  device, the person removes it, or the operator revokes all of a person's keys from the CLI
-  (`revoke_human_key`), as before.
+- **Signing out isn't revocation.** A person signed out can sign straight back in. Only the person
+  removes a device, from one of their enrolled devices (D20). The operator's stops remain revoking
+  root grants and agent sessions; in service mode `human.revoke` is a test-only operation.
