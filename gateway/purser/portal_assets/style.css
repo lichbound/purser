@@ -76,3 +76,10 @@ pre.display {
 }
 .fingerprint { font: 600 24px/1.3 var(--mono); letter-spacing: 1px; margin: 12px 0; }
 .error.warn { color: var(--warn); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.buttons .btn.primary { width: auto; flex: 1; }
+.btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.btn.danger { color: var(--bad); border-color: var(--bad); }
+.card .btn { margin-top: 10px; margin-right: 8px; }
+.outcome { font-weight: 600; min-height: 1.4em; }
+.outcome.bad { color: var(--bad); }

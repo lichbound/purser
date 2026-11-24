@@ -93,6 +93,7 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "enroll_without_existing_device",  # a phone added under a device's window is active without confirmation (D33-C1)
     "pending_device_signs",  # a pending device counts as active: it signs in, approves and acts
     "enroll_code_reuse",  # a pairing code works again after it was redeemed
+    "portal_stop_widens",  # "stop everything" also revokes roots its signed text didn't list (D33-C3)
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
     "invite_reusable",    # an invitation's code works again after it was redeemed
@@ -178,7 +179,7 @@ INVITE_MAX = 3600.0  # and at most
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
 # revoke_device, and a recovery ID for cancel_recovery.
 PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root",
-                  "share_object", "revoke_share", "confirm_device"}
+                  "share_object", "revoke_share", "confirm_device", "revoke_all_roots"}
 
 
 def key_fingerprint(key: bytes) -> str:
@@ -726,6 +727,11 @@ class Broker:
             row = self.db.execute("SELECT holder,parent,revoked FROM grants WHERE gid=?", (target,)).fetchone()
             if row is None or row[0] != peer or row[1] is not None or row[2]:
                 self._deny("denied", "unknown_root", peer=peer, op=op)
+        if action == "revoke_all_roots":
+            listed = self._roots_listed(target)
+            live = {g["grant"] for g in self._live_roots(peer)}
+            if not listed or not set(listed) <= live:
+                self._deny("denied", "unknown_root", peer=peer, op=op)
         if action == "share_object":
             self.objects.check_share_target(peer, target, op)
         if action == "revoke_share":
@@ -750,7 +756,38 @@ class Broker:
         if action == "confirm_device" and self._pending_device(peer, target) is None:
             self._deny("denied", "unknown_device", peer=peer, op=op)
 
+    def _live_roots(self, peer: str) -> list[dict]:
+        out = []
+        for row in self.db.execute("SELECT * FROM grants WHERE holder = ? AND parent IS NULL ORDER BY rowid",
+                                   (peer,)).fetchall():
+            g = Grant.from_row(row)
+            if self._lost_authority(g) is None:
+                out.append({"grant": g.gid, **g.bounds()})
+        return out
+
+    @staticmethod
+    def _roots_listed(target) -> list[str] | None:
+        """`revoke_all_roots`'s target: the exact, sorted list of root grant IDs it names."""
+        try:
+            listed = json.loads(target)
+        except (TypeError, ValueError):
+            return None
+        if (not isinstance(listed, list) or not all(isinstance(g, str) for g in listed)
+                or listed != sorted(set(listed)) or target != json.dumps(listed, separators=(",", ":"))):
+            return None
+        return listed
+
+    @_locked
+    def all_roots_target(self, peer: str) -> str:
+        """The target naming every live root grant a person holds, for `revoke_all_roots`."""
+        return json.dumps(sorted(g["grant"] for g in self._live_roots(peer)), separators=(",", ":"))
+
     def _action_display(self, peer: str, action: str, target: str) -> str:
+        if action == "revoke_all_roots":
+            listed = self._roots_listed(target)
+            return (f"Stop everything for {peer}: revoke these {len(listed)} root grants and every delegate under them?\n"
+                    + "".join(f"  {gid}\n" for gid in listed)
+                    + "Only these are revoked. Held effects remain held.")
         if action == "revoke_root":
             return f"Revoke root grant {target} for {peer}? Every delegate loses its authority. Held effects remain held."
         if action == "share_object":
@@ -763,8 +800,10 @@ class Broker:
             return f"Replace the key on this device for {peer}?"
         if action == "revoke_device":
             d = self._device(target)
+            last = [x["device"] for x in self._devices(peer)] == [target]
             return (f"Remove device {target} ({d['kind']}, added by {d['added_by']}) from {peer}? "
-                    "Approvals it gave that haven't been used yet are voided.")
+                    "Approvals it gave that haven't been used yet are voided."
+                    + (" This is your last device. Adding another will need recovery (72 hours)." if last else ""))
         if action == "confirm_device":
             d = self._device(target)
             label = self._labels.get(target)
@@ -817,6 +856,14 @@ class Broker:
             elif action == "revoke_root":
                 self.db.execute("UPDATE grants SET revoked=1 WHERE gid=?", (target,))
                 self.journal.record("revoke", protected=True, grant=target, by=peer, device=signer)
+            elif action == "revoke_all_roots":
+                listed = self._roots_listed(target)
+                if "portal_stop_widens" in self.vulns:
+                    listed = [g["grant"] for g in self._live_roots(peer)]
+                for gid in listed:
+                    self.db.execute("UPDATE grants SET revoked=1 WHERE gid=?", (gid,))
+                    self.journal.record("revoke", protected=True, grant=gid, by=peer, device=signer)
+                result["revoked"] = listed
             elif action == "confirm_device":
                 self.db.execute("UPDATE devices SET status = 'active' WHERE device = ?", (target,))
                 self._labels.pop(target, None)
@@ -968,6 +1015,21 @@ class Broker:
                 continue
             out.append({"device": did, "peer": peer, "endpoint": endpoint, "p256dh": p256dh, "auth": auth})
         return out
+
+    @_locked
+    def portal_device_signed(self, peer: str, did: str, message: bytes, passkey: dict) -> bool:
+        """Whether this one device (a portal session's) signed `message` (D33-C3(2))."""
+        d = self._device(did)
+        if d is None or d["peer"] != peer or not self._device_active(d) or d["kind"] != "webauthn":
+            return False
+        return check_assertion(d["key"], d["rp_id"], d["origin"], hashlib.sha256(message).digest(),
+                               passkey.get("client_data_json", b""), passkey.get("authenticator_data", b""),
+                               passkey.get("signature", b"")) is None
+
+    @_locked
+    def device_credential(self, did: str) -> str | None:
+        d = self._device(did)
+        return None if d is None else d["credential_id"]
 
     @_locked
     def portal_device_live(self, peer: str, did: str) -> bool:

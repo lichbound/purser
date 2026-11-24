@@ -5,7 +5,7 @@
 const TOKEN_KEY = "purser_portal_session";
 let TOKEN = null;
 try { TOKEN = sessionStorage.getItem(TOKEN_KEY); } catch {}
-const state = { tab: "pending" };
+const state = { tab: "pending", credential: null };
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
@@ -179,20 +179,116 @@ async function renderPending(el) {
   }) : [empty("Nothing is waiting for you.")]));
 }
 
+// ---- deciding and acting (D33-C3) ----
+// Every decision or action is signed by this device's passkey over the gateway's own text.
+// Approve stays disabled until that text has been scrolled to its end, and the page refuses
+// to sign if the text it displayed doesn't hash to what the gateway will bind.
+
+const $ = (id) => document.getElementById(id);
+
+async function sha256hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function signWith(challenge, credentialId) {
+  const cred = await navigator.credentials.get({ publicKey: {
+    challenge: unb64url(challenge), rpId: location.hostname, userVerification: "required", timeout: 60000,
+    allowCredentials: [{ type: "public-key", id: unb64url(credentialId) }] } });
+  return { client_data_json: b64url(cred.response.clientDataJSON),
+           authenticator_data: b64url(cred.response.authenticatorData),
+           signature: b64url(cred.response.signature) };
+}
+
+function gateOnScroll(button) {
+  const pre = $("detail-display");
+  const check = () => {
+    const seen = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 2;
+    button.disabled = !seen;
+    $("detail-hint").textContent = seen ? "" : "Scroll to the end of the text to approve.";
+  };
+  pre.onscroll = check;
+  requestAnimationFrame(check);
+}
+
+function resetDialog(title, meta, text) {
+  $("detail-title").textContent = title;
+  $("detail-meta").textContent = meta;
+  $("detail-display").textContent = text;
+  $("detail-display").scrollTop = 0;
+  $("detail-hint").textContent = "";
+  $("detail-outcome").textContent = "";
+  $("detail-outcome").className = "outcome";
+  for (const id of ["detail-yes", "detail-no"]) { $(id).hidden = true; $(id).disabled = false; $(id).onclick = null; }
+}
+
+function outcome(text, bad) {
+  $("detail-outcome").textContent = text;
+  $("detail-outcome").className = bad ? "outcome bad" : "outcome";
+  $("detail-yes").hidden = true;
+  $("detail-no").hidden = true;
+}
+
 async function openDetail(id) {
   const d = await get(`/api/approval?id=${encodeURIComponent(id)}`);
-  const dialog = document.getElementById("detail");
-  if (!d) {
-    document.getElementById("detail-title").textContent = "No longer waiting";
-    document.getElementById("detail-meta").textContent = "";
-    document.getElementById("detail-display").textContent = "";
-  } else {
-    document.getElementById("detail-title").textContent = d.op || d.kind;
-    document.getElementById("detail-meta").textContent =
-      `Asked by ${(d.requested_by || []).join(" → ")} · ${d.status || "pending"}`;
-    document.getElementById("detail-display").textContent = d.display;
+  if (!d) { resetDialog("No longer waiting", "", ""); $("detail").showModal(); return; }
+  resetDialog(d.op || d.kind, `Asked by ${(d.requested_by || []).join(" \u2192 ")}`
+    + (d.expires_in !== undefined && d.expires_in !== null ? ` \u00b7 expires in ${ago(d.expires_in)}` : ""), d.display);
+  $("detail-yes").hidden = false;
+  $("detail-no").hidden = false;
+  $("detail-yes").onclick = () => decide(id, true);
+  $("detail-no").onclick = () => decide(id, false);
+  $("detail").showModal();
+  gateOnScroll($("detail-yes"));
+}
+
+async function decide(id, approve) {
+  try {
+    const r = await post("/api/decide/begin", { id, approve });
+    const c = await r.json();
+    if (!r.ok) { outcome(c.error === "not_waiting" ? "This is no longer waiting." : `Refused: ${c.error}`, true); return; }
+    const shown = $("detail-display").textContent;
+    if (c.display !== shown || await sha256hex(shown) !== c.display_sha256) {
+      outcome("The request changed since it was shown. Close and open it again.", true);
+      return;
+    }
+    const proof = await signWith(c.challenge, c.credential_id);
+    const f = await post("/api/decide/finish", { id, approve, display_sha256: c.display_sha256, ...proof });
+    const res = await f.json();
+    outcome(f.ok ? `Done: ${res.status}.` : `Refused: ${res.error}`, !f.ok);
+    renderPending($("pending"));
+  } catch (e) {
+    outcome(e && e.name === "NotAllowedError" ? "Cancelled: nothing was decided." : "Not done.", true);
   }
-  dialog.showModal();
+}
+
+async function act(action, target, title) {
+  const r = await post("/api/action/begin", { action, target: target || "" });
+  const c = await r.json();
+  resetDialog(title, "Signed with this device's passkey", r.ok ? c.display : "");
+  $("detail").showModal();
+  if (!r.ok) { outcome(`Refused: ${c.error}`, true); return; }
+  const yes = $("detail-yes");
+  yes.textContent = "Sign with passkey";
+  yes.hidden = false;
+  gateOnScroll(yes);
+  yes.onclick = async () => {
+    try {
+      const proof = await signWith(c.challenge, c.credential_id);
+      const f = await post("/api/action/finish", { nonce: c.nonce, ...proof });
+      const res = await f.json();
+      outcome(f.ok ? "Done." : `Refused: ${res.error}`, !f.ok);
+      show(state.tab);
+    } catch (e) {
+      outcome(e && e.name === "NotAllowedError" ? "Cancelled: nothing was done." : "Not done.", true);
+    }
+  };
+}
+
+function button(label, onclick, cls) {
+  const b = h("button", { class: cls ? `btn ${cls}` : "btn", type: "button" }, label);
+  b.addEventListener("click", onclick);
+  return b;
 }
 
 function facts(obj, skip) {
@@ -204,8 +300,14 @@ function facts(obj, skip) {
 
 async function renderGrants(el) {
   const { grants } = await get("/api/grants");
-  el.replaceChildren(...(grants.length ? grants.map((g) => h("div", { class: "card" },
-    h("h3", {}, g.grant), facts(g, ["grant"]))) : [empty("You hold no live root grants.")]));
+  const stop = grants.length ? [h("div", { class: "card" },
+    h("h3", {}, "Stop everything of mine"),
+    h("div", { class: "meta" }, "Revoke every root grant you hold, and every delegate under them. Held effects stay held."),
+    button("Stop everything", () => act("revoke_all_roots", "", "Stop everything"), "danger"))] : [];
+  el.replaceChildren(...stop, ...(grants.length ? grants.map((g) => h("div", { class: "card" },
+    h("h3", {}, g.grant), facts(g, ["grant"]),
+    button("Revoke", () => act("revoke_root", g.grant, `Revoke ${g.grant}`), "danger")))
+    : [empty("You hold no live root grants.")]));
 }
 
 async function renderAccounts(el) {
@@ -222,17 +324,24 @@ async function renderObjects(el) {
   el.replaceChildren(
     ...section("You own", o.owned, (oid) => oid),
     ...section("Shared with you", o.received, (s) => `${s.object} from ${s.grantor} (${s.level})`),
-    ...section("You shared", o.granted, (s) => `${s.object} with ${s.person} (${s.level})`));
+    ...section("You shared", o.granted, (s) => h("div", {}, `${s.object} with ${s.person} (${s.level})`,
+      button("Revoke share", () => act("revoke_share", s.share, `Revoke share ${s.share}`), "danger"))));
 }
 
 async function renderDevices(el) {
   const { devices, recoveries } = await get("/api/devices");
   const cards = devices.map((d) => h("div", { class: "card" },
     h("h3", {}, d.device, " ", badge(d.status), d.current ? " (this one)" : ""),
-    h("div", { class: "meta" }, `${d.kind}, added by ${d.added_by}`)));
+    h("div", { class: "meta" }, `${d.kind}, added by ${d.added_by}`
+      + (d.fingerprint ? `. Fingerprint ${d.fingerprint}` + (d.label ? `, calls itself "${d.label}"` : "") : "")),
+    d.status === "pending" && d.fingerprint
+      ? button("Confirm with passkey", () => act("confirm_device", d.device, `Add ${d.device}`)) : null,
+    d.status === "active"
+      ? button("Remove", () => act("revoke_device", d.device, `Remove ${d.device}`), "danger") : null));
   const warn = recoveries.map((r) => h("div", { class: "card" },
     h("h3", {}, `Recovery ${r.recovery} is waiting`),
-    h("div", { class: "meta" }, `Someone asked the operator to add a device for you. Ready in ${ago(r.ready_in)}. Cancel it from your device helper if it wasn't you.`)));
+    h("div", { class: "meta" }, `Someone asked the operator to add a device for you. Ready in ${ago(r.ready_in)}. If it wasn't you, cancel it.`),
+    button("Cancel it", () => act("cancel_recovery", r.recovery, `Cancel ${r.recovery}`), "danger")));
   el.replaceChildren(await pushPanel(), ...warn, ...cards);
 }
 
@@ -299,7 +408,10 @@ async function start() {
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("signin-btn").addEventListener("click", signIn);
   document.getElementById("signout").addEventListener("click", signOut);
-  document.getElementById("detail-close").addEventListener("click", () => document.getElementById("detail").close());
+  document.getElementById("detail-close").addEventListener("click", () => {
+    document.getElementById("detail").close();
+    document.getElementById("detail-yes").textContent = "Approve";
+  });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
   document.addEventListener("visibilitychange", () => { if (!document.hidden && TOKEN) show(state.tab); });
   document.getElementById("enroll-btn").addEventListener("click", enroll);

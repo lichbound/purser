@@ -55,7 +55,7 @@
     <section id="devices" class="panel" hidden></section>
   </main>
   <footer class="foot">
-    <span>Read-only for now: approve and act from your device helper.</span>
+    <span>Every decision asks for this device's passkey.</span>
     <button class="btn" id="signout">Sign out</button>
   </footer>
 </div>
@@ -63,9 +63,14 @@
 <dialog id="detail">
   <h2 id="detail-title"></h2>
   <p class="muted" id="detail-meta"></p>
-  <pre class="display" id="detail-display"></pre>
-  <p class="muted">This is the gateway's exact description. Deciding from the portal comes in a later step.</p>
-  <button class="btn" id="detail-close">Close</button>
+  <pre class="display" id="detail-display" tabindex="0"></pre>
+  <p class="muted" id="detail-hint"></p>
+  <p class="outcome" id="detail-outcome" role="status"></p>
+  <div class="buttons">
+    <button class="btn primary" id="detail-yes" hidden>Approve</button>
+    <button class="btn" id="detail-no" hidden>Decline</button>
+    <button class="btn" id="detail-close">Close</button>
+  </div>
 </dialog>
 </body>
 </html>

@@ -44,6 +44,7 @@ def phone_signed_in(s):
     assert helper_act(mac, mac_key, "confirm_device", did)["ok"]
     tab = Browser(port, s.cafile)
     assert tab.sign_in(phone).status == 200
+    tab.phone = phone
     return mac, mac_key, did, tab
 
 

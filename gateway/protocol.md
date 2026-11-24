@@ -783,8 +783,9 @@ purser-person-v1
 | Action | Target | Effect |
 |---|---|---|
 | `pair` | `""` | Opens a pairing window (600 s) for this person and returns `{"code", "expires_in", "certificate_sha256", "portal"}` to the device that asked; `portal` is the portal's origin, or `null`. The helper shows `<portal>/#enroll=<code>` as a QR code |
+| `revoke_all_roots` | the JSON list, sorted, compact, of root grant IDs | Revokes exactly those roots and every delegate under them; returns `{"revoked"}`. Every listed root must be the person's and live, the list non-empty and in that exact form (`unknown_root` otherwise). The display lists them and says only these are revoked (D33-C3) |
 | `confirm_device` | a pending device ID | That device becomes active. It must be this person's, pending, and added less than 600 s ago (`unknown_device` otherwise). The display names it, its suggested label (untrusted), and its key fingerprint |
-| `revoke_device` | a device ID | That device stops: its session key, its connections (closed at once), and its key's decisions. Approvals it gave that haven't been used are voided. Returns `{"voided"}` |
+| `revoke_device` | a device ID | Its display warns when it is the person's last active device (adding another then needs recovery). That device stops: its session key, its connections (closed at once), and its key's decisions. Approvals it gave that haven't been used are voided. Returns `{"voided"}` |
 | `replace_key` | a new Ed25519 public key (base64) | The signing device is retired and the new key added. Decided approvals stay valid |
 | `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
 | `share_object` | canonical share JSON (D31) | Shares a document; returns `{"share"}`. See document owners and shares |
@@ -944,7 +945,7 @@ Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
 ## The portal (service mode, D33)
 
 With a `portal` entry in `service.json`, the service also serves a person's own
-view over HTTPS (step 47; read-only until step 50):
+view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and actions step 50):
 
 ```json
 "portal": {"origin": "https://gateway.tail1234.ts.net:8755",
@@ -988,7 +989,7 @@ view over HTTPS (step 47; read-only until step 50):
   and at its next request after its device is revoked or retired. Then `401
   {"error": "signed_out"}`.
 - **Views** (`GET`, the session's own person only; no request names a person):
-  - `/api/me`: `{"person", "device", "origin"}`.
+  - `/api/me`: `{"person", "device", "origin", "credential_id"}` (the session device's passkey credential).
   - `/api/pending`: `{"pending": [...]}`: approvals waiting under the person's live roots
     (`kind: "approval"`, with `approval`, `op`, `requested_by`, `expires_in`), undecided root
     requests (`kind: "root"`) and account changes (`kind: "account"`) addressed to them.
@@ -1009,6 +1010,29 @@ view over HTTPS (step 47; read-only until step 50):
   - The page calls `navigator.credentials.create` with ES256, `residentKey: "required"`, `userVerification: "required"` and `attestation: "none"`, and shows the new key's fingerprint, computed from `getPublicKey()` on the device itself.
   - `POST /api/enroll/finish {"id", "code", "credential_id", "client_data_json", "authenticator_data", "label"?}` (base64url; `authenticator_data` from `getAuthenticatorData()`). The gateway checks the creation: `webauthn.create`, the challenge, the origin, not cross-origin, the relying party hash, user present and verified, an attached credential whose ID is `credential_id`, and an ES256 P-256 key; no attestation. A label is collapsed to single spaces and must be at most 40 printable characters. Only then is the code used up. Answers: `200 {"person", "device", "status", "fingerprint"}`, or `400` with `{"error"}`: `malformed`, `label`, `passkey` (the code is kept), `code` (no window, expired, wrong, or used; five wrong codes close the window), or `refused` (what opened the window has ended, such as a revoked device).
   - The device is enrolled for the portal's relying party and origin, with no session key. Under a person's own device's window it is `pending` until `confirm_device`.
+- **Deciding** (D33-C3, step 50; a session is needed, and the POST rules above):
+  - `POST /api/decide/begin {"id", "approve": bool}` gives `{"id", "kind", "approve", "display",
+    "display_sha256", "challenge", "credential_id"}` for an item in `/api/pending`: the gateway's full
+    display text, its SHA-256 (hex), and as `challenge` base64url SHA-256 of the message the device
+    helper would sign: `approval_message`, `root_message` or `account_message` (above) over that
+    digest and choice. Anything else is `404 {"error": "not_waiting"}`. The page refuses to sign if
+    the text it displayed doesn't hash to `display_sha256`, and keeps Approve disabled until the text
+    has been scrolled to its end.
+  - `POST /api/decide/finish {"id", "approve", "display_sha256", "client_data_json",
+    "authenticator_data", "signature"}` (base64url). The assertion must come from **the session's own
+    device** (`400 {"error": "bad_signature"}` otherwise, before the gateway's own check). Then
+    `approval.decide`, `root.decide` or `account.decide` runs with that passkey; a refusal is `400
+    {"error": reason}` with the gateway's reason. Success: `200 {"id", "kind", "status"}`.
+- **Acting:**
+  - `POST /api/action/begin {"action", "target"}` for `revoke_root`, `revoke_device`, `revoke_share`,
+    `cancel_recovery`, `confirm_device` or `revoke_all_roots` (other actions are `400 {"error":
+    "malformed"}`). It runs `person.challenge` and gives `{"nonce", "action", "target", "display",
+    "challenge", "credential_id"}`, the challenge being base64url SHA-256 of `person_message`. For
+    `revoke_all_roots` the portal sets the target itself: every live root the person holds.
+  - `POST /api/action/finish {"nonce", "client_data_json", "authenticator_data", "signature"}`. Only
+    the session's device that began the action can finish it (`404 {"error": "unknown_action"}`
+    otherwise), with its own passkey (`bad_signature`). Then `person.act` runs. Success gives its
+    result (`{"action", "target", "device", ...}`).
 - **Notices** (D33-C2, step 49), Web Push to signed-in devices:
   - `GET /api/push` gives `{"available", "key", "subscribed"}`: whether the gateway can send
     (its VAPID key, kept in the Locker as `push:vapid`, can be read), that key as base64url
@@ -1051,7 +1075,7 @@ view over HTTPS (step 47; read-only until step 50):
 Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
 `portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
 `portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
-`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`.
+`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`. Step 50: portal `portal_any_device_signs`, `portal_truncated_display`; broker `portal_stop_widens`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

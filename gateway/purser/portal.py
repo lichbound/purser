@@ -37,6 +37,13 @@ under the operator's windows (a first key, or a recovery past its wait).
 (`purser/push.py`); the service then tells it, in fixed generic words, that
 something waits. The service worker at `/sw.js` holds no session.
 
+**Deciding and acting** (D33-C3, step 50): Approve or Decline on anything
+waiting, and the person's own actions (revoke a root grant, a device or a
+share; cancel a recovery; confirm a pending device; stop everything). Each
+needs a fresh user-verified signature from the session's own device's
+passkey over the same message the device helper signs; the gateway's own
+checks then run as for any decision. A session alone never decides.
+
 **Otherwise the portal only reads** (D33(1); deciding comes in step 50):
 what waits for the person, their root grants (never a handle), accounts,
 documents and shares, and devices. Every view is the signed-in person's own;
@@ -62,7 +69,9 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from . import display as display_text
 from .broker import Denied
+from .remote import account_message, approval_message, person_message, root_message
 from .broker_server import Refused as PairingRefused
 from .webauthn import check_registration
 
@@ -101,13 +110,18 @@ VULNERABILITIES = frozenset({
     "portal_shows_handles",  # the grants view includes each grant's handle
     "portal_no_idle_timeout",  # a session never ends while unused
     "enroll_unchecked_create",  # a new passkey is added without checking its creation (D33-C1)
+    "portal_any_device_signs",  # another device's signature counts in this session (D33-C3)
+    "portal_truncated_display",  # long text is shortened on the page while the signature binds all of it
 })
+ACTIONS = {"revoke_root", "revoke_device", "revoke_share", "cancel_recovery", "confirm_device", "revoke_all_roots"}
+DISPLAY_SHORT = 300  # what the truncating vulnerable build shows
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
              "/api/objects", "/api/devices", "/api/push"}
+SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe", "/api/decide/begin", "/api/decide/finish",
+                 "/api/action/begin", "/api/action/finish"}
 POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",
-         "/api/enroll/finish", "/api/push/subscribe", "/api/push/unsubscribe"}
-SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe"}
+         "/api/enroll/finish"} | SESSION_POSTS
 
 
 class ConfigError(ValueError):
@@ -191,6 +205,7 @@ class Portal:
         self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
         self.notifier = None  # the push sender, when the service runs one (D33-C2)
+        self.actions: dict[str, dict] = {}  # nonce -> the action a session began, and for whom
         self._lock = threading.Lock()
         self.challenges: dict[str, tuple[bytes, float]] = {}  # id -> (challenge, issued)
         self.sessions: dict[bytes, dict] = {}  # sha256(token) -> session
@@ -369,7 +384,8 @@ class Portal:
     def view(self, path: str, peer: str, device: str, query: dict):
         b = self.b
         if path == "/api/me":
-            return {"person": peer, "device": device, "origin": self.config["origin"]}
+            return {"person": peer, "device": device, "origin": self.config["origin"],
+                    "credential_id": self.b.device_credential(device) if device else None}
         if path == "/api/pending":
             return {"pending": [{k: v for k, v in p.items() if k != "handle"}
                                 for p in self._pending(peer).values()]}
@@ -443,9 +459,127 @@ class Portal:
                 shown = self.b.approval_show(peer, item["handle"], aid)
         except Denied:
             return None
+        text = shown["display"]
+        if "portal_truncated_display" in self.vulns and len(text) > DISPLAY_SHORT:
+            text = text[:DISPLAY_SHORT] + "..."
         return {"approval": aid, "kind": item["kind"], "op": item.get("op"),
                 "requested_by": item.get("requested_by"), "expires_in": item.get("expires_in"),
-                "status": shown.get("status"), "display": shown["display"]}
+                "status": shown.get("status"), "display": text}
+
+    # ---- deciding and acting (D33-C3) ----
+
+    def _shown(self, peer: str, aid) -> tuple[dict, dict] | None:
+        """A waiting item and the gateway's record of it: kind, handle, fingerprint, display."""
+        if not isinstance(aid, str):
+            return None
+        item = self._pending(peer).get(aid)
+        if item is None:
+            return None
+        try:
+            if item["kind"] == "root":
+                shown = self.b.root_requests.show(peer, aid)
+            elif item["kind"] == "account":
+                shown = self.b.account_changes.show(peer, aid)
+            else:
+                shown = self.b.approval_show(peer, item["handle"], aid)
+        except Denied:
+            return None
+        return item, shown
+
+    @staticmethod
+    def _decision_message(item, shown, aid, digest, approve) -> bytes:
+        if item["kind"] == "root":
+            return root_message(aid, shown["fingerprint"], digest, approve)
+        if item["kind"] == "account":
+            return account_message(aid, shown["fingerprint"], digest, approve)
+        return approval_message(aid, shown["op"], shown["fingerprint"], digest, approve)
+
+    def decide_begin(self, s: dict, body: dict) -> tuple[int, dict]:
+        approve, found = body.get("approve"), self._shown(s["peer"], body.get("id"))
+        if type(approve) is not bool:
+            return 400, {"error": "malformed"}
+        if found is None:
+            return 404, {"error": "not_waiting"}
+        item, shown = found
+        text = shown["display"]
+        digest = display_text.digest(text)
+        if "portal_truncated_display" in self.vulns and len(text) > DISPLAY_SHORT:
+            text = text[:DISPLAY_SHORT] + "..."
+        message = self._decision_message(item, shown, body["id"], digest, approve)
+        return 200, {"id": body["id"], "kind": item["kind"], "approve": approve, "display": text,
+                     "display_sha256": digest, "challenge": _b64url(hashlib.sha256(message).digest()),
+                     "credential_id": self.b.device_credential(s["device"])}
+
+    def _passkey(self, body: dict) -> dict | None:
+        try:
+            return {k: _unb64(body[k]) for k in ("client_data_json", "authenticator_data", "signature")}
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def decide_finish(self, s: dict, body: dict) -> tuple[int, dict]:
+        peer, aid, approve, digest = s["peer"], body.get("id"), body.get("approve"), body.get("display_sha256")
+        passkey = self._passkey(body)
+        if type(approve) is not bool or not isinstance(digest, str) or passkey is None:
+            return 400, {"error": "malformed"}
+        found = self._shown(peer, aid)
+        if found is None:
+            return 404, {"error": "not_waiting"}
+        item, shown = found
+        message = self._decision_message(item, shown, aid, digest, approve)
+        if ("portal_any_device_signs" not in self.vulns
+                and not self.b.portal_device_signed(peer, s["device"], message, passkey)):
+            return 400, {"error": "bad_signature"}
+        try:
+            if item["kind"] == "root":
+                result = self.b.root_requests.decide(peer, aid, approve, digest, None, passkey)
+            elif item["kind"] == "account":
+                result = self.b.account_changes.decide(peer, aid, approve, digest, None, passkey)
+            else:
+                result = self.b.approval_decide(peer, item["handle"], aid, approve, None, digest, passkey)
+        except Denied as d:
+            return 400, {"error": d.reason}
+        return 200, {"id": aid, "kind": item["kind"], "status": result.get("status")}
+
+    def action_begin(self, s: dict, body: dict) -> tuple[int, dict]:
+        action, target = body.get("action"), body.get("target", "")
+        peer = s["peer"]
+        if action not in ACTIONS or not isinstance(target, str):
+            return 400, {"error": "malformed"}
+        if action == "revoke_all_roots":
+            target = self.b.all_roots_target(peer)  # exactly the roots live now, listed in the text
+        try:
+            c = self.b.person_challenge(peer, action, target)
+        except Denied as d:
+            return 400, {"error": d.reason}
+        with self._lock:
+            while len(self.actions) >= MAX_CHALLENGES:
+                self.actions.pop(next(iter(self.actions)))
+            self.actions[c["nonce"]] = {"peer": peer, "device": s["device"], "action": action,
+                                        "target": c["target"]}
+        message = person_message(peer, c["nonce"], action, c["target"])
+        return 200, {"nonce": c["nonce"], "action": action, "target": c["target"], "display": c["display"],
+                     "challenge": _b64url(hashlib.sha256(message).digest()),
+                     "credential_id": self.b.device_credential(s["device"])}
+
+    def action_finish(self, s: dict, body: dict) -> tuple[int, dict]:
+        passkey = self._passkey(body)
+        nonce = body.get("nonce")
+        if passkey is None or not isinstance(nonce, str):
+            return 400, {"error": "malformed"}
+        with self._lock:
+            entry = self.actions.get(nonce)
+            if entry is None or entry["device"] != s["device"]:
+                return 404, {"error": "unknown_action"}
+            del self.actions[nonce]
+        message = person_message(entry["peer"], nonce, entry["action"], entry["target"])
+        if ("portal_any_device_signs" not in self.vulns
+                and not self.b.portal_device_signed(s["peer"], s["device"], message, passkey)):
+            return 400, {"error": "bad_signature"}
+        try:
+            result = self.b.person_act(entry["peer"], nonce, None, passkey)
+        except Denied as d:
+            return 400, {"error": d.reason}
+        return 200, {k: v for k, v in result.items() if k != "authority"}
 
 
 class _Server(http.server.ThreadingHTTPServer):
@@ -587,6 +721,14 @@ def _handler(portal: Portal):
                 return self._send(*portal.subscribe(s, body))
             if path == "/api/push/unsubscribe":
                 return self._send(200, {"unsubscribed": portal.b.push_unsubscribe(s["peer"], s["device"])})
+            if path == "/api/decide/begin":
+                return self._send(*portal.decide_begin(s, body))
+            if path == "/api/decide/finish":
+                return self._send(*portal.decide_finish(s, body))
+            if path == "/api/action/begin":
+                return self._send(*portal.action_begin(s, body))
+            if path == "/api/action/finish":
+                return self._send(*portal.action_finish(s, body))
             if path == "/api/signin/finish":
                 result = portal.finish(body)
                 if result is None:

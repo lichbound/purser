@@ -159,7 +159,8 @@ def test_a_portal_passkey_signs_in(home):
     r = tab.sign_in(home.phone)
     assert r.status == 200 and r.json()["person"] == "person" and r.json()["device"] == home.phone_id
     me = tab.get("/api/me").json()
-    assert me == {"person": "person", "device": home.phone_id, "origin": ORIGIN}
+    assert me == {"person": "person", "device": home.phone_id, "origin": ORIGIN,
+                  "credential_id": home.phone.credential_id}
     [entry] = signin_entries(home)
     assert entry["peer"] == "person" and entry["device"] == home.phone_id and entry["event"] == "signin"
 

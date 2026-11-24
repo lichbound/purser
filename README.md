@@ -10,10 +10,10 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.**
 >
-> - **Decisions (2026-11-24):** [D33](docs/decisions.md#d33), the Purser portal. [D33-C1](docs/decisions.md#d33-c1), step 48's phone enrollment. [D33-C2](docs/decisions.md#d33-c2), step 49's Web Push notices (two fixed encrypted texts, known push hosts only, rate limits, subscriptions ending with their device, VAPID key in the Locker). Tracked as W10 in [STATUS.md](STATUS.md).
-> - **Source state (2026-11-24):** [step 47](gateway/reports/gateway-47-portal.md) added the portal and passkey sign-in. [Step 48](gateway/reports/gateway-48-phone-enrollment.md) added phone enrollment by QR, pending until confirmed. [Step 49](gateway/reports/gateway-49-push-notices.md) adds Web Push notices to subscribed devices (`purser/push.py`, `/sw.js`, migration 13). Schema **13**, wire protocol 1.
+> - **Decisions (2026-11-24):** [D33](docs/decisions.md#d33), the Purser portal, with [D33-C1](docs/decisions.md#d33-c1) (phone enrollment), [D33-C2](docs/decisions.md#d33-c2) (Web Push notices) and [D33-C3](docs/decisions.md#d33-c3) (deciding and acting from the phone). Tracked as W10 in [STATUS.md](STATUS.md).
+> - **Source state (2026-11-24):** steps [47](gateway/reports/gateway-47-portal.md) (portal and sign-in), [48](gateway/reports/gateway-48-phone-enrollment.md) (phone enrollment by QR, pending until confirmed), [49](gateway/reports/gateway-49-push-notices.md) (Web Push notices, migration 13) and [50](gateway/reports/gateway-50-phone-decisions.md) (Approve/Decline and the person's own actions from the phone, each a fresh passkey signature; new `revoke_all_roots`). Schema **13**, wire protocol 1.
 > - **Test environment:** `zbar-tools` is installed in WSL for the QR decode tests.
-> - **Next:** step 50, deciding and acting from the phone (sub-choices to Matt first), then 51 (operator tab). Then the phone, Tailscale, Apple and Google checks for W10, the hardware session (W02), and an independent review (W01). Matt has a domain available if internet-facing tests are ever wanted; that would amend D33(2).
+> - **Next:** step 51, the operator tab in the portal under D28(4) (localhost only; sub-choices to Matt first). Then the phone, Tailscale, Apple and Google checks for W10, the hardware session (W02), and an independent review (W01). Matt has a domain available if internet-facing tests are ever wanted; that would amend D33(2).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
