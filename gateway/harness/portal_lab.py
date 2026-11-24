@@ -122,6 +122,17 @@ class Browser:
         return r
 
 
+    def enroll(self, phone, code, *, label="", reported_id=None, **bad) -> Response:
+        """Create `phone`'s passkey on the portal and enroll it with a pairing code, as the page does."""
+        begin = self.post("/api/enroll/begin").json()
+        created = phone.create(unb64url(begin["challenge"]), **bad)
+        return self.post("/api/enroll/finish", {
+            "id": begin["id"], "code": code, "label": label,
+            "credential_id": reported_id or created["credential_id"],
+            "client_data_json": b64url(created["client_data_json"]),
+            "authenticator_data": b64url(created["authenticator_data"])})
+
+
 def challenge_digest(nonce_id: str) -> bytes:
     """What the portal asks a passkey to sign for a sign-in (its documented form)."""
     return hashlib.sha256(b"purser-portal-signin-v1\n" + unb64url(nonce_id)).digest()

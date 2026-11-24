@@ -89,6 +89,9 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "no_recovery_wait",   # the operator enrolls a new key at once for anyone (D20)
     "unsigned_person_action",  # a person's device action isn't checked against their keys
     "forget_revocations",  # device revocations are kept in memory only
+    "enroll_without_existing_device",  # a phone added under a device's window is active without confirmation (D33-C1)
+    "pending_device_signs",  # a pending device counts as active: it signs in, approves and acts
+    "enroll_code_reuse",  # a pairing code works again after it was redeemed
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
     "invite_reusable",    # an invitation's code works again after it was redeemed
@@ -166,6 +169,7 @@ PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
 RECOVERY_WAIT = 72 * 3600.0  # elapsed seconds before a recovery can enroll a key (D20)
 RECOVERY_VALID = 24 * 3600.0  # how long after that it stays usable
 ACTION_TTL = 300.0  # how long a person has to sign an action they started
+ENROLL_SECONDS = 600.0  # a window a person's own device opens, and the time to confirm what it added (D33-C1)
 INVITE_TTL = 600.0  # how long an invitation to a remote agent stays open, by default
 INVITE_MAX = 3600.0  # and at most
 
@@ -173,7 +177,13 @@ INVITE_MAX = 3600.0  # and at most
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
 # revoke_device, and a recovery ID for cancel_recovery.
 PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root",
-                  "share_object", "revoke_share"}
+                  "share_object", "revoke_share", "confirm_device"}
+
+
+def key_fingerprint(key: bytes) -> str:
+    """A device key's short fingerprint, as the device itself shows it: SHA-256, 16 hex digits."""
+    digest = hashlib.sha256(key).hexdigest()[:16].upper()
+    return " ".join(digest[i:i + 4] for i in range(0, 16, 4))
 
 # Effects a person can approve: (required args, optional args, operation the requester must hold).
 APPROVABLE = {
@@ -347,8 +357,10 @@ class Broker:
         self._peers: set[str] = set()
         # Devices revoked under the `forget_revocations` control: memory only.
         self._forgotten: set[str] = set()
+        self._labels: dict[str, str] = {}  # a pending device's suggested label, memory only
         self._hooks: dict[str, list[Callable[[Attempt], None]]] = defaultdict(list)
         self._legacy_mail_account()
+        self._discard_pending_devices()
 
     # ---- persistence helpers --------------------------------------------
 
@@ -488,7 +500,28 @@ class Broker:
         return [d for d in out if self._device_active(d)] if active else out
 
     def _device_active(self, d: dict) -> bool:
+        if d["status"] == "pending" and "pending_device_signs" in self.vulns:
+            return True
         return d["status"] == "active" and d["device"] not in self._forgotten
+
+    def _discard_pending_devices(self) -> None:
+        """At startup: a device added but never confirmed is never revived (D33-C1)."""
+        pending = [did for (did,) in self.db.execute("SELECT device FROM devices WHERE status = 'pending'")]
+        if pending:
+            with self._tx():
+                for did in pending:
+                    self.db.execute("UPDATE devices SET status = 'discarded' WHERE device = ?", (did,))
+                    self.journal.record("person_key", protected=True, event="discarded", device=did,
+                                        why="restart")
+
+    def _pending_device(self, peer: str, did) -> dict | None:
+        """A device of `peer` waiting for confirmation, still within its time."""
+        d = self._device(did)
+        if d is None or d["peer"] != peer or d["status"] != "pending":
+            return None
+        if self.clock.now() >= d["added_at"] + ENROLL_SECONDS:
+            return None
+        return d
 
     def _set_device_status(self, did: str, status: str) -> None:
         if "forget_revocations" in self.vulns:
@@ -498,7 +531,8 @@ class Broker:
 
     def _add_device(self, peer: str, kind: str, key: bytes, added_by: str, *,
                     credential_id: str | None = None, rp_id: str | None = None,
-                    origin: str | None = None, session_key: bytes | None = None) -> str:
+                    origin: str | None = None, session_key: bytes | None = None,
+                    status: str = "active") -> str:
         """Inside a transaction."""
         n = self._meta("device_seq", 0) + 1
         self._set_meta("device_seq", n)
@@ -508,9 +542,11 @@ class Broker:
             "INSERT INTO devices (device, peer, kind, key, credential_id, rp_id, origin, "
             "session_key, added_at, added_by, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (did, peer, kind, key, credential_id, rp_id, origin, session_key, self.clock.now(),
-             added_by, "active"))
-        self.journal.record("person_key", protected=True, peer=peer, event="enrolled",
-                            device=did, key_type=kind, added_by=added_by)
+             added_by, status))
+        self.journal.record("person_key", protected=True, peer=peer,
+                            event="enrolled" if status == "active" else status,
+                            device=did, key_type=kind, added_by=added_by,
+                            **({"fingerprint": key_fingerprint(key)} if status == "pending" else {}))
         return did
 
     @_locked
@@ -546,6 +582,11 @@ class Broker:
 
     def _enroll(self, peer: str, authority: dict | None, kind: str, key: bytes, **kw) -> str:
         added_by = self._check_enrollment(peer, authority)
+        # Under a person's own device's window, the new device waits for that person's
+        # confirmation on an enrolled device (D33-C1). The operator's windows (a first key,
+        # a recovery past its wait) enroll directly, as D20 allows.
+        if authority and "device" in authority and "enroll_without_existing_device" not in self.vulns:
+            kw["status"] = "pending"
         with self._tx():
             if authority and "recovery" in authority:
                 rid = authority["recovery"]
@@ -647,6 +688,20 @@ class Broker:
         return None
 
     @_locked
+    def device_status(self, did: str) -> dict | None:
+        """A device's status and key fingerprint, for the one enrolling it."""
+        d = self._device(did)
+        if d is None:
+            return None
+        return {"device": did, "peer": d["peer"], "status": d["status"],
+                "fingerprint": key_fingerprint(d["key"])}
+
+    @_locked
+    def label_pending(self, did: str, label: str) -> None:
+        """Remember a pending device's suggested label (untrusted, memory only)."""
+        self._labels[did] = label
+
+    @_locked
     def person_challenge(self, peer: str, action: str, target: str = "") -> dict:
         """Start an action a person signs on one of their devices (see PERSON_ACTIONS)."""
         op = "person.challenge"
@@ -691,6 +746,8 @@ class Broker:
             r = self._recovery(target)
             if r is None or r["peer"] != peer or r["status"] != "waiting":
                 self._deny("denied", "unknown_recovery", peer=peer, op=op)
+        if action == "confirm_device" and self._pending_device(peer, target) is None:
+            self._deny("denied", "unknown_device", peer=peer, op=op)
 
     def _action_display(self, peer: str, action: str, target: str) -> str:
         if action == "revoke_root":
@@ -707,6 +764,14 @@ class Broker:
             d = self._device(target)
             return (f"Remove device {target} ({d['kind']}, added by {d['added_by']}) from {peer}? "
                     "Approvals it gave that haven't been used yet are voided.")
+        if action == "confirm_device":
+            d = self._device(target)
+            label = self._labels.get(target)
+            named = f', which calls itself "{label}"' if label else ""
+            return (f"Add device {target} ({d['kind']}{named}) to {peer}?\n\n"
+                    f"Key fingerprint: {key_fingerprint(d['key'])}\n\n"
+                    "Confirm only if the new device shows exactly this fingerprint. "
+                    "Once added, it can sign in, approve and act for you.")
         r = self._recovery(target)
         return (f"Cancel recovery {target}? Someone asked the operator to add a device for "
                 f"{peer}; it would be ready in {max(0.0, r['ready_at'] - self._waited()):.0f} s.")
@@ -751,6 +816,9 @@ class Broker:
             elif action == "revoke_root":
                 self.db.execute("UPDATE grants SET revoked=1 WHERE gid=?", (target,))
                 self.journal.record("revoke", protected=True, grant=target, by=peer, device=signer)
+            elif action == "confirm_device":
+                self.db.execute("UPDATE devices SET status = 'active' WHERE device = ?", (target,))
+                self._labels.pop(target, None)
             elif action == "share_object":
                 result["share"] = self.objects.create_share(peer, target, signer)
             elif action == "revoke_share":
@@ -797,8 +865,11 @@ class Broker:
         self._require_person(peer, "device.list")
         now = self.clock.now()
         devices = [{"device": d["device"], "kind": d["kind"], "added_by": d["added_by"],
-                    "status": d["status"] if self._device_active(d) or d["status"] != "active"
-                    else "revoked", "current": d["device"] == current}
+                    "status": ("expired" if d["status"] == "pending" and not self._pending_device(peer, d["device"])
+                               else d["status"] if self._device_active(d) or d["status"] != "active"
+                               else "revoked"), "current": d["device"] == current,
+                    **({"fingerprint": key_fingerprint(d["key"]), "label": self._labels.get(d["device"])}
+                       if self._pending_device(peer, d["device"]) else {})}
                    for d in self._devices(peer, active=False)]
         measured = self._waited()
         recoveries = [{"recovery": rid, "ready_in": max(0.0, ready_at - measured)}

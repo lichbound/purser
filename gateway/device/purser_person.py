@@ -48,7 +48,8 @@ PERSON_PREFIX = b"purser-person-v1\n"
 NOTICE_VULNERABILITIES = frozenset({"notice_private", "notice_script_data", "notice_repeat",
                                     "notice_ack_failure", "notice_ignore_recovery", "notice_partial",
                                     "notice_keep_dead_handles"})
-PAGE_VULNERABILITIES = frozenset({"device_any_host", "device_any_origin", "device_framed", "device_stale_display"})
+PAGE_VULNERABILITIES = frozenset({"device_any_host", "device_any_origin", "device_framed", "device_stale_display",
+                                  "enroll_code_in_query"})  # the phone link carries its code where servers see it
 NOTICE_SCRIPT = '''on run argv
 display notification (item 2 of argv) with title (item 1 of argv)
 end run'''
@@ -273,9 +274,214 @@ class Gateway:
                     if attempt == 2:
                         raise
 
+    def refresh_handles(self) -> list:
+        """A device confirmed after pairing (D33-C1) got no handles then: ask for them now."""
+        if not self.state.get("handles"):
+            r = self.call("root.mine")
+            self.state["handles"] = r.get("result", {}).get("grants", []) if r.get("ok") else []
+        return self.state["handles"]
+
     @property
     def handle(self) -> str:
-        return self.state["handles"][0]["handle"]
+        return self.refresh_handles()[0]["handle"]
+
+
+# ---- a QR code for adding a phone (D33-C1), without a dependency -------------------
+#
+# Byte mode, error correction level M, versions 1-10 (up to 213 bytes, ample for a
+# portal link). Follows ISO/IEC 18004; tests decode the output with zbarimg.
+
+_QR_M = {  # version: (EC codewords per block, [(blocks, data codewords per block), ...])
+    1: (10, [(1, 16)]), 2: (16, [(1, 28)]), 3: (26, [(1, 44)]), 4: (18, [(2, 32)]),
+    5: (24, [(2, 43)]), 6: (16, [(4, 27)]), 7: (18, [(4, 31)]), 8: (22, [(2, 38), (2, 39)]),
+    9: (22, [(3, 36), (2, 37)]), 10: (26, [(4, 43), (1, 44)]),
+}
+_QR_ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
+             7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50]}
+
+
+def _gf_mul(x: int, y: int) -> int:
+    z = 0
+    for i in reversed(range(8)):
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z ^= ((y >> i) & 1) * x
+    return z
+
+
+def _rs_remainder(data: list[int], degree: int) -> list[int]:
+    divisor = [0] * (degree - 1) + [1]
+    root = 1
+    for _ in range(degree):
+        for j in range(degree):
+            divisor[j] = _gf_mul(divisor[j], root)
+            if j + 1 < degree:
+                divisor[j] ^= divisor[j + 1]
+        root = _gf_mul(root, 0x02)
+    result = [0] * degree
+    for b in data:
+        factor = b ^ result.pop(0)
+        result.append(0)
+        for i, coef in enumerate(divisor):
+            result[i] ^= _gf_mul(coef, factor)
+    return result
+
+
+def _qr_codewords(data: bytes, version: int) -> list[int]:
+    ec_len, groups = _QR_M[version]
+    capacity = sum(n * k for n, k in groups)
+    bits = [0, 1, 0, 0]  # byte mode
+    count_bits = 8 if version < 10 else 16
+    bits += [(len(data) >> i) & 1 for i in reversed(range(count_bits))]
+    for b in data:
+        bits += [(b >> i) & 1 for i in reversed(range(8))]
+    bits += [0] * min(4, capacity * 8 - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    words = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = 0xEC
+    while len(words) < capacity:
+        words.append(pad)
+        pad ^= 0xEC ^ 0x11
+    blocks, at = [], 0
+    for n, k in groups:
+        for _ in range(n):
+            blocks.append(words[at:at + k])
+            at += k
+    ecs = [_rs_remainder(b, ec_len) for b in blocks]
+    out = [b[i] for i in range(max(map(len, blocks))) for b in blocks if i < len(b)]
+    return out + [e[i] for i in range(ec_len) for e in ecs]
+
+
+def _qr_mask(m: int, x: int, y: int) -> bool:
+    return [(x + y) % 2 == 0, y % 2 == 0, x % 3 == 0, (x + y) % 3 == 0,
+            (x // 3 + y // 2) % 2 == 0, x * y % 2 + x * y % 3 == 0,
+            (x * y % 2 + x * y % 3) % 2 == 0, ((x + y) % 2 + x * y % 3) % 2 == 0][m]
+
+
+def _qr_penalty(grid: list[list[bool]]) -> int:
+    size, score = len(grid), 0
+    lines = grid + [list(col) for col in zip(*grid)]
+    finder = [True, False, True, True, True, False, True]
+    for line in lines:
+        run, prev = 0, None
+        for v in line + [None]:
+            if v == prev:
+                run += 1
+            else:
+                if prev is not None and run >= 5:
+                    score += 3 + run - 5
+                run, prev = 1, v
+        padded = [False] * 4 + line + [False] * 4
+        for i in range(len(padded) - 10):
+            window = padded[i:i + 11]
+            if window == [False] * 4 + finder or window == finder + [False] * 4:
+                score += 40
+    for y in range(size - 1):
+        for x in range(size - 1):
+            if grid[y][x] == grid[y][x + 1] == grid[y + 1][x] == grid[y + 1][x + 1]:
+                score += 3
+    dark = sum(map(sum, grid))
+    score += 10 * (abs(dark * 20 - size * size * 10) // (size * size))
+    return score
+
+
+def qr_matrix(text: str) -> list[str]:
+    """The QR code for `text`, as rows of '1' (dark) and '0' (light), without the quiet zone."""
+    data = text.encode("utf-8")
+    version = next((v for v in _QR_M if 4 + (8 if v < 10 else 16) + 8 * len(data)
+                    <= 8 * sum(n * k for n, k in _QR_M[v][1])), None)
+    if version is None:
+        raise ValueError("too long for a QR code here")
+    size = 17 + 4 * version
+    grid = [[False] * size for _ in range(size)]
+    fixed = [[False] * size for _ in range(size)]
+
+    def put(x, y, dark):
+        grid[y][x], fixed[y][x] = dark, True
+
+    for i in range(size):
+        put(6, i, i % 2 == 0)
+        put(i, 6, i % 2 == 0)
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    put(x, y, max(abs(dx), abs(dy)) not in (2, 4))
+    centers = _QR_ALIGN[version]
+    last = len(centers) - 1
+    for i, cx in enumerate(centers):
+        for j, cy in enumerate(centers):
+            if (i, j) in ((0, 0), (0, last), (last, 0)):
+                continue
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+
+    def format_bits(mask):  # level M is 00
+        rem = mask
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        bits = (mask << 10 | rem) ^ 0x5412
+        bit = [(bits >> i) & 1 == 1 for i in range(15)]
+        for i in range(6):
+            put(8, i, bit[i])
+        put(8, 7, bit[6])
+        put(8, 8, bit[7])
+        put(7, 8, bit[8])
+        for i in range(9, 15):
+            put(14 - i, 8, bit[i])
+        for i in range(8):
+            put(size - 1 - i, 8, bit[i])
+        for i in range(8, 15):
+            put(8, size - 15 + i, bit[i])
+        put(8, size - 8, True)
+
+    format_bits(0)  # reserve the format areas
+    if version >= 7:
+        rem = version
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        bits = version << 12 | rem
+        for i in range(18):
+            a, b = size - 11 + i % 3, i // 3
+            put(a, b, (bits >> i) & 1 == 1)
+            put(b, a, (bits >> i) & 1 == 1)
+    words = _qr_codewords(data, version)
+    i, right = 0, size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                y = size - 1 - vert if ((right + 1) & 2) == 0 else vert
+                if not fixed[y][x] and i < len(words) * 8:
+                    grid[y][x] = (words[i >> 3] >> (7 - (i & 7))) & 1 == 1
+                    i += 1
+        right -= 2
+    data_grid = [row[:] for row in grid]
+    best = None
+    for mask in range(8):
+        for y in range(size):
+            for x in range(size):
+                grid[y][x] = data_grid[y][x] ^ (not fixed[y][x] and _qr_mask(mask, x, y))
+        format_bits(mask)
+        score = _qr_penalty(grid)
+        if best is None or score < best[0]:
+            best = (score, mask)
+    mask = best[1]
+    for y in range(size):
+        for x in range(size):
+            grid[y][x] = data_grid[y][x] ^ (not fixed[y][x] and _qr_mask(mask, x, y))
+    format_bits(mask)
+    return ["".join("1" if v else "0" for v in row) for row in grid]
+
+
+def phone_link(portal: str, code: str, vulns=()) -> str:
+    """The portal link a phone opens to enroll: the code in the fragment, never sent to a server."""
+    if "enroll_code_in_query" in vulns:
+        return f"{portal}/?enroll={code}"
+    return f"{portal}/#enroll={code}"
 
 
 # ---- the pages ----------------------------------------------------------------
@@ -446,11 +652,31 @@ async function devices() {
     if (d.status === 'active') {
       const x = el('button', 'Remove'); x.onclick = () => act('revoke_device', d.device); row.append(x);
     }
+    if (d.status === 'pending' && d.fingerprint) {
+      row.classList.add('warn');
+      row.append(el('div', 'Waiting for you to confirm' + (d.label ? ' ("' + d.label + '", as it calls itself)' : '')
+                    + '. Its fingerprint: ' + d.fingerprint, 'sub'));
+      const c = el('button', 'Confirm with passkey', 'yes'); c.onclick = () => act('confirm_device', d.device); row.append(c);
+    }
     box.append(row);
   }
   const add = el('button', 'Add a device'); add.onclick = () => act('pair', '');
   box.append(add);
   return box;
+}
+
+function qrCanvas(rows) {
+  const scale = 6, quiet = 4, n = rows.length + 2 * quiet;
+  const c = document.createElement('canvas');
+  c.width = c.height = n * scale;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#000';
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) {
+    if (row[x] === '1') g.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+  } });
+  c.setAttribute('aria-label', 'QR code for adding a phone');
+  return c;
 }
 
 async function act(action, target) {
@@ -470,6 +696,7 @@ async function act(action, target) {
         signature: b64(a.response.signature)})})).json();
       msg.textContent = res.message; msg.className = res.ok ? 'msg' : 'msg err';
       if (res.code) { yes.remove(); view.append(el('p', res.code, 'code'), el('p', res.detail, 'sub')); }
+      if (res.qr) view.append(qrCanvas(res.qr), el('p', res.link, 'sub'));
     } catch (e) { msg.textContent = 'Not done: ' + e; msg.className = 'msg err'; }
   };
 }
@@ -637,7 +864,7 @@ class Device:
         if path == "/info":
             return 200, {"person": self.state.get("person", "you")}
         if path == "/pending":
-            handles = self.state.get("handles", [])
+            handles = self.gateway.refresh_handles()
             pending = []
             for handle in handles:
                 r = self.gateway.call("approval.pending", handle["handle"])
@@ -746,10 +973,18 @@ class Device:
             res = r["result"]
             if res["action"] == "pair":
                 fp = res["certificate_sha256"] or ""
-                return 200, {"ok": True, "message": "Pair the new device with this code:",
-                             "code": res["code"],
-                             "detail": f"Valid {int(res['expires_in'])} s. Gateway fingerprint: "
-                                       + " ".join(fp[i:i + 4] for i in range(0, len(fp), 4))}
+                reply = {"ok": True, "message": "Pair the new device with this code:",
+                         "code": res["code"],
+                         "detail": f"Valid {int(res['expires_in'])} s. Gateway fingerprint: "
+                                   + " ".join(fp[i:i + 4] for i in range(0, len(fp), 4))}
+                if res.get("portal"):  # a phone scans this instead (D33-C1)
+                    reply["link"] = phone_link(res["portal"], res["code"], self.vulns)
+                    reply["qr"] = qr_matrix(reply["link"])
+                    reply["message"] = ("Scan this with the phone's camera, or pair another computer "
+                                        "with the code. Then confirm the new device here.")
+                return 200, reply
+            if res["action"] == "confirm_device":
+                return 200, {"ok": True, "message": f"Added {res['target']}. It can now sign in and approve."}
             if res["action"] == "revoke_device":
                 return 200, {"ok": True, "message": f"Removed {res['target']}. "
                              f"Unused approvals it gave, now void: {res['voided']}."}
@@ -788,11 +1023,14 @@ class Device:
         sock.close()
         if "paired" not in reply:
             raise RuntimeError(f"pairing refused: {reply.get('error')}")
+        if reply.get("status", "active") != "active":
+            print(f"Added as {reply['device']}, waiting for you to confirm it on an enrolled device. "
+                  f"This device's key fingerprint: {reply['fingerprint']}", flush=True)
         from cryptography.hazmat.primitives.serialization import NoEncryption, PrivateFormat
         self.state.update({
             "gateway": gateway, "certificate": cert_pem, "peer": reply["paired"],
-            "handles": reply["handles"], "credential_id": self.enrollment["credential_id"],
-            "device": reply.get("device"),
+            "handles": reply.get("handles", []), "credential_id": self.enrollment["credential_id"],
+            "device": reply.get("device"), "status": reply.get("status", "active"),
             "session_key": b64(session.private_bytes(Encoding.Raw, PrivateFormat.Raw,
                                                      NoEncryption()))})
         self.gateway = Gateway(self.state)

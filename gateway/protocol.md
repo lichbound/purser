@@ -728,7 +728,7 @@ Reasons: `unknown_approval`, `not_a_person`, `bad_signature`, `not_delegator`, `
 A window opens one of two ways (D20):
 
 - **The operator** calls `pair.open` (control channel). For a person's **first** key it opens at once. For anyone who has ever had a key, it's **recovery**: the first call starts a 72-hour wait (elapsed time) and returns `{"status": "waiting", "recovery", "ready_in"}` with no code. The person's devices see it in `device.list` and any of them can cancel it. Once the wait has passed, `pair.open` returns `{"status": "ready", ...}` with a code; a ready recovery stays usable for 24 hours. On an uncertain clock it reports `clock_uncertain` and opens nothing.
-- **One of the person's active devices** signs a `pair` action (below) and gets the code itself. No wait.
+- **One of the person's active devices** signs a `pair` action (below) and gets the code itself. No wait. This window lasts up to 600 seconds (the operator's, 300), and whatever it adds is **pending** until the person confirms it (D33-C1, below). With a portal configured, the code can also be redeemed there (see the portal's `/api/enroll`).
 
 Within a window, a device connects to the remote port, reads the challenge frame, and sends one frame instead of a signed request:
 
@@ -736,7 +736,7 @@ Within a window, a device connects to the remote port, reads the challenge frame
 {"pair": {"code", "session_key", "credential_id", "public_key", "rp_id", "origin"}}
 ```
 
-`session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too. The enrollment is then checked once more against what opened the window: a recovery cancelled or used meanwhile is `denied`/`recovery_closed`, and a device removed meanwhile is `denied`/`device_revoked`. If it holds, the gateway adds the device, with its own session key and passkey, and returns `{"paired": peer, "device": id, "handles": [{"handle", ...bounds}]}`, that person's live root grants. From then on the device speaks as that person with signed requests. A person can have several devices; each decides with its own passkey.
+`session_key` is the device's Ed25519 public key (32 bytes, base64); `public_key` is the passkey's P-256 SubjectPublicKeyInfo (DER, base64, as `getPublicKey()` returns it). `rp_id` must be `localhost` and `origin` `http://localhost:<port>`. Everything is checked before the code, so a malformed frame (`malformed`/`schema`) doesn't use it up. Then the code: no open window or an expired one is `denied`/`no_pairing_window`; a wrong code is `denied`/`wrong_code`, and five close the window. A right code closes the window too. The enrollment is then checked once more against what opened the window: a recovery cancelled or used meanwhile is `denied`/`recovery_closed`, and a device removed meanwhile is `denied`/`device_revoked`. If it holds, the gateway adds the device, with its own session key and passkey, and returns `{"paired": peer, "device": id, "status", "fingerprint", "handles": [{"handle", ...bounds}]}`: that person's live root grants, and the device key's fingerprint (below). Under a window a person's own device opened, `status` is `"pending"` and `handles` is empty: the device can't speak for the person until a `confirm_device` action; afterwards it asks for its handles with `root.mine`. Under the operator's windows `status` is `"active"`. From then on the device speaks as that person with signed requests. A person can have several devices; each decides with its own passkey.
 
 ## Recoverable commands
 
@@ -782,12 +782,15 @@ purser-person-v1
 
 | Action | Target | Effect |
 |---|---|---|
-| `pair` | `""` | Opens a pairing window for this person and returns `{"code", "expires_in", "certificate_sha256"}` to the device that asked |
+| `pair` | `""` | Opens a pairing window (600 s) for this person and returns `{"code", "expires_in", "certificate_sha256", "portal"}` to the device that asked; `portal` is the portal's origin, or `null`. The helper shows `<portal>/#enroll=<code>` as a QR code |
+| `confirm_device` | a pending device ID | That device becomes active. It must be this person's, pending, and added less than 600 s ago (`unknown_device` otherwise). The display names it, its suggested label (untrusted), and its key fingerprint |
 | `revoke_device` | a device ID | That device stops: its session key, its connections (closed at once), and its key's decisions. Approvals it gave that haven't been used are voided. Returns `{"voided"}` |
 | `replace_key` | a new Ed25519 public key (base64) | The signing device is retired and the new key added. Decided approvals stay valid |
 | `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
 | `share_object` | canonical share JSON (D31) | Shares a document; returns `{"share"}`. See document owners and shares |
 | `revoke_share` | a share ID | Revokes it and everything relying on it |
+
+**Pending devices (D33-C1).** A device added under a person's own device's window is `pending`: it signs nothing, can't sign in to the portal, and its session key doesn't speak for the person. `device.list` shows it with `"fingerprint"` (the first 16 hex digits of SHA-256 of its key, upper case, in groups of four) and `"label"`; after 600 s it shows as `expired`. At every start the gateway marks any still-pending device `discarded` and journals `{"kind": "person_key", "event": "discarded"}`. Adding one journals `event: "pending"` with its fingerprint.
 
 Reasons: `not_a_person`, `unknown_action` (no such nonce, or another person's), `bad_signature`, `action_used`, `action_expired`, `unknown_device`, `unknown_recovery`, and `malformed`/`schema` for a target of the wrong kind. The target is checked again when the action is carried out.
 
@@ -1001,12 +1004,17 @@ view over HTTPS (step 47; read-only until step 50):
   Content Security Policy allowing only the portal's own script, style, images and manifest.
 - **Limits:** at most 64 connections at once (more are closed before the handshake); 15 s
   to send a request.
+- **Adding a device** (D33-C1, step 48), with a code from an open pairing window:
+  - `POST /api/enroll/begin {}` gives `{"id", "challenge", "rp_id", "user_id", "expires_in"}`. The challenge is base64url of SHA-256(`purser-portal-enroll-v1\n` || nonce). A sign-in challenge never enrolls and an enroll challenge never signs in.
+  - The page calls `navigator.credentials.create` with ES256, `residentKey: "required"`, `userVerification: "required"` and `attestation: "none"`, and shows the new key's fingerprint, computed from `getPublicKey()` on the device itself.
+  - `POST /api/enroll/finish {"id", "code", "credential_id", "client_data_json", "authenticator_data", "label"?}` (base64url; `authenticator_data` from `getAuthenticatorData()`). The gateway checks the creation: `webauthn.create`, the challenge, the origin, not cross-origin, the relying party hash, user present and verified, an attached credential whose ID is `credential_id`, and an ES256 P-256 key; no attestation. A label is collapsed to single spaces and must be at most 40 printable characters. Only then is the code used up. Answers: `200 {"person", "device", "status", "fingerprint"}`, or `400` with `{"error"}`: `malformed`, `label`, `passkey` (the code is kept), `code` (no window, expired, wrong, or used; five wrong codes close the window), or `refused` (what opened the window has ended, such as a revoked device).
+  - The device is enrolled for the portal's relying party and origin, with no session key. Under a person's own device's window it is `pending` until `confirm_device`.
 - `status` gains `"portal": {"origin", "port", "sessions"}`, or `null` with no portal.
 
 Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
 `portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
 `portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
-`portal_no_idle_timeout`.
+`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

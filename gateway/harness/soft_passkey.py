@@ -47,6 +47,25 @@ class SoftPasskey:
         return {"client_data_json": client_data_json, "authenticator_data": auth,
                 "signature": sig}
 
+    def create(self, challenge: bytes, *, user_verified: bool = True, user_present: bool = True,
+               origin: str | None = None, rp_id: str | None = None, kind: str = "webauthn.create",
+               credential_id: bytes | None = None, attached: bool = True) -> dict:
+        """What navigator.credentials.create gives back ("none" attestation): clientDataJSON,
+        and authenticatorData with this credential and its COSE key. Overrides make bad ones."""
+        client = {"type": kind, "challenge": b64url(challenge),
+                  "origin": origin or self.origin, "crossOrigin": False}
+        client_data_json = json.dumps(client, separators=(",", ":")).encode()
+        flags = (0x01 if user_present else 0) | (0x04 if user_verified else 0) | (0x40 if attached else 0)
+        numbers = self._key.public_key().public_numbers()
+        cose = (bytes([0xA5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20])
+                + numbers.x.to_bytes(32, "big") + bytes([0x22, 0x58, 0x20]) + numbers.y.to_bytes(32, "big"))
+        raw_id = credential_id if credential_id is not None else base64.urlsafe_b64decode(
+            self.credential_id + "=" * (-len(self.credential_id) % 4))
+        auth = (hashlib.sha256((rp_id or self.rp_id).encode()).digest() + bytes([flags])
+                + (0).to_bytes(4, "big") + bytes(16) + len(raw_id).to_bytes(2, "big") + raw_id + cose)
+        return {"client_data_json": client_data_json, "authenticator_data": auth,
+                "credential_id": b64url(raw_id)}
+
     @staticmethod
     def to_wire(assertion: dict) -> dict:
         return {k: base64.b64encode(v).decode() for k, v in assertion.items()}

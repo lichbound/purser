@@ -181,8 +181,11 @@ class Service:
                          "error": None}
         self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
         self.operator = self._open_operator_socket()
-        self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES])
+        self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES],
+                                         pairing=self.server.take_pairing)
                        if settings.get("portal") else None)
+        if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)
+            self.server.portal_origin = settings["portal"]["origin"]
 
     # ---- the operator socket ----
 

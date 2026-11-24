@@ -24,7 +24,16 @@ the token's hash, in memory: it ends after 15 minutes idle or 8 hours in all,
 at sign-out, at a restart, and at once when its device is revoked or retired
 (rechecked on every request).
 
-**In this step the portal only reads** (D33(1); deciding comes in step 50):
+**Adding a phone** (D33-C1, step 48): an enrolled device's signed `pair` action
+opens a window and shows `https://<portal>/#enroll=<code>` as a QR code; the code
+is in the fragment, which a browser never sends. The phone's page creates a
+discoverable passkey on this origin and sends it with the code. The gateway
+checks the creation, uses the code up, and adds the device: **pending** under a
+person's own device's window, until they sign `confirm_device` on an enrolled
+device that shows the same key fingerprint the phone shows; active at once
+under the operator's windows (a first key, or a recovery past its wait).
+
+**Otherwise the portal only reads** (D33(1); deciding comes in step 50):
 what waits for the person, their root grants (never a handle), accounts,
 documents and shares, and devices. Every view is the signed-in person's own;
 no request names a person. The page itself carries no data. Each request
@@ -50,6 +59,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .broker import Denied
+from .broker_server import Refused as PairingRefused
+from .webauthn import check_registration
 
 ASSETS = Path(__file__).resolve().parent / "portal_assets"
 FILES = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -61,6 +72,8 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
        "img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
 SIGNIN_PREFIX = b"purser-portal-signin-v1\n"
+ENROLL_PREFIX = b"purser-portal-enroll-v1\n"
+LABEL_LIMIT = 40
 
 IDLE_SECONDS = 15 * 60
 SESSION_SECONDS = 8 * 3600
@@ -82,11 +95,13 @@ VULNERABILITIES = frozenset({
     "portal_session_outlives_device",  # a session continues after its device is revoked
     "portal_shows_handles",  # the grants view includes each grant's handle
     "portal_no_idle_timeout",  # a session never ends while unused
+    "enroll_unchecked_create",  # a new passkey is added without checking its creation (D33-C1)
 })
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
              "/api/objects", "/api/devices"}
-POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout"}
+POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",
+         "/api/enroll/finish"}
 
 
 class ConfigError(ValueError):
@@ -150,11 +165,12 @@ def _digest(token: str) -> bytes:
 class Portal:
     """The portal's HTTPS listener and its sessions, inside the service."""
 
-    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic):
+    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None):
         unknown = set(vulns) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
         self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
+        self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
         self._lock = threading.Lock()
         self.challenges: dict[str, tuple[bytes, float]] = {}  # id -> (challenge, issued)
         self.sessions: dict[bytes, dict] = {}  # sha256(token) -> session
@@ -197,21 +213,34 @@ class Portal:
 
     # ---- sign-in ----
 
-    def begin(self) -> dict:
+    def begin(self, kind: str = "signin") -> dict:
+        """A single-use challenge, for signing in or for creating a passkey; never both."""
         nonce = secrets.token_bytes(32)
         cid = _b64url(nonce)
-        challenge = hashlib.sha256(SIGNIN_PREFIX + nonce).digest()
+        challenge = hashlib.sha256((SIGNIN_PREFIX if kind == "signin" else ENROLL_PREFIX) + nonce).digest()
         with self._lock:
             self._expire()
             while len(self.challenges) >= MAX_CHALLENGES:
                 self.challenges.pop(next(iter(self.challenges)))
-            self.challenges[cid] = (challenge, self.now())
-        return {"id": cid, "challenge": _b64url(challenge), "rp_id": self.config["rp_id"],
-                "expires_in": CHALLENGE_SECONDS}
+            self.challenges[cid] = (challenge, self.now(), kind)
+        reply = {"id": cid, "challenge": _b64url(challenge), "rp_id": self.config["rp_id"],
+                 "expires_in": CHALLENGE_SECONDS}
+        if kind == "enroll":
+            reply["user_id"] = _b64url(secrets.token_bytes(16))
+        return reply
+
+    def _take_challenge(self, cid, kind: str) -> bytes | None:
+        if not isinstance(cid, str):
+            return None
+        with self._lock:
+            self._expire()
+            entry = (self.challenges.get(cid) if "portal_reusable_challenge" in self.vulns
+                     else self.challenges.pop(cid, None))  # used up even if what follows fails
+        return entry[0] if entry is not None and entry[2] == kind else None
 
     def _expire(self) -> None:
         now = self.now()
-        for cid in [c for c, (_, at) in self.challenges.items() if now - at > CHALLENGE_SECONDS]:
+        for cid in [c for c, (_, at, _) in self.challenges.items() if now - at > CHALLENGE_SECONDS]:
             del self.challenges[cid]
         for key in [k for k, s in self.sessions.items() if self._ended(s, now)]:
             del self.sessions[key]
@@ -229,16 +258,13 @@ class Portal:
             credential_id = body["credential_id"]
         except (KeyError, TypeError, ValueError):
             return None
-        if not isinstance(cid, str) or not isinstance(credential_id, str) or len(credential_id) > 512:
+        if not isinstance(credential_id, str) or len(credential_id) > 512:
             return None
-        with self._lock:
-            self._expire()
-            entry = (self.challenges.get(cid) if "portal_reusable_challenge" in self.vulns
-                     else self.challenges.pop(cid, None))  # used up even if the passkey fails
-        if entry is None:
+        challenge = self._take_challenge(cid, "signin")
+        if challenge is None:
             return None
         any_origin = "portal_any_origin" in self.vulns
-        found = self.b.portal_signin(credential_id, entry[0], passkey,
+        found = self.b.portal_signin(credential_id, challenge, passkey,
                                      rp_id=None if any_origin else self.config["rp_id"],
                                      origin=None if any_origin else self.config["origin"])
         if found is None:
@@ -252,6 +278,48 @@ class Portal:
                                              "started": now, "used": now}
         return {"token": token, "person": found[0], "device": found[1],
                 "idle_seconds": IDLE_SECONDS}
+
+    def enroll(self, body: dict) -> tuple[int, dict]:
+        """Add a phone's new passkey with a pairing code. (HTTP status, answer)."""
+        try:
+            cid, code, credential_id = body["id"], body["code"], body["credential_id"]
+            client_data_json = _unb64(body["client_data_json"])
+            authenticator_data = _unb64(body["authenticator_data"])
+            raw_id = _unb64(credential_id)
+            label = body.get("label", "")
+        except (KeyError, TypeError, ValueError):
+            return 400, {"error": "malformed"}
+        if (not isinstance(code, str) or not isinstance(credential_id, str)
+                or not 0 < len(credential_id) <= 512 or not isinstance(label, str)):
+            return 400, {"error": "malformed"}
+        label = " ".join(label.split())
+        if len(label) > LABEL_LIMIT or not label.isprintable():
+            return 400, {"error": "label"}
+        challenge = self._take_challenge(cid, "enroll")
+        if challenge is None:
+            return 400, {"error": "passkey"}
+        spki = check_registration(self.config["rp_id"], self.config["origin"], challenge,
+                                  client_data_json, authenticator_data, raw_id,
+                                  check="enroll_unchecked_create" not in self.vulns)
+        if not isinstance(spki, bytes):
+            return 400, {"error": "passkey"}
+        if self.pairing is None:
+            return 400, {"error": "code"}
+        try:  # only now, with everything else checked, is the code used up
+            window = self.pairing(code)
+        except PairingRefused:  # no window, expired, or a wrong code
+            return 400, {"error": "code"}
+        try:
+            device = self.b.register_human_passkey(window["peer"], spki, credential_id,
+                                                   self.config["rp_id"], self.config["origin"],
+                                                   None, window["authority"])
+        except Denied:  # e.g. the device that opened the window was revoked meanwhile
+            return 400, {"error": "refused"}
+        status = self.b.device_status(device)
+        if label and status["status"] == "pending":
+            self.b.label_pending(device, label)
+        return 200, {"person": window["peer"], "device": device, "status": status["status"],
+                     "fingerprint": status["fingerprint"]}
 
     def session(self, header: str) -> dict | None:
         scheme, _, token = header.partition(" ")
@@ -458,6 +526,10 @@ def _handler(portal: Portal):
                 return self._send(400, "A JSON object, please.")
             if path == "/api/signin/begin":
                 return self._send(200, portal.begin())
+            if path == "/api/enroll/begin":
+                return self._send(200, portal.begin("enroll"))
+            if path == "/api/enroll/finish":
+                return self._send(*portal.enroll(body))
             if path == "/api/signin/finish":
                 result = portal.finish(body)
                 if result is None:

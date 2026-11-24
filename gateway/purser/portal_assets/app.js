@@ -95,6 +95,74 @@ async function signOut() {
   showSignIn("Signed out.");
 }
 
+// ---- adding this device (D33-C1) ----
+// The pairing code arrives in the link's fragment (#enroll=CODE), which a browser never
+// sends to a server. It's kept in memory only, and the fragment is cleared at once.
+
+let ENROLL_CODE = null;
+if (location.hash.startsWith("#enroll=")) {
+  ENROLL_CODE = decodeURIComponent(location.hash.slice(8));
+  history.replaceState(null, "", location.pathname);
+}
+
+async function fingerprintOf(spki) {
+  const hex = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", spki)),
+    (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16).toUpperCase();
+  return hex.match(/.{4}/g).join(" ");
+}
+
+function showEnroll() {
+  document.getElementById("app").hidden = true;
+  document.getElementById("signin").hidden = true;
+  document.getElementById("enroll").hidden = false;
+}
+
+async function enroll() {
+  const error = document.getElementById("enroll-error");
+  error.textContent = "";
+  error.className = "error";
+  if (!window.PublicKeyCredential) { error.textContent = "This browser doesn't support passkeys."; return; }
+  const label = document.getElementById("enroll-label").value.trim().slice(0, 40);
+  try {
+    const begin = await (await post("/api/enroll/begin")).json();
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: unb64url(begin.challenge),
+      rp: { id: begin.rp_id, name: "Purser" },
+      user: { id: unb64url(begin.user_id), name: label || "Purser", displayName: label || "Purser" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+      attestation: "none", timeout: 120000 } });
+    const mine = await fingerprintOf(cred.response.getPublicKey());
+    const r = await post("/api/enroll/finish", {
+      id: begin.id, code: ENROLL_CODE || "", label,
+      credential_id: b64url(cred.rawId),
+      client_data_json: b64url(cred.response.clientDataJSON),
+      authenticator_data: b64url(cred.response.getAuthenticatorData()) });
+    const d = await r.json();
+    if (!r.ok) {
+      error.textContent = d.error === "code"
+        ? "That code didn't work. It may have expired or been used: start again on your enrolled device."
+        : "This device couldn't be added.";
+      return;
+    }
+    ENROLL_CODE = null;
+    document.getElementById("enroll-btn").hidden = true;
+    document.getElementById("enroll-done").hidden = false;
+    document.getElementById("enroll-fingerprint").textContent = mine;
+    if (d.fingerprint !== mine) {
+      error.className = "error warn";
+      error.textContent = "Warning: the gateway recorded a different key than this device made. Don't confirm it.";
+    }
+    document.getElementById("enroll-message").textContent = d.status === "pending"
+      ? `Added for ${d.person}, waiting for you. On a device you've already enrolled, confirm ${d.device} only if it shows this fingerprint:`
+      : `Added for ${d.person} as ${d.device}. Its fingerprint:`;
+    document.getElementById("enroll-check").textContent = d.status === "pending"
+      ? "Then sign in here." : "";
+  } catch (e) {
+    error.textContent = e && e.name === "NotAllowedError" ? "Cancelled." : "This device couldn't be added.";
+  }
+}
+
 // ---- views ----
 
 async function renderPending(el) {
@@ -195,5 +263,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("detail-close").addEventListener("click", () => document.getElementById("detail").close());
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
   document.addEventListener("visibilitychange", () => { if (!document.hidden && TOKEN) show(state.tab); });
-  if (TOKEN) start(); else showSignIn();
+  document.getElementById("enroll-btn").addEventListener("click", enroll);
+  document.getElementById("enroll-signin").addEventListener("click", () => {
+    document.getElementById("enroll").hidden = true;
+    showSignIn();
+    signIn();
+  });
+  if (ENROLL_CODE) showEnroll(); else if (TOKEN) start(); else showSignIn();
 });

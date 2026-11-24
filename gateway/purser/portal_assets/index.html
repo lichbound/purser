@@ -25,6 +25,20 @@
   <p class="error" id="signin-error" role="alert"></p>
 </section>
 
+<section id="enroll" class="signin" hidden>
+  <h1>Add this device</h1>
+  <p>Create a passkey for Purser on this phone or computer. Afterwards, confirm it on a device you've already enrolled.</p>
+  <label class="field">Name for this device <input id="enroll-label" maxlength="40" autocomplete="off" placeholder="My phone"></label>
+  <button class="btn primary" id="enroll-btn">Create a passkey</button>
+  <p class="error" id="enroll-error" role="alert"></p>
+  <div id="enroll-done" hidden>
+    <p id="enroll-message"></p>
+    <p class="fingerprint" id="enroll-fingerprint"></p>
+    <p class="muted" id="enroll-check"></p>
+    <button class="btn primary" id="enroll-signin">Sign in</button>
+  </div>
+</section>
+
 <div id="app" hidden>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="pending" aria-selected="true">Waiting <span class="count" id="pending-count"></span></button>

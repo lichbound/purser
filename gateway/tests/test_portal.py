@@ -5,6 +5,7 @@ certificate, over an in-process broker. Each protection is run against its
 vulnerable switch: the attack fails on the real build and succeeds on the switch.
 """
 
+import hashlib
 import json
 
 import pytest
@@ -13,8 +14,16 @@ from harness.portal_lab import ORIGIN, Browser, make_cert
 from harness.soft_passkey import SoftPasskey
 from purser import portal as portal_mod
 from purser.portal import IDLE_SECONDS, SESSION_SECONDS, Portal
+from purser.remote import person_message
 
 from test_approval import BOSS, Office
+
+
+def confirm(b, did, passkey, peer="person"):
+    """The person confirms a pending device, signing on one already enrolled (D33-C1)."""
+    c = b.person_challenge(peer, "confirm_device", did)
+    message = person_message(peer, c["nonce"], "confirm_device", c["target"])
+    return b.person_act(peer, c["nonce"], None, passkey.assert_(hashlib.sha256(message).digest()))
 
 
 class Clock:
@@ -43,6 +52,7 @@ class Home:
         self.helper_id = b.register_human_passkey("person", self.helper.public_key_spki,
                                                   self.helper.credential_id, "localhost",
                                                   self.helper.origin, None, {"device": self.phone_id})
+        confirm(b, self.helper_id, self.phone)
         self.clock = Clock()
         config = portal_mod.settings({"origin": ORIGIN, "cert": str(cert[0]), "key": str(cert[1]),
                                       "listen": "127.0.0.1", "port": 0})
@@ -282,8 +292,9 @@ def test_another_port_on_the_same_host_is_another_origin(home):
     """A passkey's relying party is the host alone; the enrolled origin pins the port too."""
     b = home.o.broker
     other = SoftPasskey(rp_id="portal.test", origin="https://portal.test:9999")
-    b.register_human_passkey("person", other.public_key_spki, other.credential_id, "portal.test",
-                             other.origin, None, {"device": home.phone_id})
+    did = b.register_human_passkey("person", other.public_key_spki, other.credential_id, "portal.test",
+                                   other.origin, None, {"device": home.phone_id})
+    confirm(b, did, home.phone)
     assert home.browser().sign_in(other).status == 401
     assert signin_entries(home) == []
 

@@ -72,10 +72,14 @@ class Home:
                                      passkey.assert_(hashlib.sha256(message).digest()))
         return self.b.person_act(peer, c["nonce"], (key or self.laptop).sign(message))
 
-    def add_passkey(self, authority=None):
+    def add_passkey(self, authority=None, confirm=True):
+        """A new passkey device. Under a device's window it's pending until Matt confirms
+        it on his laptop (D33-C1); `confirm=False` leaves it pending."""
         pk = SoftPasskey()
         did = self.b.register_human_passkey("matt", pk.public_key_spki, pk.credential_id,
                                             "localhost", pk.origin, None, authority)
+        if confirm and authority and "device" in authority and self.b.device_status(did)["status"] == "pending":
+            self.act("confirm_device", did)
         return pk, did
 
     def ask(self, body="Hello."):

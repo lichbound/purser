@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mail
-from .broker import FEATURES, INVITE_TTL, Broker, Denied
+from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Broker, Denied
 from .clock import ElapsedClock, VirtualClock
 from .http_tool import HttpClient
 from .smtp import MAIL_EFFECT_SECONDS, SmtpReceiver, load_config
@@ -335,6 +335,7 @@ class BrokerServer:
         # clients against what an older or more limited gateway would advertise.
         self.advertise = tuple(advertise)
         self.pairing: dict | None = None  # one open pairing window at a time
+        self.portal_origin: str | None = None  # set by the service when it runs a portal (D33)
         self._pairing_lock = threading.Lock()
         self.listener = None
         if real_clock:
@@ -601,15 +602,42 @@ class BrokerServer:
             self.broker.save_clock()
 
     def _open_pairing(self, person: str, authority: dict | None, seconds=PAIR_SECONDS) -> dict:
-        """One pairing window at a time; a new one replaces the old code."""
-        seconds = min(float(seconds), PAIR_SECONDS)  # shorter, never longer
+        """One pairing window at a time; a new one replaces the old code.
+
+        The operator's windows last at most PAIR_SECONDS; one a person's own device
+        opened, at most ENROLL_SECONDS (D33-C1), since what it adds still waits for
+        that person's confirmation."""
+        longest = ENROLL_SECONDS if authority and "device" in authority else PAIR_SECONDS
+        seconds = min(float(seconds), longest)  # shorter, never longer
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
         with self._pairing_lock:
             self.pairing = {"peer": person, "code_sha256": _sha256(code.encode()),
                             "expires": time.monotonic() + seconds,
                             "attempts": PAIR_ATTEMPTS, "authority": authority}
         return {"code": f"{code[:5]}-{code[5:]}", "expires_in": seconds,
-                "certificate_sha256": self.certificate_sha256}
+                "certificate_sha256": self.certificate_sha256, "portal": self.portal_origin}
+
+    def take_pairing(self, code) -> dict:
+        """Use up the open window's code: its person and authority, or Refused.
+
+        Callers check everything else first, so a malformed request can't burn the code.
+        """
+        if not isinstance(code, str):
+            raise Refused("wrong_code")
+        with self._pairing_lock:
+            window = self.pairing
+            if window is None or time.monotonic() > window["expires"]:
+                self.pairing = None
+                raise Refused("no_pairing_window")
+            given = _sha256(code.replace("-", "").upper().encode())
+            if not hmac.compare_digest(given, window["code_sha256"]):
+                window["attempts"] -= 1
+                if window["attempts"] <= 0:
+                    self.pairing = None  # too many wrong codes: the window closes
+                raise Refused("wrong_code")
+            if "enroll_code_reuse" not in self.broker.vulns:
+                self.pairing = None  # a code works once
+        return window
 
     def _close_where(self, match) -> None:
         with self._peers_lock:
@@ -654,18 +682,7 @@ class BrokerServer:
             raise Malformed("schema") from None
         if len(session_key) != 32 or not _is_p256(spki) or not 0 < len(p["credential_id"]) <= 512:
             raise Malformed("schema")
-        with self._pairing_lock:
-            window = self.pairing
-            if window is None or time.monotonic() > window["expires"]:
-                self.pairing = None
-                raise Refused("no_pairing_window")
-            given = _sha256(p["code"].replace("-", "").upper().encode())
-            if not hmac.compare_digest(given, window["code_sha256"]):
-                window["attempts"] -= 1
-                if window["attempts"] <= 0:
-                    self.pairing = None  # too many wrong codes: the window closes
-                raise Refused("wrong_code")
-            self.pairing = None  # a code works once
+        window = self.take_pairing(p["code"])
         person = window["peer"]
         try:
             device = self.broker.register_human_passkey(
@@ -673,7 +690,12 @@ class BrokerServer:
                 window["authority"])
         except Denied as d:  # e.g. the recovery was cancelled while the window was open
             raise Refused(d.reason) from None
-        return {"paired": person, "device": device, "handles": self.broker.root_handles(person)}
+        status = self.broker.device_status(device)
+        if status["status"] != "active":  # waits for the person's confirmation (D33-C1)
+            return {"paired": person, "device": device, "status": status["status"],
+                    "fingerprint": status["fingerprint"], "handles": []}
+        return {"paired": person, "device": device, "status": "active",
+                "fingerprint": status["fingerprint"], "handles": self.broker.root_handles(person)}
 
     def _open_remote(self, peer: Peer, frame: dict) -> tuple[str, dict]:
         """Check a remote frame's proof. Returns the verified peer name and the request."""
@@ -802,7 +824,7 @@ class BrokerServer:
         action, target = result["action"], result["target"]
         if action == "pair":
             # The person's own device allowed it: no waiting (D20).
-            return {**result, **self._open_pairing(name, result.pop("authority"))}
+            return {**result, **self._open_pairing(name, result.pop("authority"), ENROLL_SECONDS)}
         if action in ("revoke_device", "replace_key"):
             gone = target if action == "revoke_device" else result["device"]
             self._close_where(lambda p: p.device == gone and p is not peer)

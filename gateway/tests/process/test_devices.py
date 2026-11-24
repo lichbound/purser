@@ -128,6 +128,9 @@ def test_a_device_adds_a_second_device_without_the_operator(home):
     r = s.mac.act("pair")
     assert r["ok"] and r["code"]
     phone = Phone(s, r["code"])
+    waiting = {d["device"]: d for d in s.mac.devices()["devices"]}[phone.id]
+    assert waiting["status"] == "pending" and waiting["fingerprint"]  # until Matt confirms it (D33-C1)
+    assert s.mac.act("confirm_device", phone.id)["ok"]
     listed = {d["device"]: d for d in phone.devices()["devices"]}
     assert listed[phone.id]["added_by"] == s.mac.id and listed[phone.id]["current"]
     aid = ask(s)
@@ -138,6 +141,7 @@ def test_a_device_adds_a_second_device_without_the_operator(home):
 def test_removing_a_lost_device_ends_it_everywhere(home):
     s = home()
     phone = Phone(s, s.mac.act("pair")["code"])
+    assert s.mac.act("confirm_device", phone.id)["ok"]
     approved_by_phone = ask(s, "From the phone.")
     assert phone.decide(approved_by_phone)["ok"]
     pending = ask(s, "Still waiting.")
