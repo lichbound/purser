@@ -1,5 +1,8 @@
 # Approving from your own device: PC, Mac or a nearby phone
 
+To try the portal on an iPhone over Tailscale (D33, steps 47–51), follow
+[portal-trial.md](portal-trial.md).
+
 ## Approving on this PC
 
 Run the helper locally and open **http://localhost:8790** in this PC's browser.
