@@ -4,13 +4,16 @@
 #     sh gateway/service/install.sh
 #
 # It writes ~/.config/systemd/user/purser.service and a `purser-admin` command in
-# ~/.local/bin, then enables and starts the service. Nothing system-wide changes;
-# systemd must already be on in /etc/wsl.conf ([boot] systemd=true).
+# ~/.local/bin. If ~/.purser/service has no service.json yet, it runs `purser-admin init`
+# (D35, step 54), which checks the machine, asks a few questions, and writes a validated
+# configuration that starts in signed mode. Only then does it enable and start the service.
+# Nothing system-wide changes: init prints any system commands for you to run.
+# systemd must already be on (in WSL: /etc/wsl.conf, [boot] systemd=true).
 #
-# State lives in ~/.purser/service (owner-only). Settings, if you want any, go in
-# ~/.purser/service/service.json, for example:
-#     {"remote_port": 8753, "smtp_config": "/home/YOU/.purser/icloud.json"}
-# then: systemctl --user restart purser
+# For a scripted install (a disposable VM, say), give init its answers:
+#     PURSER_INIT_ANSWERS=/path/answers.json sh gateway/service/install.sh
+#
+# State lives in ~/.purser/service (owner-only). An existing service.json is left alone.
 #
 # Undo: systemctl --user disable --now purser; rm ~/.config/systemd/user/purser.service
 #       ~/.local/bin/purser-admin   (the state directory is left alone)
@@ -60,6 +63,19 @@ ADMIN
 chmod 755 "$BIN_DIR/purser-admin"
 
 systemctl --user daemon-reload
+
+if [ ! -f "$HOME/.purser/service/service.json" ]; then
+    if [ -n "${PURSER_INIT_ANSWERS:-}" ]; then
+        "$BIN_DIR/purser-admin" init --answers "$PURSER_INIT_ANSWERS" || exit 1
+    elif [ -t 0 ]; then
+        "$BIN_DIR/purser-admin" init || exit 1
+    else
+        echo "No configuration yet. Run: purser-admin init"
+        echo "then: systemctl --user enable --now purser"
+        exit 0
+    fi
+fi
+
 systemctl --user enable --now purser
 sleep 2
 systemctl --user --no-pager status purser | head -5

@@ -955,6 +955,28 @@ document. `purser-admin check [--json]` asks the service, or without one reads t
 is (settings, file modes, certificates, the schema opened read-only, people and mounts), with the
 service's own checks marked skipped. It exits 1 if anything fails.
 
+<a id="purser-admin-init"></a>**`purser-admin init`** (step 54, D35(2)) is a command-line tool, not an operator-socket operation; it
+needs no service and refuses a state directory that has `service.json` or `broker.db`. `--answers FILE` takes
+JSON with exactly these keys:
+
+- `locker` (required): `"tpm"` (WSL with Purser's Windows TPM helper only) or `"file"` (lab);
+- `root_request_caps` (required): as in `service.json`, checked by the service's own rule; never defaulted;
+- `remote_host`: `"0.0.0.0"` (default) or `"127.0.0.1"`; `remote_port`: default 8753;
+- `portal`: `{"origin", "cert", "key"}` or `{"lab": NAME}` (a `.test` name; a self-signed certificate is made
+  at `STATE/portal-tls/`), each optionally with `listen` and `port` (default 8755);
+- `mail_import`: `{"file", "owner"}`, a mail configuration to import after the first start. It is checked by
+  metadata only (exists, regular file, the operator's, mode 0600) and never opened.
+
+It writes `service.json` (`locker`, `remote_host`, `remote_port`, `root_request_caps`, and `portal` if given)
+only if the offline `check` of a staged copy has no failure. `--json` prints `{"written", "config",
+"prerequisites", "checks", "notes", "fixes", "next"}`, or on refusal `{"error", "prerequisites", "fixes"}`
+with exit 1. `prerequisites` and `checks` items are `{"check", "status", "detail", "fix"?}`; `fixes` are
+commands for the operator to run, never run by `init`. The only commands `init` runs are `loginctl show-user`
+and `tailscale status --json`.
+
+Init vulnerable controls (tests only): `init_overwrites_state`, `init_loose_modes`, `init_runs_fix_commands`,
+`init_reads_secret_files`, `init_skips_validation`.
+
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
 - `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.

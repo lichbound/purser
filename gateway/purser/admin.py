@@ -6,6 +6,9 @@ It speaks to the service's operator socket (`STATE/operator.sock`), which
 takes operator operations only. Credentials are typed without echo and
 never printed; handles never leave the gateway.
 
+    init [--answers FILE] [--json]         a new service's first configuration: checks the machine,
+                                           asks, validates, writes service.json; prints any system
+                                           commands for you to run and never runs them (D35)
     status                                 what's running, the pin, the clock
     check [--json]                         is it set up right? works with or without a running
                                            service; read-only; exits 1 if anything fails
@@ -150,6 +153,50 @@ def _bounds(args) -> dict:
     return bounds
 
 
+def _init(state: Path, args) -> int:
+    """`init`: a guided first configuration; no service needed, and none may exist yet (D35(2))."""
+    from . import init
+    vulns = [v for v in args.vulns.split(",") if v]
+    unknown = set(vulns) - init.VULNERABILITIES
+    if unknown:
+        print(f"purser-admin: unknown init vulnerabilities {sorted(unknown)}", file=sys.stderr)
+        return 1
+    say = (lambda *a: print(*a, file=sys.stderr)) if args.json else print
+
+    def ask(prompt, default):
+        try:
+            text = input(f"{prompt} [{default}]: " if default else f"{prompt}: ")
+        except EOFError:
+            raise init.InitError("no answer given; nothing was written") from None
+        return text.strip() or default
+
+    try:
+        host = init.probe(args.platform, vulns)
+        if args.answers is not None:
+            answers = json.loads(args.answers.read_text())
+        else:
+            init._refuse_existing(state.expanduser(), vulns)  # before asking anything
+            for line in init.lines({"prerequisites": init.prerequisites(host)}):
+                say(line)
+            say("")
+            answers = init.interview(host, ask, say)
+        result = init.run(state, answers, host, vulns)
+    except init.InitError as exc:
+        failed = {"error": str(exc), "prerequisites": exc.items, "fixes": exc.fixes}
+        if args.json:
+            print(json.dumps(failed, indent=1))
+        else:
+            for line in init.lines(failed):
+                print(line, file=sys.stderr)
+            print(f"purser-admin init: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f"purser-admin init: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=1) if args.json else "\n".join(init.lines(result)))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="purser-admin", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -157,6 +204,11 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     sub.add_parser("check").add_argument("--json", action="store_true", help="the report as JSON")
+    init = sub.add_parser("init")
+    init.add_argument("--answers", type=Path, help="answers as JSON instead of questions")
+    init.add_argument("--json", action="store_true", help="the result as JSON")
+    init.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
+    init.add_argument("--platform", choices=("wsl", "linux"), help=argparse.SUPPRESS)  # tests only
     docs = sub.add_parser("doc").add_subparsers(dest="sub", required=True)
     doc = docs.add_parser("add")
     doc.add_argument("object")
@@ -248,6 +300,9 @@ def main(argv=None) -> int:
     pane.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args(argv)
     state = args.state.expanduser()
+
+    if args.cmd == "init":
+        return _init(state, args)
 
     if args.cmd == "check":
         from . import check
