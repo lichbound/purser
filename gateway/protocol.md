@@ -943,6 +943,18 @@ retains JSON integers and the budget arithmetic remains SQLite/Python integers.
 Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
 `pane_no_origin_check`, `pane_account_mutation`, `pane_rounded_budgets`, `pane_signout_unconfirmed`.
 
+**`check`** (step 53), an operator-socket operation, read-only, never journaled: `{"service": "running",
+"checks": [{"check", "status", "detail"}], "summary": {"ok", "warn", "fail"}}`. `status` is `ok`, `warn`
+(works, but look) or `fail` (won't start, or unsafe as configured). It covers the state directory's and
+`service.json`'s modes, the Locker backend, the gateway and portal certificates (readable, key matches,
+the portal's names its host, expiry: warning within 30 and 14 days), signed or interim mode, lab push
+settings on a TPM service, the schema, the clock, the Locker, held effects, people without an active
+device, missing envelopes, unowned documents in signed mode, mapped directories that are gone, account
+health from the last check, the portal listener and notices. It never reads a credential, key, token or
+document. `purser-admin check [--json]` asks the service, or without one reads the state directory as it
+is (settings, file modes, certificates, the schema opened read-only, people and mounts), with the
+service's own checks marked skipped. It exits 1 if anything fails.
+
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
 - `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.

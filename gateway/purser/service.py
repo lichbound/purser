@@ -77,7 +77,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
                 "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
-                "view.portal", "view.devices", "portal.signout"}
+                "view.portal", "view.devices", "portal.signout", "check"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -290,6 +290,9 @@ class Service:
             if op == "account.import-mail":
                 return b.account_import_mail(**args)
             return getattr(b, op.replace(".", "_"))(**args)
+        if op == "check":  # read-only: is this service set up right? (purser/check.py)
+            from . import check
+            return check.live(self)
         if op == "view.portal":
             return self._portal_view()
         if op == "view.devices":

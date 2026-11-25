@@ -7,6 +7,8 @@ takes operator operations only. Credentials are typed without echo and
 never printed; handles never leave the gateway.
 
     status                                 what's running, the pin, the clock
+    check [--json]                         is it set up right? works with or without a running
+                                           service; read-only; exits 1 if anything fails
     doc add OBJECT FILE [--name NAME] [--owner PERSON]
                                            add a document (version 1) owned by a person (D31)
     doc own --owner PERSON [OBJECT ...]    give unowned documents an owner (all unowned if none named)
@@ -154,6 +156,7 @@ def main(argv=None) -> int:
     ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
+    sub.add_parser("check").add_argument("--json", action="store_true", help="the report as JSON")
     docs = sub.add_parser("doc").add_subparsers(dest="sub", required=True)
     doc = docs.add_parser("add")
     doc.add_argument("object")
@@ -245,6 +248,18 @@ def main(argv=None) -> int:
     pane.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args(argv)
     state = args.state.expanduser()
+
+    if args.cmd == "check":
+        from . import check
+        try:
+            report = request(state, "check")
+        except AdminError as exc:
+            if "is it running?" not in str(exc):
+                print(f"purser-admin: {exc}", file=sys.stderr)
+                return 1
+            report = check.offline(state)
+        print(json.dumps(report, indent=1) if args.json else "\n".join(check.lines(report)))
+        return 1 if report["summary"]["fail"] else 0
 
     try:
         if args.cmd == "status":
