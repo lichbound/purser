@@ -139,7 +139,8 @@ python3 device/purser_person.py pair --gateway 127.0.0.1:8763 --code THE-CODE
    ✅ "Add this device" appears.
 3. Type a name (for example "Matt's iPhone") and tap **Create a passkey**. Allow Face ID and save
    to iCloud Keychain.
-   ✅ The phone shows "waiting for you" and a fingerprint like `4F2A 9C1E 77B0 D3A5`.
+   ✅ The phone asks you to confirm it on an enrolled device and shows a fingerprint like
+   `4F2A 9C1E 77B0 D3A5`. **It can't sign in until you confirm it there.**
 4. On the PC's helper page, the new device shows as pending with a fingerprint.
    ✅ **The two fingerprints match exactly.** Then **Confirm with passkey** (Windows Hello).
 5. On the iPhone, tap **Sign in**, then Face ID.

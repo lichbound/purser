@@ -80,7 +80,11 @@ async function signIn() {
       client_data_json: b64url(cred.response.clientDataJSON),
       authenticator_data: b64url(cred.response.authenticatorData),
       signature: b64url(cred.response.signature) });
-    if (!r.ok) { error.textContent = "Sign-in didn't work. Use a passkey enrolled for this portal."; return; }
+    if (!r.ok) {
+      error.textContent = "Sign-in didn't work. If you just added this device, it can't sign in until you "
+        + "confirm it on a device you've already enrolled (Devices, then Confirm with passkey).";
+      return;
+    }
     const s = await r.json();
     TOKEN = s.token;
     try { sessionStorage.setItem(TOKEN_KEY, TOKEN); } catch {}
@@ -154,10 +158,13 @@ async function enroll() {
       error.textContent = "Warning: the gateway recorded a different key than this device made. Don't confirm it.";
     }
     document.getElementById("enroll-message").textContent = d.status === "pending"
-      ? `Added for ${d.person}, waiting for you. On a device you've already enrolled, confirm ${d.device} only if it shows this fingerprint:`
+      ? `One more step before this device can sign in. On a device you've already enrolled (such as your `
+        + `computer's Purser page), open Devices, find ${d.device}, and check it shows this fingerprint:`
       : `Added for ${d.person} as ${d.device}. Its fingerprint:`;
     document.getElementById("enroll-check").textContent = d.status === "pending"
-      ? "Then sign in here." : "";
+      ? "If it matches, choose Confirm with passkey there. Then come back here and sign in." : "";
+    document.getElementById("enroll-signin").textContent = d.status === "pending"
+      ? "I've confirmed it: sign in" : "Sign in";
   } catch (e) {
     error.textContent = e && e.name === "NotAllowedError" ? "Cancelled." : "This device couldn't be added.";
   }
@@ -414,6 +421,12 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
   document.addEventListener("visibilitychange", () => { if (!document.hidden && TOKEN) show(state.tab); });
+  // A notice arriving while the portal is open refreshes what's shown (the worker says only that one came).
+  const refresh = () => { if (!document.hidden && TOKEN && !document.getElementById("detail").open) show(state.tab); };
+  if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
+    if (e.data && e.data.purser === "notice") refresh();
+  });
+  setInterval(refresh, 30000);
   document.getElementById("enroll-btn").addEventListener("click", enroll);
   document.getElementById("enroll-signin").addEventListener("click", () => {
     document.getElementById("enroll").hidden = true;
