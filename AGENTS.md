@@ -75,7 +75,7 @@ wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest pyth
 ```
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
 ```
 
 From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. Runtime depends on the current suite and host. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
@@ -85,7 +85,7 @@ The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.m
 Bosun's tests run the same way from `Orchestrator/`; against the current Locker-enabled gateway, use the disposable file profile:
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/Orchestrator && PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/Orchestrator && PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests"
 ```
 
 Its whole demo is one command per machine; see [Orchestrator/README.md](Orchestrator/README.md#the-easy-way-one-command-on-each-machine). It uses Matt's own files, `~/.purser/icloud.json` (mail) and `~/.purser/gemini.json` (model key). He writes them with getpass scripts. **Never read or print them.** Real mail goes out only after Matt confirms it: typing `send`, or approving with Touch ID.
@@ -153,3 +153,6 @@ If a change would weaken any of these, stop and ask.
 ## Where things stand
 
 Use [STATUS.md](STATUS.md) for current implementation, validation, review, hardware and deployment status across Purser and Bosun. The README handoff identifies active work; SPEC.md §7–9 defines evidence, limits and open questions. Dated reports retain the results recorded at each step. Do not infer the live service's version or configuration from the checkout.
+
+- **Record authority:** use [README.md](README.md) for the active handoff, [STATUS.md](STATUS.md) for current implementation/review/hardware/deployment state, [SPEC.md](SPEC.md) for current behavior and limits, and [docs/decisions.md](docs/decisions.md) for accepted decisions. Dated reports and older proposals are evidence/history, not a newer override.
+- **Before adding a gateway test:** compare basenames across `gateway/tests/` and `gateway/tests/process/` to avoid pytest collection collisions; `test_basename.py` may appear in only one of the two directories.
