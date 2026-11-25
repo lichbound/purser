@@ -15,6 +15,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 > - **Test environment:** `zbar-tools` is installed in WSL for the QR decode tests.
 > - **New:** [step 53](gateway/reports/gateway-53-check.md) adds `purser-admin check`, a read-only setup check; run it before the live upgrade (W06).
 > - **Golden path ([D34](docs/decisions.md#d34)):** [Bosun slice 10](Orchestrator/reports/slice-10.md) adds signed setup and renewal (`bosun.signed`): admitted by Matt's zero-operation invitation, exact scope approved on his device, renewed between runs. Next: slice 11 (typed Gemini), slice 12 (`bosun golden` and the upgrade guide).
+> - **Deployment ([D35](docs/decisions.md#d35), 2026-11-25):** `purser-admin init`, first-person onboarding in the portal, "Connect an agent", snapshot/restore with a fence, and `upgrade`, as gateway steps 54–58 (W11). The golden path now starts from a fresh install on a disposable VM (D35(7)); slice 12 follows steps 54–56. Slice 11 is independent.
 > - **Next:** Matt's disposition of review I2 (restart may repeat one notice; recommended: accept). The rest of W10 on the phone: decline, revocation, the pane, certificate renewal. Then the hardware session (W02), the outside human review (W09), and the live upgrade (W06). Matt has a domain available if internet-facing tests are ever wanted; that would amend D33(2).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched.
 >
