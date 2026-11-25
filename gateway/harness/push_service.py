@@ -10,6 +10,7 @@ Paths:
     /sub/<id>       201, as a push service accepts a message
     /gone/<id>      410: the subscription no longer exists
     /fail/<id>      503: try again later
+    /flaky/<id>     503 while `down` is set, 201 otherwise: an outage that ends
     /redirect/<id>  302 to `redirect_to`
 """
 
@@ -48,6 +49,7 @@ class PushService:
         self.cert, key = make_cert(directory, host="localhost")
         self.log: list[dict] = []
         self.redirect_to = redirect_to
+        self.down = False
         service = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -63,6 +65,8 @@ class PushService:
                 if kind == "redirect":
                     self.send_response(302)
                     self.send_header("Location", service.redirect_to)
+                elif kind == "flaky":
+                    self.send_response(503 if service.down else 201)
                 else:
                     self.send_response({"sub": 201, "gone": 410, "fail": 503}.get(kind, 404))
                 self.send_header("Content-Length", "0")

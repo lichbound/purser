@@ -1071,6 +1071,10 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
     429, a timeout or a refused connection is tried 3 times in all, with backoff, then counted
     as failed. Any other answer, including a redirect, is a failure that isn't retried or
     followed. No answer changes authority.
+  - **Only delivery counts** (step 52, review I1): what a device has been told (the items, the
+    2-minute and 6-hour timings) is recorded only when the push service accepts the notice. A
+    failed notice stays due and is tried again after 60 s, then at each pass, until it's
+    delivered or no longer due.
   - A subscription whose device is no longer active (revoked, retired, discarded, or the person
     gone) ends at the next pass (journaled `dropped`) and is never sent to.
   - The service worker `/sw.js` (scope `/`, allowed by `worker-src 'self'`) shows the notice and
@@ -1083,7 +1087,7 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
 Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
 `portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
 `portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
-`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`. Step 50: portal `portal_any_device_signs`, `portal_truncated_display`; broker `portal_stop_widens`.
+`portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`, `push_marks_before_delivery` (step 52). Step 50: portal `portal_any_device_signs`, `portal_truncated_display`; broker `portal_stop_widens`.
 
 `purser-admin` (`python3 -m purser.admin`) is the command-line client; `gateway/service/install.sh` installs the service as a systemd user unit in WSL.
 

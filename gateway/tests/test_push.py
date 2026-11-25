@@ -319,3 +319,42 @@ def test_switching_off_ends_only_this_devices_subscription(home, service):
     assert tab.post("/api/push/subscribe", Subscriber(service).subscription()).status == 200
     assert tab.post("/api/push/unsubscribe").json() == {"unsubscribed": True}
     assert home.b.push_subscribed(home.phone_id) and not home.b.push_subscribed(other_id)
+
+
+
+# ---- a failed notice stays due (step 52, review I1) ----------------------------------
+
+def test_an_outage_delays_a_notice_but_never_loses_it(make, service):
+    for vulns, recovered in (((), True), (["push_marks_before_delivery"], False)):
+        h = make(vulns)
+        sub = h.subscribed("flaky")
+        service.down = True
+        aid = h.o.ask(to=(BOSS,))
+        assert h.notifier.tick() == []
+        assert len(service.to(sub)) == 3 and h.notifier.stats["failed"] == 1
+        service.down = False
+        assert h.notifier.tick() == []  # not every pass: a pause after a failure
+        h.clock.t += push.RETRY_AFTER_FAILURE_SECONDS
+        delivered = h.notifier.tick()
+        assert (delivered == [(h.phone_id, "waiting")]) == recovered
+        if recovered:
+            assert sub.notice(service.to(sub)[-1]) == push.WAITING
+            h.clock.t += push.COALESCE_SECONDS + 1
+            assert h.notifier.tick() == []  # once delivered, not again for the same item
+        assert h.b._approval(aid)["status"] == "pending"  # authority untouched either way
+        service.down = False
+
+
+def test_a_failed_recovery_notice_is_retried_within_minutes(make, service):
+    for vulns, recovered in (((), True), (["push_marks_before_delivery"], False)):
+        h = make(vulns)
+        sub = h.subscribed("flaky")
+        service.down = True
+        h.b.begin_enrollment("person")
+        assert h.notifier.tick() == []
+        service.down = False
+        h.clock.t += push.RETRY_AFTER_FAILURE_SECONDS
+        assert (h.notifier.tick() == [(h.phone_id, "recovery")]) == recovered
+        if recovered:
+            entry = service.to(sub)[-1]
+            assert sub.notice(entry) == push.RECOVERY and entry["headers"]["urgency"] == "high"

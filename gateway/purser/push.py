@@ -14,6 +14,10 @@ The push service learns that a push happened and when; never what it says.
   hours while it waits. At a restart, anything still waiting is notified once.
 - **Where:** HTTPS only, port 443, to known push-service hosts; never an
   address, never a redirect. A lab may add hosts (and any port) in service.json.
+- **Only delivery counts** (step 52, review I1): what a device has been told
+  changes only when the push service accepts the notice. A failed notice stays
+  due and is tried again a minute later, so a push service's outage delays a
+  notice but never loses it.
 - **Lifetime:** one subscription per device. It ends when its device is no
   longer active (revoked, retired, discarded), on a 404 or 410, or when the
   person switches it off. A failure retries three times and never touches
@@ -43,6 +47,7 @@ VULNERABILITIES = frozenset({
     "push_any_endpoint",  # a subscription may name any HTTPS URL (the gateway's requests go anywhere)
     "push_follows_redirects",  # the sender follows a push service's redirect
     "push_repeat",  # no rate limit or deduplication
+    "push_marks_before_delivery",  # a notice counts as given before it's delivered: a failure loses it (review I1)
 })
 
 KNOWN_HOSTS = ("push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com",
@@ -52,6 +57,7 @@ RECOVERY = {"title": "Purser", "body": "A recovery is waiting. Open Purser.", "k
 PADDED = 160  # every plaintext is padded to this many bytes
 COALESCE_SECONDS = 120.0
 RECOVERY_REPEAT_SECONDS = 6 * 3600.0
+RETRY_AFTER_FAILURE_SECONDS = 60.0  # a notice that failed is due again after this, not every pass
 TTL_SECONDS = 24 * 3600
 ATTEMPTS = 3
 VAPID_REF = "push:vapid"
@@ -216,11 +222,23 @@ class Notifier:
         live = "push_to_revoked_device" not in self.vulns
         for sub in self.b.push_subscriptions(drop_inactive=live):
             due = self._due(sub)
-            if due is not None and self._send(sub, due):
-                sent.append((sub["device"], due["kind"]))
+            if due is None:
+                continue
+            notice, delivered = due
+            if "push_marks_before_delivery" in self.vulns:
+                delivered()
+            if self._send(sub, notice):
+                delivered()  # only now has this device been told
+                sent.append((sub["device"], notice["kind"]))
+            else:
+                self.state[sub["device"]]["retry_at"] = self.now() + RETRY_AFTER_FAILURE_SECONDS
         return sent
 
-    def _due(self, sub) -> dict | None:
+    def _due(self, sub):
+        """The notice due for this device now, and what to record once it's delivered; or None.
+
+        Nothing about what the device has been told changes here: a failed delivery
+        leaves the same notice due (review I1)."""
         peer, device, now = sub["peer"], sub["device"], self.now()
         try:
             waiting = self.portal._pending(peer)
@@ -228,27 +246,32 @@ class Notifier:
         except Exception:  # a person or view gone mid-pass: nothing to say this time
             return None
         s = self.state.setdefault(device, {"seen": set(), "waiting_at": None, "recoveries": set(),
-                                           "recovery_at": None})
+                                           "recovery_at": None, "retry_at": None})
+        if s.get("retry_at") is not None and now < s["retry_at"]:
+            return None  # the last notice failed; try again after a pause, not every pass
         repeat = "push_repeat" in self.vulns
         new_recovery = recoveries - s["recoveries"]
         if recoveries and (repeat or new_recovery or s["recovery_at"] is None
                            or now - s["recovery_at"] >= RECOVERY_REPEAT_SECONDS):
-            s["recoveries"], s["recovery_at"] = set(recoveries), now
-            return dict(RECOVERY)
-        s["recoveries"] = recoveries & s["recoveries"]
+            def told_of_recovery():
+                s["recoveries"], s["recovery_at"], s["retry_at"] = set(recoveries), now, None
+            return dict(RECOVERY), told_of_recovery
+        s["recoveries"] = recoveries & s["recoveries"]  # forget recoveries that ended
         new = set(waiting) - s["seen"]
         s["seen"] &= set(waiting)  # forget what no longer waits
         if not waiting or not (new or repeat):
             return None
         if not repeat and s["waiting_at"] is not None and now - s["waiting_at"] < COALESCE_SECONDS:
             return None  # its items stay unseen, for the next allowed notice
-        s["seen"] |= set(waiting)
-        s["waiting_at"] = now
         notice = dict(WAITING)
         if "push_payload_details" in self.vulns:
             item = waiting[sorted(new or waiting)[-1]]
             notice["body"] = f"{item.get('op')} asked by {' > '.join(item.get('requested_by') or [])}"
-        return notice
+
+        def told_of_waiting():
+            s["seen"] |= set(waiting)
+            s["waiting_at"], s["retry_at"] = now, None
+        return notice, told_of_waiting
 
     def _send(self, sub, notice) -> bool:
         body = encrypt(notice_body(notice), sub["p256dh"], sub["auth"])
