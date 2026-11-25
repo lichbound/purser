@@ -19,6 +19,7 @@ from .channel import read_bundle, secret_file
 from .client import canonical
 from . import state_json
 from .service_run import configuration, execute, execute_remote
+from . import signed
 
 VULNERABILITIES = frozenset({"overlapping_runs"})
 
@@ -37,7 +38,7 @@ def exclusive(path):
         os.close(fd)
 
 
-def tick(config_path, directory, name, *, vulnerabilities=(), runner=execute):
+def tick(config_path, directory, name, *, vulnerabilities=(), runner=execute, authority=signed.ensure_authority):
     if set(vulnerabilities) - VULNERABILITIES:
         raise ValueError("unknown schedule vulnerable control")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", name):
@@ -48,8 +49,15 @@ def tick(config_path, directory, name, *, vulnerabilities=(), runner=execute):
     state_path = config_path.parent / "schedule.json"
     with exclusive(config_path.parent / "schedule.lock"):
         state = read_bundle(state_path) if state_path.exists() else {"schema": 1, "next": 1, "active": None}
-        fingerprint = hashlib.sha256(canonical(config).encode()).hexdigest()
         active = state["active"]
+        # A signed coordinator renews its root between runs (D34(4)); unapproved, nothing new starts.
+        renewal = authority(config_path, active_run=bool(active))
+        if renewal["state"] == "waiting" and not active:
+            return {"run": None, "directory": None, "state": "waiting_for_authority",
+                    "detail": renewal.get("detail"), "reserved": False}
+        if renewal["state"] == "renewed":
+            config = configuration(config_path)
+        fingerprint = hashlib.sha256(canonical(config).encode()).hexdigest()
         if active and "overlapping_runs" not in vulnerabilities:
             if active["configuration"] != fingerprint:
                 raise ValueError("unfinished run has another configuration; inspect it before changing scope")

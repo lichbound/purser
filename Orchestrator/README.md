@@ -5,6 +5,8 @@ hardware/deployment evidence and outstanding Purser integration requests. The
 dated handoff below records slice 9's original delivery; its later
 [Claude review](reports/slice-9.md#review-claude-2026-10-19) added regression tests.
 
+**Slice 10 (2026-11-24, [report](reports/slice-10.md), D34):** `python3 -m bosun.signed` sets up a coordinator on a person-signed service. The person admits it with a zero-operation invitation; it asks for its exact scope; it adopts only that approval; and the scheduler renews it 24 hours before expiry, between runs, waiting rather than widening. Interim `service_setup` is unchanged. Next: typed Gemini (slice 11) and `bosun golden` (slice 12).
+
 Slice 9 versions Bosun's persisted state, migrates legacy databases with a
 saved copy, and refuses state written by newer Bosun versions. See [the slice 9
 report](reports/slice-9.md). Slice 8 joined the standing service and scheduled

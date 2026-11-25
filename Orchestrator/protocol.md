@@ -40,7 +40,62 @@ purser-remote-v1\n<base64 connection challenge>\n<sequence>\n<peer>\n<exact requ
 
 Frames are a four-byte unsigned big-endian length followed by a UTF-8 JSON object, at most 1 MiB. Request fields are `v`, `id`, `op`, `handle`, `args`. The proof envelope is `{"req":text,"proof":{"peer","seq","sig"}}`. Replies correlate `re` to `id`. A pre-request `unknown_session` denial has `re:null` and is recognized only as a session-authentication refusal. Other unusable replies become `ReplyLost`. Transport never retries effects automatically.
 
-## Negotiation
+## Signed setup and renewal (slice 10, D34)
+
+No gateway wire operation changes; Bosun uses `root.request` and `root.status` (Purser step 36) as an
+ordinary client.
+
+`python3 -m bosun.signed --state DIR --person PERSON --recipient ADDRESS --invitation FILE [--directory DIR
+--input-a FILE --input-b FILE --prefix NAME --grant-recipient ADDRESS --lifetime SECONDS --reports N
+--model-endpoint 'POST URL' --model-calls N --address HOST:PORT --confirm-send --wait SECONDS]`:
+
+1. Refuses unless the service's `status` reports `root_authority.mode: "signed"`; interim services keep
+   `service_setup`.
+2. Checks that the invitation file's `certificate_sha256` (from `purser_person.py invite-client`, a
+   zero-operation invitation, D28-C2) equals the service's.
+3. Adds the five documents with `purser-admin doc add ... --owner PERSON` (D31). No operator root is issued.
+4. Writes the coordinator's new Ed25519 key to `setup.json` **before** enrolling with the invitation, so a
+   lost enrollment reply can't orphan the identity.
+5. Sends `root.request {"person", "scope", "idem": "<peer>-setup"}`. The scope is exactly:
+   - `ops` derive, read, send and write (plus http with a model);
+   - the five `objects`;
+   - `recipients`: the recipient and the grant recipient;
+   - `expires_in`: the lifetime;
+   - `budget`: reports × (two analysts' model calls + 1 mail), or reports without a model;
+   - `endpoints`: the model endpoint, if any.
+
+   After a lost reply it asks again under the same `idem`, and the gateway replays the same request.
+6. Polls `root.status` every 2 s for up to `--wait` seconds (default 280; requests expire after 300). It
+   adopts only a status that is `approved`, names this coordinator as `requester` and this `person`, has a
+   `scope` canonically equal to what the gateway first recorded for this request, and has an active
+   `grant_status` and a handle. Declined, expired or used requests stop setup; a mismatched approval is
+   refused. If the wait ends first, setup exits 2 with nothing adopted. Rerunning resumes from `setup.json`
+   and never asks twice.
+7. Writes `coordinator.json` exactly as interim setup does (the adopted handle is `parent`), and a mode-0600
+   `authority.json` beside it:
+
+   ```json
+   {"schema":1,"mode":"signed","person":"matt","scope":{...},"lifetime":604800,"reports":7,
+    "request":"root-...","grant":"g-...","renewal":null}
+   ```
+
+   `setup.json` additionally holds `{documents, key, address, peer, idem, request, scope}`. It holds the
+   coordinator's key and must stay private.
+
+**Renewal.** Before reserving a new run, `schedule` calls `signed.ensure_authority`. It does nothing for an
+interim coordinator (no `authority.json`) or while a run is unfinished. Otherwise it describes the
+coordinator's root grant. With 24 hours or more left and no renewal in progress, it does nothing. Otherwise:
+
+- It sends `root.request` with **the same scope as `authority.json`** and `idem`
+  `<peer>-renew-<grant>-<attempt>`, recorded in `authority.json` before the wire.
+- It polls as in setup. On adoption it replaces `parent` in `coordinator.json` and records the new request
+  and grant.
+- A declined or lapsed request starts attempt *n+1* at the next tick.
+- While unapproved, `schedule` returns `{"run": null, "state": "waiting_for_authority", "detail",
+  "reserved": false}` (exit 2) and reserves nothing.
+
+An expired root counts as 0 seconds left.
+
 
 `hello` takes `handle:null`, `args:{}` and must return the expected `peer`, `protocol:1` and optional `features` array. Omission means baseline; malformed features or wrong identity/protocol is refused. Unknown names are ignored. Live constructors accept no manually enabled feature profile.
 
