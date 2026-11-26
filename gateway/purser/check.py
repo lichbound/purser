@@ -122,9 +122,9 @@ def _config_items(state: Path, settings: dict) -> list[dict]:
     items = [_mode(state, 0o700, "state directory")]
     if (state / "service.json").exists():
         items.append(_mode(state / "service.json", 0o600, "service.json"))
-    tpm = settings["locker"] == "tpm"
+    tpm = settings["locker"] in ("tpm", "linux-tpm")
     items.append(_item("locker backend", "ok" if tpm else "warn",
-                       "tpm" if tpm else "file: a lab backend, not for a live service (D30)"))
+                       settings["locker"] if tpm else "file: a lab backend, not for a live service (D30)"))
     tls = state / "tls"
     if (tls / "cert.pem").exists():
         items += _cert("gateway", tls / "cert.pem", tls / "key.pem")

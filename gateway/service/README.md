@@ -7,6 +7,10 @@ picks up the new one without a restart. For the timer to work, this user must be
 `tailscale cert` (once: `sudo tailscale set --operator=$USER`). `purser-admin check` warns when the
 portal's certificate ends within 14 days, and fails once it has ended.
 
+On plain Linux with a TPM, `init` offers the `linux-tpm` Locker (step 59): the service's user needs
+`/dev/tpmrm0` (`sudo usermod -aG tss $USER`, then log in again). See
+[the Locker's README](../locker/README.md).
+
 ## Upgrading
 
 Install from a git checkout of a release tag, never from a working branch. To move to a newer release:

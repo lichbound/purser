@@ -16,7 +16,9 @@ import tempfile
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 VULNERABILITIES = frozenset({"locker_plaintext", "locker_open_key", "locker_ignore_revoked",
-                             "locker_skip_recheck", "locker_log_credential"})
+                             "locker_skip_recheck", "locker_log_credential",
+                             "linux_tpm_any_key",  # systemd-creds may pick its key: the host key, or none
+                             "linux_tpm_unnamed"})  # the sealed key isn't bound to its credential name
 
 
 class Locked(RuntimeError):
@@ -102,6 +104,44 @@ class TpmBackend:
 
     def unwrap(self, data):
         return self._call("unwrap", data)
+
+
+class LinuxTpmBackend:
+    """The data key sealed by this machine's TPM 2.0 through `systemd-creds` (D35-C1, D35-C5, step 59).
+
+    Always `--with-key=tpm2`: never the host key (root-only on systemd 255, and on the same disk as
+    the data) and never a silent fallback. No PCR binding, so a firmware or Secure Boot change can't
+    lock the Locker; the key is still this TPM's. The credential is named, and decrypting checks the
+    name. The service's user needs access to /dev/tpmrm0 (the `tss` group), a system setting.
+    """
+
+    kind = "linux-tpm"
+    NAME = "purser-locker-data-key"
+
+    def __init__(self, tool="systemd-creds", vulns=()):
+        self.tool, self.vulns = tool, set(vulns)
+
+    def _run(self, args, data):
+        try:
+            result = subprocess.run([self.tool, *args], input=data, capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            raise Locked() from None
+        if result.returncode or not result.stdout:
+            raise Locked()  # never the tool's message: it may echo what it was given
+        return result.stdout
+
+    def _name(self):
+        return "--name=" if "linux_tpm_unnamed" in self.vulns else f"--name={self.NAME}"
+
+    def wrap(self, data):
+        key = "--with-key=auto" if "linux_tpm_any_key" in self.vulns else "--with-key=tpm2"
+        return self._run(["encrypt", key, "--tpm2-pcrs=", self._name(), "-", "-"], data)
+
+    def unwrap(self, data):
+        return self._run(["decrypt", self._name(), "-", "-"], data)
+
+
+BACKENDS = ("tpm", "linux-tpm", "file")
 
 
 def lab_backend(path, vulns=()):

@@ -20,6 +20,15 @@ Restore state at its original path under the original Windows user and TPM.
 Moving the directory, changing the Windows identity, or losing the TPM locks it.
 No fallback or automatic key replacement occurs.
 
+**On plain Linux** (step 59, D35-C5), `"locker": "linux-tpm"` seals the data key with the machine's
+TPM 2.0 through `systemd-creds` (systemd 255 on Ubuntu 24.04): `--with-key=tpm2` always, no PCR
+binding (`--tpm2-pcrs=`), named `purser-locker-data-key`. The service's user needs `/dev/tpmrm0`:
+`sudo usermod -aG tss USER`, then log in again (a system setting, made by the operator). There is no
+host-key fallback: on systemd 255 the host key is root-only, and it would sit on the same disk. A
+`linux-tpm` state opens only on the same machine's TPM, at any path. A virtual TPM (Hyper-V Gen 2)
+protects against a copied disk, not against the host's administrator, and moving the VM needs
+Hyper-V's key protector as well (D35-C1).
+
 Services default to `"locker": "tpm"` in `service.json`. Disposable lab services
 must explicitly use `"locker": "file"`; their `locker.kek` is mode 0600 and must
 be backed up securely with their database. Broker/harness lab APIs select this

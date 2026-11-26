@@ -191,11 +191,14 @@ def prerequisites(host: Host) -> list[dict]:
                            else "the Windows TPM helper wasn't found; only the lab file backend is available",
                            None if host.tpm_helper else "build it: see gateway/locker/README.md"))
     else:
-        detail = {"absent": "no TPM device", "present": "/dev/tpmrm0 is there, but this user can't open it",
-                  "openable": "/dev/tpmrm0 is there and openable"}[host.linux_tpm]
-        items.append(_item("locker", "warn", detail + "; Purser has no Linux TPM backend yet (step 59, D35-C1), "
-                           "so only the lab file backend is available",
-                           f"sudo usermod -aG tss {host.user}" if host.linux_tpm == "present" else None))
+        if host.linux_tpm == "openable":
+            items.append(_item("locker", "ok", "/dev/tpmrm0 is there and openable: the linux-tpm backend "
+                               "(systemd-creds); the first start proves it"))
+        else:
+            detail = {"absent": "no TPM device", "present": "/dev/tpmrm0 is there, but this user can't open it"}
+            items.append(_item("locker", "warn", detail[host.linux_tpm] + "; only the lab file backend is available",
+                               f"sudo usermod -aG tss {host.user}  (then log in again)"
+                               if host.linux_tpm == "present" else None))
     if host.tailscale is None:
         items.append(_item("tailscale", "ok", "not installed; needed only for a portal your phone can reach"))
     elif host.tailscale["state"] != "Running" or not host.tailscale["name"]:
@@ -237,12 +240,16 @@ def check_answers(answers: dict, host: Host) -> list[str]:
     locker = answers.get("locker")
     if locker == "tpm":
         if not host.tpm_helper:
-            raise InitError("the tpm backend needs WSL and Purser's Windows TPM helper; on plain Linux the "
-                            "TPM backend is step 59 (D35-C1). Use \"locker\": \"file\" for a lab")
+            raise InitError("the tpm backend needs WSL and Purser's Windows TPM helper; on plain Linux use "
+                            "\"linux-tpm\", or \"file\" for a lab")
+    elif locker == "linux-tpm":
+        if host.linux_tpm != "openable":
+            raise InitError("the linux-tpm backend needs /dev/tpmrm0 openable by this user (the tss group); "
+                            "use \"file\" for a lab")
     elif locker == "file":
         notes.append("locker: file is a lab backend, not for a live service (D30)")
     else:
-        raise InitError("locker must be tpm or file, given explicitly")
+        raise InitError("locker must be tpm, linux-tpm or file, given explicitly")
     if answers.get("remote_host", "0.0.0.0") not in ("0.0.0.0", "127.0.0.1"):
         raise InitError("remote_host is 0.0.0.0 (agents on other machines) or 127.0.0.1 (this machine only)")
     port = answers.get("remote_port", REMOTE_PORT)
@@ -343,8 +350,11 @@ def interview(host: Host, ask, say=print, home: Path | None = None) -> dict:
     answers: dict = {}
     if host.tpm_helper:
         answers["locker"] = ask("Locker backend: tpm (this PC's TPM) or file (lab only)", "tpm").strip()
+    elif host.linux_tpm == "openable":
+        answers["locker"] = ask("Locker backend: linux-tpm (this machine's TPM, through systemd-creds) "
+                                "or file (lab only)", "linux-tpm").strip()
     else:
-        say("This machine has no TPM backend Purser can use yet (a Linux TPM backend is step 59).")
+        say("This machine has no TPM Purser can use (no /dev/tpmrm0 this user can open).")
         if not _yes(ask("Use the lab file backend? Credentials are then protected only by file modes", "no")):
             raise InitError("no Locker backend chosen")
         answers["locker"] = "file"

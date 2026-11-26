@@ -60,7 +60,7 @@ from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limi
 from .broker_server import PAIR_SECONDS, BrokerServer, STATE_OPS
 from .remote import PEER_NAME
 from .smtp import MAIL_EFFECT_SECONDS, load_config
-from .locker import FileBackend, TpmBackend, Locked
+from .locker import FileBackend, LinuxTpmBackend, TpmBackend, Locked
 from .root_requests import limits as root_limits
 from .wire import recv_frame, send_frame
 
@@ -142,8 +142,9 @@ def load_settings(state: Path, args) -> dict:
         value = getattr(args, key, None)
         if value is not None:
             settings[key] = value
-    if settings["locker"] not in {"file", "tpm"}:
-        raise ValueError("locker must be tpm or explicitly file for a lab")
+    if settings["locker"] not in {"file", "tpm", "linux-tpm"}:
+        raise ValueError("locker must be tpm (Windows, through WSL), linux-tpm (systemd-creds), "
+                         "or explicitly file for a lab")
     settings["root_request_caps"] = root_limits(settings["root_request_caps"])
     settings["limits"] = admission_limits(settings["limits"])
     settings["portal"] = portal_mod.settings(settings["portal"])
@@ -164,7 +165,8 @@ class Service:
         self.fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
         smtp_path = Path(settings["smtp_config"]).expanduser() if settings["smtp_config"] else None
         smtp = load_config(smtp_path) if smtp_path and smtp_path.exists() else None
-        backend = FileBackend(state, vulns) if settings["locker"] == "file" else TpmBackend(state)
+        backend = (FileBackend(state, vulns) if settings["locker"] == "file" else
+                   LinuxTpmBackend(vulns=vulns) if settings["locker"] == "linux-tpm" else TpmBackend(state))
         self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
                                    settings["remote_host"], int(settings["remote_port"]),
                                    self.fingerprint, True, float(settings["http_timeout"]),

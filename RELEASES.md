@@ -10,6 +10,7 @@ They are separate numbers: no client should infer one from the other.
 | Tag | Storage schema | Wire protocol | What it adds |
 |---|---|---|---|
 | v0.58.0 | 13 | 1 | The first tagged release: deployment through step 58 (`init`, first person in the portal, connect an agent, snapshot and restore, `upgrade`, the certificate timer) |
+| v0.59.0 | 13 | 1 | The `linux-tpm` Locker on plain Linux, through `systemd-creds` (step 59) |
 
 ## Compatibility (closes X07)
 

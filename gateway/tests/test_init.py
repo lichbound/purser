@@ -40,12 +40,18 @@ def test_unknown_answers_are_refused():
 
 
 def test_the_locker_is_explicit_and_tpm_needs_the_windows_helper():
-    with pytest.raises(InitError, match="tpm or file"):
+    with pytest.raises(InitError, match="tpm, linux-tpm or file"):
         init.check_answers({"root_request_caps": CAPS}, host())
     assert init.check_answers({"locker": "tpm", "root_request_caps": CAPS}, host()) == []
-    with pytest.raises(InitError, match="step 59"):
-        init.check_answers({"locker": "tpm", "root_request_caps": CAPS},
-                           host(platform="linux", tpm_helper=False, linux_tpm="openable"))
+    linux = host(platform="linux", tpm_helper=False, linux_tpm="openable")
+    with pytest.raises(InitError, match="linux-tpm"):
+        init.check_answers({"locker": "tpm", "root_request_caps": CAPS}, linux)
+    # Step 59 (D35-C5): plain Linux with an openable TPM uses systemd-creds; without one, file only.
+    assert init.check_answers({"locker": "linux-tpm", "root_request_caps": CAPS}, linux) == []
+    for tpm in ("absent", "present"):
+        with pytest.raises(InitError, match="tss group"):
+            init.check_answers({"locker": "linux-tpm", "root_request_caps": CAPS},
+                               host(platform="linux", tpm_helper=False, linux_tpm=tpm))
     notes = init.check_answers({"locker": "file", "root_request_caps": CAPS}, host(platform="linux", tpm_helper=False))
     assert any("lab backend" in n for n in notes)
 
@@ -90,7 +96,10 @@ def test_prerequisites_name_their_fixes():
     assert items["linger"]["fix"] == "sudo loginctl enable-linger matt"
     assert items["bubblewrap"]["status"] == "fail" and "bubblewrap" in items["bubblewrap"]["fix"]
     linux = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="present")))
-    assert "step 59" in linux["locker"]["detail"] and linux["locker"]["fix"] == "sudo usermod -aG tss matt"
+    assert "only the lab file backend" in linux["locker"]["detail"]
+    assert linux["locker"]["fix"] == "sudo usermod -aG tss matt  (then log in again)"
+    openable = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="openable")))
+    assert openable["locker"]["status"] == "ok" and "linux-tpm" in openable["locker"]["detail"]
     old = by_name(init.prerequisites(host(python=(3, 9, 1), cryptography=())))
     assert old["python"]["status"] == "fail" and old["cryptography"]["status"] == "fail"
 
@@ -122,6 +131,13 @@ def test_the_interview_builds_explicit_answers():
                            "recipients": ["matt@example.test", "@example.org"], "endpoints": []}}},
                        "portal": {"lab": "purser.test"}}
     init.check_answers(answers, host())
+
+
+def test_plain_linux_with_an_openable_tpm_defaults_to_linux_tpm():
+    ask, asked = scripted(["", "no", "", "", "", "", "matt", "", "", "", "", ""])
+    linux = host(platform="linux", tpm_helper=False, linux_tpm="openable")
+    answers = init.interview(linux, ask, say=lambda *a: None)
+    assert answers["locker"] == "linux-tpm" and "systemd-creds" in asked[0]
 
 
 def test_without_a_usable_tpm_the_file_backend_must_be_chosen():

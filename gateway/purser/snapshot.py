@@ -169,7 +169,8 @@ def verify(src: Path, vulns=()) -> dict:
         raise SnapshotError("no_manifest", str(src)) from None
     if (not isinstance(manifest, dict) or manifest.get("kind") != "purser-snapshot"
             or manifest.get("format") != FORMAT or not isinstance(manifest.get("files"), dict)
-            or manifest.get("locker") not in ("file", "tpm") or not isinstance(manifest.get("state"), str)
+            or manifest.get("locker") not in ("file", "tpm", "linux-tpm")
+            or not isinstance(manifest.get("state"), str)
             or type(manifest.get("schema")) is not int):
         raise SnapshotError("bad_manifest")
     files = manifest["files"]
@@ -181,8 +182,8 @@ def verify(src: Path, vulns=()) -> dict:
     for name in REQUIRED + (("locker.kek",) if manifest["locker"] == "file" else ()):
         if name not in files:
             raise SnapshotError("bad_manifest", f"missing {name}")
-    if manifest["locker"] == "tpm" and "locker.kek" in files:
-        raise SnapshotError("bad_manifest", "a tpm snapshot holds no key file")
+    if manifest["locker"] != "file" and "locker.kek" in files:
+        raise SnapshotError("bad_manifest", "a TPM snapshot holds no key file")
     if "restore_unchecked_manifest" not in vulns:
         present = {p.relative_to(src).as_posix() for p in src.rglob("*")
                    if (p.is_file() or p.is_symlink()) and p.name != MANIFEST}

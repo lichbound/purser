@@ -857,7 +857,12 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 
 ## Operator socket (service mode, D28)
 
-`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`, `root_request_caps`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; see [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
+`python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`, `root_request_caps`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; plain Linux with a TPM selects `"linux-tpm"` (step 59,
+D35-C5): the data key is sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=
+--name=purser-locker-data-key - -` and opened with `systemd-creds decrypt --name=purser-locker-data-key - -`,
+the key never in an argument; any failure, or a Locker made by another backend, leaves it locked
+(`locker_locked`), never falling back. Vulnerable controls: `linux_tpm_any_key` (`--with-key=auto`),
+`linux_tpm_unnamed` (no name). See [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
 
 **In the background (phase 3):**
 - **Settling:** at start and every `settle_seconds`, the service runs `reconcile` as the operator's command does.
@@ -960,7 +965,8 @@ service's own checks marked skipped. It exits 1 if anything fails.
 needs no service and refuses a state directory that has `service.json` or `broker.db`. `--answers FILE` takes
 JSON with exactly these keys:
 
-- `locker` (required): `"tpm"` (WSL with Purser's Windows TPM helper only) or `"file"` (lab);
+- `locker` (required): `"tpm"` (WSL with Purser's Windows TPM helper only), `"linux-tpm"` (step 59:
+  `/dev/tpmrm0` openable by this user) or `"file"` (lab);
 - `root_request_caps` (required): as in `service.json`, checked by the service's own rule; never defaulted;
 - `remote_host`: `"0.0.0.0"` (default) or `"127.0.0.1"`; `remote_port`: default 8753;
 - `portal`: `{"origin", "cert", "key"}` or `{"lab": NAME}` (a `.test` name; a self-signed certificate is made

@@ -96,13 +96,13 @@ def test_init_asks_and_writes_what_the_answers_file_would(tmp_path):
     config = json.loads((state / "service.json").read_text())
     assert config == {"locker": "file", "remote_host": "127.0.0.1", "remote_port": 0,
                       "root_request_caps": {**CAPS, "max_seconds": 86400}}
-    assert "step 59" in out.stderr  # the prerequisites were shown before any question
+    assert "only the lab file backend" in out.stderr  # the prerequisites were shown before any question
 
 
 def test_a_tpm_locker_on_plain_linux_is_refused(tmp_path):
     state = tmp_path / "service"
     code, result, _ = run_init(tmp_path, state, "--platform", "linux", "--answers", str(answers(tmp_path, locker="tpm")))
-    assert code == 1 and "step 59" in result["error"]
+    assert code == 1 and "linux-tpm" in result["error"]  # the Windows helper's backend; Linux has its own
     assert not state.exists()
 
 
