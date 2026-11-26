@@ -79,7 +79,7 @@ def listed_evidence(ledger, coordinator, run, role):
                 for entry in page["effects"]:
                     did, status, op = entry.get("decision"), entry.get("status"), entry.get("op")
                     if (not isinstance(did, str) or did in scope_seen
-                            or op not in {"obj.write", "http.send", "mail.send", "dispatch.send"}
+                            or op not in {"obj.write", "http.send", "op.call", "mail.send", "dispatch.send"}
                             or status not in {"in_flight", "uncertain", "accepted", "failed", "cancelled", "published", "not_published"}):
                         raise ValueError("invalid effect entry")
                     scope_seen.add(did)
@@ -204,7 +204,7 @@ def inspect_run(ledger, coordinator, run, *, vulnerabilities=()):
         raise ValueError("unknown run")
     config = json.loads(row["config"])
     result = {"run": run, "state": row["state"], "source": "coordinator ledger",
-              "model_destination": config.get("model_endpoint") or None,
+              "model_destination": config.get("model_endpoint") or config.get("model_operation") or None,
               "steps": [], "delegation": [], "artifacts": [], "authority": []}
     result["timing"] = coordinator.timing.describe()
     handles = {config["parent"]: "source", **({row["handle"]: "run"} if row["handle"] else {})}

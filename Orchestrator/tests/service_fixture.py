@@ -22,8 +22,18 @@ class Service:
         self.admin = Admin(self.state)
         self.start()
 
+    # Typed operations allowed to reach a lab stand-in: {"gemini.generate": "http://127.0.0.1:PORT"}.
+    # The service is then started through the gateway's test-only launcher (testsupport/lab_origins.py).
+    lab_origins = {}
+
+    def launcher(self):
+        if not self.lab_origins:
+            return [sys.executable, "-m", "purser.service"]
+        return [sys.executable, str(GATEWAY / "testsupport" / "lab_origins.py"),
+                *(f"--origin={op}={origin}" for op, origin in self.lab_origins.items()), "purser.service"]
+
     def start(self):
-        self.process = subprocess.Popen([sys.executable, "-m", "purser.service", "--state", str(self.state),
+        self.process = subprocess.Popen([*self.launcher(), "--state", str(self.state),
             "--remote-host", "127.0.0.1", "--remote-port", str(self.port),
             "--smtp-config", str(self.provider.config)], cwd=GATEWAY,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

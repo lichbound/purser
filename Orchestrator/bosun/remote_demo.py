@@ -60,7 +60,7 @@ def coordinate(options):
         workers = launch_workers(ledger, coordinator, options.run, config["parent"], worker_directory,
             roles=("analyst_a", "assembler", "sender"), unconfined=getattr(options, "unconfined", False))
         workers["analyst_b"] = remote
-        duration = coordinator.timing.run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") else 0)
+        duration = coordinator.timing.run_seconds(config.get("model_calls", 0) if config.get("model_endpoint") or config.get("model_operation") else 0)
         deadline = time.monotonic() + (options.timeout if options.timeout is not None else duration + 600)
         print("Waiting for the remote analyst...", flush=True)
         while remote.channel is None:

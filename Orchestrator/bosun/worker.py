@@ -140,7 +140,8 @@ def agent_worker(state, a, args, context, read, write):
     numbered call after a pause, so replays stay deterministic.
     """
     m = a["model"]
-    url = m["endpoint"].split(" ", 1)[1]
+    typed = m.get("operation")  # signed roots: the gateway builds the request (slice 11)
+    url = None if typed else m["endpoint"].split(" ", 1)[1]
     docs = {obj: version for obj, version in args["inputs"]}
     role = a["role"].replace("_", " ")
     tools = [{"functionDeclarations": [
@@ -159,16 +160,20 @@ def agent_worker(state, a, args, context, read, write):
     for call_number in range(1, m["calls"] + 1):
         if not busy:
             turn += 1
-        body = json.dumps({"systemInstruction": system, "contents": contents, "tools": tools}).encode()
         idem = f"{a['idem']}:model:{call_number}"
+        if typed:
+            op, request = "op.call", {"op": typed["op"], "idem": idem, "fields": {
+                "model": typed["model"], "systemInstruction": system, "contents": contents, "tools": tools}}
+        else:
+            body = json.dumps({"systemInstruction": system, "contents": contents, "tools": tools}).encode()
+            op, request = "http.send", {"method": "POST", "url": url, "headers": {"content-type": "application/json"},
+                                        "body": encode(body), "idem": idem}
         if busy and not state.answered(idem):  # a replayed retry needs no pause
             pause = RETRY_SECONDS[min(busy, len(RETRY_SECONDS)) - 1]
             say(f"Turn {turn}: the model is busy; retrying in {pause} s.")
             time.sleep(pause)
         try:
-            r = state.invoke(idem, "http.send", a["handles"]["model"], {
-                "method": "POST", "url": url, "headers": {"content-type": "application/json"},
-                "body": encode(body), "idem": idem}, context)
+            r = state.invoke(idem, op, a["handles"]["model"], request, context)
         except PurserError as exc:
             if exc.reason == "budget_exhausted":
                 raise RecoveryRequired("the step's shared model allowance is exhausted") from exc

@@ -50,6 +50,9 @@ class Report:
     # A model the analysts may call through Purser: "POST <url>", and calls per analyst.
     model_endpoint: str = ""
     model_calls: int = 1
+    # Or a typed model call (slice 11, D32-C2): {"op": "gemini.generate", "origin", "model",
+    # "max_output_tokens"}. The gateway builds each request; signed roots grant only this.
+    model_operation: dict | None = None
     # More documents an analyst may choose to read (version 1, pinned), beside its main input.
     extra_a: tuple = ()
     extra_b: tuple = ()
@@ -80,6 +83,43 @@ class Report:
         if self.model_endpoint and (not self.model_endpoint.startswith("POST ")
                                     or not 1 <= self.model_calls <= MAX_MODEL_CALLS):
             raise ValueError("a model endpoint is 'POST <url>', with 1-8 calls")
+        if self.model_operation is not None:
+            if self.model_endpoint:
+                raise ValueError("a model is either a raw endpoint or a typed operation, not both")
+            check_model_operation(self.model_operation)
+            if type(self.model_calls) is not int or not 1 <= self.model_calls <= MAX_MODEL_CALLS:
+                raise ValueError("a typed model takes 1-8 calls")
+
+    def model_turns(self):
+        """Model calls per analyst, or 0 when the analysts don't think with a model."""
+        return self.model_calls if (self.model_endpoint or self.model_operation) else 0
+
+    def model_bounds(self):
+        """What a model grant names: the raw endpoint, or exactly one typed operation."""
+        if self.model_operation:
+            return {"operations": [operation_entry(self.model_operation)]}
+        return {"endpoints": [self.model_endpoint]}
+
+
+MODEL_OPERATIONS = {"gemini.generate"}
+MAX_OUTPUT_TOKENS = 65_536
+
+
+def check_model_operation(m):
+    if (not isinstance(m, dict) or set(m) != {"op", "origin", "model", "max_output_tokens"}
+            or m["op"] not in MODEL_OPERATIONS
+            or not isinstance(m["origin"], str)
+            or not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?", m["origin"])
+            or not isinstance(m["model"], str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", m["model"])
+            or type(m["max_output_tokens"]) is not int or not 1 <= m["max_output_tokens"] <= MAX_OUTPUT_TOKENS):
+        raise ValueError("a typed model is {op: gemini.generate, origin, model, max_output_tokens 1-65536}")
+    return m
+
+
+def operation_entry(m):
+    """The grant entry for a typed model: one operation, one origin, one model, one ceiling."""
+    return {"op": m["op"], "origin": m["origin"],
+            "limits": {"models": [m["model"]], "max_output_tokens": m["max_output_tokens"]}}
 
 
 class Job:
@@ -127,7 +167,7 @@ class Workflow:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", run):
             raise ValueError("invalid run ID")
         report.validate()
-        self.timing.run_seconds(report.model_calls if report.model_endpoint else 0)
+        self.timing.run_seconds(report.model_turns())
         with self.ledger.transaction() as db:
             old = self.ledger.one("SELECT config FROM runs WHERE id=?", (run,))
             if old:
@@ -170,7 +210,7 @@ class Workflow:
             return row["handle"]
         described = self._call(run, "run", 0, "describe", self.coordinator,
                                "describe", config.parent, {})
-        remaining = min(self.timing.run_seconds(config.model_calls if config.model_endpoint else 0),
+        remaining = min(self.timing.run_seconds(config.model_turns()),
                         grant_seconds(described["expires_in"]))
         bounds = {"for": self.coordinator.peer, "ops": ["derive", "read", "write", "send"],
                   "objects": config.objects(),
@@ -216,11 +256,11 @@ class Workflow:
             if self.coordinator.features.object_views:
                 roles["send"]["pins"] = dict(inputs)
         config = self._config(run)[1]
-        if role in ANALYSTS and config.model_endpoint and getattr(client, "process_worker", False):
+        if role in ANALYSTS and config.model_turns() and getattr(client, "process_worker", False):
             # Its own budget, beside the run's: a model call must never spend the report's one send.
             # Derived from the parent, so stop() revokes it separately (below).
             roles["model"] = {**common, "ops": ["http"], "objects": [],
-                              "endpoints": [config.model_endpoint], "max_sends": config.model_calls}
+                              **config.model_bounds(), "max_sends": config.model_calls}
         for kind, bounds in roles.items():
             if kind not in handles:
                 source = root
@@ -231,7 +271,7 @@ class Workflow:
                         limits = self.coordinator.describe(config.parent)
                         pool = self._call(run, role, 0, "model-allowance", self.coordinator, "derive", config.parent,
                             {"for": self.coordinator.peer, "ops": ["derive", "http"], "objects": [],
-                             "endpoints": [config.model_endpoint], "max_sends": config.model_calls,
+                             **config.model_bounds(), "max_sends": config.model_calls,
                              "expires_in": grant_seconds(limits["expires_in"])})
                         source = pool["handle"]
                 got = self._call(run, role, generation, "grant-" + kind, self.coordinator, "derive", source, bounds)
@@ -260,7 +300,7 @@ class Workflow:
             sent = self.ledger.one("SELECT state FROM outbox WHERE id=?", (f"{run}:sender:{generation}:mail",))
             if sent and sent["state"] in {"sending", "uncertain", "needs_reconciliation", "done"}:
                 return  # Outcome lookup must still work after authority ends.
-        needed = self.timing.step_seconds(role, config.model_calls if config.model_endpoint else 0)
+        needed = self.timing.step_seconds(role, config.model_turns())
         for kind, handle in handles.items():
             limits = self._call(run, role, generation, "current-" + kind, self.workers[role],
                                 "describe", handle, {}, refresh=True)
@@ -305,7 +345,7 @@ class Workflow:
             return self.stop(run)
         try:
             try:
-                self.timing.run_seconds(config.model_calls if config.model_endpoint else 0)
+                self.timing.run_seconds(config.model_turns())
             except ValueError as exc:
                 raise RecoveryRequired(str(exc)) from exc
             self.commands.replay_pending(run)
@@ -394,7 +434,9 @@ class Workflow:
             "idem": f"{run}:{role}:{generation}:" + ("mail" if role == "sender" else "write"),
             "recipients": [config.grant_recipient], "recipient": config.recipient, "subject": config.subject}
         if "model" in handles:
-            assignment["model"] = {"endpoint": config.model_endpoint, "calls": config.model_calls}
+            assignment["model"] = ({"operation": dict(config.model_operation), "calls": config.model_calls}
+                                   if config.model_operation else
+                                   {"endpoint": config.model_endpoint, "calls": config.model_calls})
         client.bind(assignment)
         self._call(run, role, generation, "assign", client, "assign", None, assignment, refresh=True)
 

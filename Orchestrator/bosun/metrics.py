@@ -175,7 +175,7 @@ def run_metrics(ledger, coordinator, run, *, now=None):
                  and c["id"].split(":")[1] == name and c["peer"] != coordinator.peer]
         usage = {"writes": sum(e.get("op") == "obj.write" and e["status"] == "published" for e in used),
                  "sends": sum(e.get("op") in {"mail.send", "dispatch.send"} and e["status"] == "accepted" for e in used),
-                 "model_calls": sum(e.get("op") == "http.send" for e in used)}
+                 "model_calls": sum(e.get("op") in {"http.send", "op.call"} for e in used)}
         scopes.append({"step": name,
             "granted": {"source": "Purser handle.tree", "before_assignment": [e["detail"] for e in grants],
                 "current": step["handles"] if coordinator.features.lineage_view else [],

@@ -9,6 +9,30 @@ import sqlite3
 from .client import PurserError, ReplyLost, canonical
 from .recovery import RecoveryRequired
 from . import migrations
+from .workflow import check_model_operation, operation_entry as _entry
+
+# The fields an analyst's typed model call may carry: the gateway sets the token cap itself
+# (generationConfig), and the assignment fixes the model.
+MODEL_FIELDS = {"model", "contents", "systemInstruction", "tools"}
+
+
+def valid_model(model):
+    """A model assignment: a raw endpoint (interim roots) or one typed operation (signed roots)."""
+    if not isinstance(model, dict) or type(model.get("calls")) is not int or not 1 <= model["calls"] <= 8:
+        return False
+    if set(model) == {"endpoint", "calls"}:
+        return isinstance(model["endpoint"], str) and model["endpoint"].startswith("POST ")
+    if set(model) == {"operation", "calls"}:
+        try:
+            check_model_operation(model["operation"])
+        except ValueError:
+            return False
+        return True
+    return False
+
+
+def operation_entry(model):
+    return _entry(model["operation"])
 
 VULNERABILITIES = frozenset({"foreign_handle", "role_ops", "generation", "grant_width",
                              "analyst_send", "audit", "operation_bounds", "command_replay", "assignment_persistence"}) | migrations.VULNERABILITIES
@@ -45,10 +69,7 @@ class WorkerState:
         a = json.loads(canonical(assignment))
         required = {"run", "role", "generation", "handles", "inputs", "output", "base", "idem", "recipients", "recipient", "subject"}
         model = a.get("model")
-        if model is not None and (a["role"] not in ("analyst_a", "analyst_b")
-                or not isinstance(model, dict) or set(model) != {"endpoint", "calls"}
-                or not isinstance(model["endpoint"], str) or not model["endpoint"].startswith("POST ")
-                or type(model["calls"]) is not int or not 1 <= model["calls"] <= 8):
+        if model is not None and (a["role"] not in ("analyst_a", "analyst_b") or not valid_model(model)):
             raise RecoveryRequired("invalid model assignment")
         if (set(a) - {"model"} != required or a["role"] not in ROLES or not isinstance(a["run"], str)
                 or type(a["generation"]) is not int or a["generation"] < 1
@@ -96,13 +117,19 @@ class WorkerState:
     def check_grant(self, a, kind, grant):
         ops = set(grant["ops"])
         if kind == "model":
-            # Exactly one model endpoint, its call budget, and nothing else.
+            # Exactly one model endpoint or typed operation, its call budget, and nothing else.
             if grant.get("status") != "active":
                 raise RecoveryRequired("assignment grant is not active")
+            typed = "operation" in a["model"]
+            if typed:
+                reach = (not grant.get("endpoints")
+                         and canonical(grant.get("operations")) == canonical([operation_entry(a["model"])]))
+            else:
+                reach = grant.get("endpoints") == [a["model"]["endpoint"]] and not grant.get("operations")
             if "grant_width" not in self.vulnerabilities and (
-                    ops != {"http"} or grant["objects"] or grant.get("recipients")
-                    or grant.get("endpoints") != [a["model"]["endpoint"]]
+                    ops != {"http"} or grant["objects"] or grant.get("recipients") or not reach
                     or grant.get("pins") or grant.get("writes")
+                    or any(grant.get("spend_left") or {})
                     or grant.get("sends_left") is None or grant["sends_left"] > a["model"]["calls"]):
                 raise RecoveryRequired("model grant is wider than assignment")
             return
@@ -119,7 +146,7 @@ class WorkerState:
         objects = set(dict(a["inputs"])) if kind == "read" else {a["output"]}
         pins = grant.get("pins", {})
         required_pins = dict(a["inputs"]) if kind in {"read", "send"} else {}
-        if (set(grant["objects"]) != objects or grant.get("endpoints")
+        if (set(grant["objects"]) != objects or grant.get("endpoints") or grant.get("operations")
                 or not set(grant.get("recipients", [])) <= set(a["recipients"])
                 or (pins and pins != required_pins)
                 or (self.client.features.object_views and kind in {"read", "send"} and pins != required_pins)
@@ -146,10 +173,10 @@ class WorkerState:
         if "analyst_send" in self.vulnerabilities:
             allowed.add("mail.send")
         if a.get("model") and not sender:
-            allowed.add("http.send")
+            allowed.add("op.call" if "operation" in a["model"] else "http.send")
         if "role_ops" not in self.vulnerabilities and op not in allowed:
             raise RecoveryRequired("unsupported worker operation")
-        kind = ("read" if op == "obj.read" else "model" if op == "http.send"
+        kind = ("read" if op == "obj.read" else "model" if op in {"http.send", "op.call"}
                 else "send" if sender else "write")
         if "foreign_handle" not in self.vulnerabilities and handle != a["handles"][kind]:
             raise RecoveryRequired("operation uses wrong assignment handle")
@@ -168,6 +195,15 @@ class WorkerState:
                         or args.get("headers") != {"content-type": "application/json"}
                         or args.get("idem") not in ids
                         or set(args) - {"method", "url", "headers", "body", "idem"}):
+                    raise RecoveryRequired("model call outside assignment")
+            if op == "op.call":
+                m = a["model"]
+                ids = {f"{a['idem']}:model:{k}" for k in range(1, m["calls"] + 1)}
+                fields = args.get("fields")
+                if (set(args) != {"op", "fields", "idem"} or args.get("op") != m["operation"]["op"]
+                        or args.get("idem") not in ids or not isinstance(fields, dict)
+                        or set(fields) - MODEL_FIELDS or fields.get("model") != m["operation"]["model"]
+                        or not isinstance(fields.get("contents"), list)):
                     raise RecoveryRequired("model call outside assignment")
             if op in {"mail.send", "approval.request"}:
                 effect = args.get("args") if op == "approval.request" else args

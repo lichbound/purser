@@ -7,8 +7,8 @@ roots (D28-C2) that is refused, so here:
    their own enrolled device (`purser_person.py invite-client`). The operator CLI
    adds the documents, owned by that person (D31). Nothing else.
 2. The coordinator enrolls with its own key, then **requests its exact scope**:
-   the report's documents, its recipients, its model endpoint if any, a budget,
-   and a lifetime of at most seven days. Nothing exists until the person
+   the report's documents, its recipients, its model if any (a typed
+   `gemini.generate` call, slice 11), a budget, and a lifetime of at most seven days. Nothing exists until the person
    approves, on their phone or helper.
 3. It **adopts** the approved grant only if the gateway's status names this
    coordinator, this person and exactly the scope it asked for, and the grant
@@ -41,8 +41,10 @@ from .channel import read_bundle, secret_file
 from .client import PurserError, ReplyLost, WireClient, canonical, encode
 from .service_run import configuration, connect
 from .service_setup import MAX_LIFETIME, Admin
-from .workflow import Report
+from .workflow import Report, operation_entry
 
+GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
+MAX_OUTPUT_TOKENS = 8192  # Gemini 2.5 counts thinking toward the cap: much less returns nothing
 VULNERABILITIES = frozenset({
     "adopt_unchecked",  # adopt whatever the status names, without matching person, requester and scope
     "renew_while_running",  # swap the coordinator's root under an unfinished run
@@ -59,13 +61,15 @@ class Waiting(Exception):
 
 def scope_for(report: Report, *, lifetime: float, reports: int) -> dict:
     """The exact scope a coordinator asks for: the same at setup and at every renewal."""
-    model = bool(report.model_endpoint)
+    model = bool(report.model_turns())
     scope = {"ops": ["derive", "read", "send", "write"] + (["http"] if model else []),
              "objects": sorted(report.objects()),
              "recipients": sorted({report.recipient, report.grant_recipient}),
              "expires_in": lifetime,
              "budget": reports * (2 * report.model_calls + 1 if model else 1)}
-    if model:
+    if report.model_operation:
+        scope["operations"] = [operation_entry(report.model_operation)]
+    elif model:
         scope["endpoints"] = [report.model_endpoint]
     return scope
 
@@ -116,9 +120,13 @@ def await_approval(client, request, *, peer, person, scope, wait, vulnerabilitie
 
 def setup(state, directory, *, person, recipient, invitation, input_a=None, input_b=None,
           prefix="bosun", grant_recipient="approval-required@bosun.invalid", lifetime=MAX_LIFETIME,
-          reports=7, model_endpoint="", model_calls=1, address=None, confirmed_send=False,
+          reports=7, model_endpoint="", model_calls=1, model=None, address=None, confirmed_send=False,
           wait=280.0, vulnerabilities=(), sleep=time.sleep):
-    """Admit, request and adopt. Rerunnable: it resumes from setup.json, never re-requesting."""
+    """Admit, request and adopt. Rerunnable: it resumes from setup.json, never re-requesting.
+
+    `model` is a typed model, {"op": "gemini.generate", "origin", "model", "max_output_tokens"}:
+    a signed root can't grant raw access to an endpoint a typed operation covers (D32-C2).
+    """
     _check(vulnerabilities)
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", prefix):
         raise ValueError("invalid document prefix")
@@ -131,7 +139,8 @@ def setup(state, directory, *, person, recipient, invitation, input_a=None, inpu
     report = Report("pending", **{k: prefix + "-" + v for k, v in
         (("input_a", "input-a"), ("input_b", "input-b"), ("draft_a", "draft-a"),
          ("draft_b", "draft-b"), ("report", "report"))}, recipient=recipient,
-        grant_recipient=grant_recipient, model_endpoint=model_endpoint, model_calls=model_calls)
+        grant_recipient=grant_recipient, model_endpoint=model_endpoint, model_calls=model_calls,
+        model_operation=model)
     report.validate()
     directory = Path(directory).expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -276,13 +285,23 @@ def main(argv=None):
     parser.add_argument("--grant-recipient", default="approval-required@bosun.invalid")
     parser.add_argument("--lifetime", type=float, default=MAX_LIFETIME)
     parser.add_argument("--reports", type=int, default=7)
-    parser.add_argument("--model-endpoint", default="")
-    parser.add_argument("--model-calls", type=int, default=1)
+    parser.add_argument("--model", help="a Gemini model the analysts may call through Purser's typed "
+                        "gemini.generate (its key is set with purser-admin, never here)")
+    parser.add_argument("--model-origin", default=GEMINI_ORIGIN)
+    parser.add_argument("--model-endpoint", default="", help="a raw model endpoint, for an API no typed "
+                        "operation covers (Purser refuses one for Gemini under a signed root)")
+    parser.add_argument("--max-output-tokens", type=int, default=MAX_OUTPUT_TOKENS)
+    parser.add_argument("--model-calls", type=int, help="model calls per analyst per report (default 2)")
     parser.add_argument("--address")
     parser.add_argument("--confirm-send", action="store_true")
     parser.add_argument("--wait", type=float, default=280.0, help="seconds to wait for the approval")
     args = vars(parser.parse_args(argv))
     args["confirmed_send"] = args.pop("confirm_send")
+    origin, tokens = args.pop("model_origin"), args.pop("max_output_tokens")
+    if args["model"]:
+        args["model"] = {"op": "gemini.generate", "origin": origin, "model": args["model"],
+                         "max_output_tokens": tokens}
+    args["model_calls"] = args["model_calls"] or (2 if args["model"] else 1)
     print("Asking for the coordinator's authority. Approve the request on your phone or device helper.")
     try:
         path = setup(**args)
