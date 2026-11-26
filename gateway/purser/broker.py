@@ -96,6 +96,8 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "first_key_any_fingerprint",  # the operator's yes confirms a first key whatever fingerprint was shown
     "enroll_code_reuse",  # a pairing code works again after it was redeemed
     "portal_stop_widens",  # "stop everything" also revokes roots its signed text didn't list (D33-C3)
+    "invite_agent_authority",  # a person's agent invitation carries `derive`, not zero operations (step 56)
+    "invite_root_lingers",  # the short root behind an agent invitation outlives the invitation (step 56)
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
     "invite_reusable",    # an invitation's code works again after it was redeemed
@@ -179,9 +181,10 @@ INVITE_MAX = 3600.0  # and at most
 
 # Actions a person signs on one of their active devices. The target is "" for
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
-# revoke_device, and a recovery ID for cancel_recovery.
+# revoke_device, a recovery ID for cancel_recovery, and the new agent's peer name
+# for invite_agent.
 PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root",
-                  "share_object", "revoke_share", "confirm_device", "revoke_all_roots"}
+                  "share_object", "revoke_share", "confirm_device", "revoke_all_roots", "invite_agent"}
 
 
 def key_fingerprint(key: bytes) -> str:
@@ -809,6 +812,11 @@ class Broker:
             self.objects.check_revoke_target(peer, target, op)
         if action == "pair" and target != "":
             self._deny("malformed", "schema", peer=peer, op=op)
+        if action == "invite_agent":
+            if not PEER_NAME.fullmatch(target):
+                self._deny("malformed", "schema", peer=peer, op=op)
+            if not self._name_free(target):
+                self._deny("denied", "name_taken", peer=peer, op=op)
         if action == "replace_key":
             try:
                 ok = len(base64.b64decode(target, validate=True)) == 32
@@ -867,6 +875,12 @@ class Broker:
             return self.objects.revoke_display(peer, target)
         if action == "pair":
             return f"Add a new device for {peer}? A pairing code will be shown here."
+        if action == "invite_agent":
+            return (f"Connect a new agent named {target} for {peer}?\n\n"
+                    f"An invitation code, valid once for {INVITE_TTL / 60:.0f} minutes, will be shown here. "
+                    "Whoever uses it first connects as this agent.\n\n"
+                    "The agent gets no authority. It can only ask you for some, "
+                    "and you sign each request on its own.")
         if action == "replace_key":
             return f"Replace the key on this device for {peer}?"
         if action == "revoke_device":
@@ -917,6 +931,8 @@ class Broker:
             self.db.execute("UPDATE person_actions SET used = 1 WHERE nonce = ?", (nonce,))
             if action == "pair":
                 result["authority"] = {"device": signer}
+            elif action == "invite_agent":
+                result["invitation"] = self._invite_agent(peer, target, signer)
             elif action == "replace_key":
                 self._set_device_status(signer, "retired")
                 result["new_device"] = self._add_device(
@@ -948,6 +964,65 @@ class Broker:
             self.journal.record("person_action", protected=True, peer=peer, action=action,
                                 target=target, device=signer)
         return result
+
+    def _invite_agent(self, peer: str, name: str, signer: str) -> dict:
+        """Inside a transaction: a person's signed `invite_agent` (D35-C2, step 56).
+
+        A short root of the person's own holding only `derive`, with nothing to
+        spend and ending with the invitation, and under it a single-use
+        invitation with zero operations. The agent's real scope is a root
+        request the person signs on its own (D28-C2).
+        """
+        lifetime = INVITE_TTL * (24 * 7 if "invite_root_lingers" in self.vulns else 1)
+        scope = {"ops": ["derive"], "objects": [], "recipients": [], "endpoints": [], "accounts": [],
+                 "writes": None, "pins": {}, "expires_in": lifetime, "budget": 0, "max_recipients": None}
+        value = {"person": peer, "requester": peer, "scope": scope}
+        self.root_requests.issue(value)
+        root = self._grant(value["root"])
+        ops = ["derive"] if "invite_agent_authority" in self.vulns else []
+        bounds = {"ops": ops, "objects": [], "recipients": [], "endpoints": [], "writes": None, "pins": {},
+                  "expires_at": root.expires_at, "max_sends": None, "max_recipients": None, "accounts": []}
+        self.journal.record("agent_root", protected=True, person=peer, root=root.gid, device=signer,
+                            expires_in=lifetime)
+        return {**self._insert_invite(root, name, bounds, INVITE_TTL), "root": root.gid}
+
+    def _insert_invite(self, parent: Grant, name: str, bounds: dict, invite_seconds: float) -> dict:
+        """Inside a transaction: record an invitation and return it with its one-time code."""
+        code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
+        n = self._meta("invite_seq", 0) + 1
+        self._set_meta("invite_seq", n)
+        iid = f"i-{n}"
+        self.db.execute("INSERT INTO invites VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL)",
+                        (iid, hashlib.sha256(code.encode()).hexdigest(), parent.gid, name,
+                         json.dumps(bounds), self.clock.now() + invite_seconds))
+        self.journal.record("invite", invite=iid, inviter=parent.gid, peer=name, bounds=bounds)
+        return {"invite": iid, "code": code, "peer": name, "expires_in": invite_seconds}
+
+    @_locked
+    def agents_mine(self, peer: str) -> dict:
+        """The agents a person admitted, and the roots they hold from them (step 56). Read-only."""
+        self._require_person(peer, "agent.mine")
+        now = self.clock.now()
+        invites = []
+        for iid, inviter, name, expires_at, status in self.db.execute(
+                "SELECT iid, inviter, peer, expires_at, status FROM invites ORDER BY rowid").fetchall():
+            parent = self._grant(inviter)
+            if self._chain(parent)[0].holder != peer:
+                continue
+            if status == "pending" and (now >= expires_at or self._lost_authority(parent) is not None):
+                status = "expired"
+            invites.append({"invite": iid, "agent": name, "status": status,
+                            **({"expires_in": expires_at - now} if status == "pending" else {})})
+        grants = []
+        for rid, body in self.db.execute("SELECT request, body FROM root_requests ORDER BY rowid").fetchall():
+            v = json.loads(body)
+            if v["person"] != peer or v["requester"] == peer or v.get("status") != "approved":
+                continue
+            g = self._grant(v["grant"])
+            if self._lost_authority(g) is None:
+                grants.append({"agent": v["requester"], "root": v["root"], "request": rid,
+                               "ops": sorted(g.ops), "expires_in": g.expires_at - now})
+        return {"invitations": invites, "grants": grants}
 
     def _void_decided_by(self, devices: set[str]) -> int:
         """Inside a transaction: void approved, unused approvals these devices decided."""
@@ -1535,7 +1610,6 @@ class Broker:
         if "invite_wider" not in self.vulns:
             self._check_narrower(parent, peer, op, ops, objects, recipients, expires_at,
                                  max_sends, max_recipients, endpoints, writes, pins, max_reads, operations)
-        code = "pi_" + secrets.token_urlsafe(24)  # never starts with "-": safe on a command line
         bounds = {"ops": sorted(ops), "objects": sorted(objects),
                   "recipients": sorted(recipients), "endpoints": sorted(endpoints),
                   "writes": None if writes is None else sorted(writes), "pins": pins,
@@ -1548,17 +1622,10 @@ class Broker:
         if spend:
             bounds["spend"] = spend
         with self._tx():
-            n = self._meta("invite_seq", 0) + 1
-            self._set_meta("invite_seq", n)
-            iid = f"i-{n}"
-            self.db.execute("INSERT INTO invites VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL)",
-                            (iid, hashlib.sha256(code.encode()).hexdigest(), parent.gid, name,
-                             json.dumps(bounds), now + invite_seconds))
-            self.journal.record("invite", invite=iid, inviter=parent.gid, peer=name,
-                                bounds=bounds)
-            self._record_command(command, {"invite": iid, "peer": name,
+            invitation = self._insert_invite(parent, name, bounds, invite_seconds)
+            self._record_command(command, {"invite": invitation["invite"], "peer": name,
                                            "expires_in": invite_seconds})
-        return {"invite": iid, "code": code, "peer": name, "expires_in": invite_seconds}
+        return invitation
 
     @_locked
     def invite_reissue(self, peer: str, token: str, iid: str) -> dict:

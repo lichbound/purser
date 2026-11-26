@@ -832,6 +832,8 @@ class BrokerServer:
         if action == "pair":
             # The person's own device allowed it: no waiting (D20).
             return {**result, **self._open_pairing(name, result.pop("authority"), ENROLL_SECONDS)}
+        if action == "invite_agent":  # the agent pins this certificate when it enrolls (step 56)
+            result["invitation"]["certificate_sha256"] = self.certificate_sha256
         if action in ("revoke_device", "replace_key"):
             gone = target if action == "revoke_device" else result["device"]
             self._close_where(lambda p: p.device == gone and p is not peer)

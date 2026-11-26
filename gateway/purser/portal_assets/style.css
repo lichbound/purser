@@ -87,3 +87,7 @@ pre.display {
 .checklist li { margin: 0.35rem 0; }
 .checklist li.done { color: var(--muted, #667); }
 canvas.qr { display: block; margin: 0.5rem auto; max-width: 100%; height: auto; }
+code.block {
+  display: block; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.45 var(--mono);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0;
+}

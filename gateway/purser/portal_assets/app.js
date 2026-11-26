@@ -48,7 +48,7 @@ function ago(seconds) {
   return `${(seconds / 86400).toFixed(1)} d`;
 }
 
-const TONE = { active: "ok", pending: "warn", revoked: "bad", retired: "bad", expired: "bad" };
+const TONE = { active: "ok", connected: "ok", pending: "warn", revoked: "bad", retired: "bad", expired: "bad", cancelled: "bad" };
 const badge = (text) => h("span", { class: `badge ${TONE[text] || ""}` }, text);
 const empty = (text) => h("p", { class: "empty" }, text);
 
@@ -191,7 +191,8 @@ const START = {
     : "Your agents can't reach anyone yet. Ask your operator to set your envelope.",
   accounts: (i) => i.done ? "No account is waiting for you."
     : `${i.waiting} account${i.waiting === 1 ? "" : "s"} waiting for your signature (below).`,
-  agent: () => "Connect an agent: coming in a later step.",
+  agent: (i) => i.done ? "An agent holds authority you signed for it (Agents)."
+    : "Connect an agent (Agents, then Connect an agent). It can only ask; you sign what it gets.",
 };
 
 async function startCard() {
@@ -316,6 +317,7 @@ async function act(action, target, title) {
       const res = await f.json();
       outcome(f.ok ? "Done." : `Refused: ${res.error}`, !f.ok);
       if (f.ok && res.qr) showPairing(res);
+      if (f.ok && res.invitation) showInvitation(res.invitation);
       show(state.tab);
     } catch (e) {
       outcome(e && e.name === "NotAllowedError" ? "Cancelled: nothing was done." : "Not done.", true);
@@ -344,6 +346,29 @@ function showPairing(res) {
   $("detail-display").replaceChildren(qrCanvas(res.qr), h("p", {}, res.link),
     h("p", {}, `Or, for the helper on a computer, the code ${res.code}.`),
     h("p", {}, "The new device then waits here, under Devices, until you confirm its fingerprint."));
+  $("detail-outcome").textContent = "";
+}
+
+// "Connect an agent" (step 56): the invitation is shown once, here, after the signature. The JSON
+// is what `purser_agent.py enroll --invitation` and `bosun signed --invitation` read.
+function showInvitation(inv) {
+  $("detail-title").textContent = `Connect ${inv.peer}`;
+  $("detail-meta").textContent = `Works once, for ${ago(inv.expires_in)}. Shown only now.`;
+  const json = JSON.stringify({ invite: inv.invite, peer: inv.peer, code: inv.code, address: inv.address,
+    gateway_port: inv.gateway_port, certificate_sha256: inv.certificate_sha256 }, null, 1);
+  const copy = button("Copy invitation", async () => {
+    try { await navigator.clipboard.writeText(json); copy.textContent = "Copied"; }
+    catch { copy.textContent = "Copy it by hand"; }
+  });
+  $("detail-display").replaceChildren(
+    h("p", {}, "On the agent's computer, save this as invitation.json:"), h("code", { class: "block" }, json), copy,
+    h("p", {}, "Then enroll it, which makes the agent's own key there:"),
+    h("code", { class: "block" }, `python3 purser_agent.py --state ${inv.peer}.json enroll --invitation invitation.json`),
+    h("p", {}, "For an MCP client such as Claude Code, run the MCP server with that identity:"),
+    h("code", { class: "block" }, `python3 -m purser_mcp --identity ${inv.peer}.json --task TASK`),
+    h("p", {}, "The agent then asks you for what it needs. Its request waits here, under Waiting, until you sign it."),
+    h("p", { class: "muted" }, "Anyone with this code in the next minutes can connect as this agent. "
+      + "To cancel it, revoke its short root under Grants."));
   $("detail-outcome").textContent = "";
 }
 
@@ -410,6 +435,36 @@ async function renderDevices(el) {
   el.replaceChildren(await pushPanel(), ...warn, ...cards, add);
 }
 
+// ---- agents (step 56): who connected through you, and what you signed for them ----
+
+async function renderAgents(el) {
+  const { invitations, grants } = await get("/api/agents");
+  const name = h("input", { id: "agent-name", maxlength: "64", autocomplete: "off", placeholder: "laptop-claude",
+    pattern: "[A-Za-z0-9_-]{1,64}" });
+  const connect = h("div", { class: "card" }, h("h3", {}, "Connect an agent"),
+    h("div", { class: "meta" }, "Gives a new agent a one-time code to connect with. It gets no authority: "
+      + "it asks you, and you sign each request."),
+    h("label", { class: "field" }, "Agent's name (letters, digits, - and _) ", name),
+    button("Connect an agent", () => {
+      const n = name.value.trim();
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) { name.focus(); return; }
+      act("invite_agent", n, `Connect ${n}`);
+    }));
+  const held = grants.map((g) => h("div", { class: "card" },
+    h("h3", {}, g.agent, " ", badge("active")),
+    h("div", { class: "meta" }, `${g.root}: ${g.ops.join(", ") || "no operations"}, ends in ${ago(g.expires_in)}`),
+    button("Revoke", () => act("revoke_root", g.root, `Revoke ${g.root}`), "danger")));
+  const invited = invitations.slice().reverse().map((i) => h("div", { class: "card" },
+    h("h3", {}, i.agent, " ", badge(i.status === "redeemed" ? "connected" : i.status)),
+    h("div", { class: "meta" }, i.status === "pending" ? `Invitation ${i.invite}, open for ${ago(i.expires_in)}`
+      : `Invitation ${i.invite}`)));
+  el.replaceChildren(connect,
+    h("h3", { class: "muted" }, "Authority your agents hold"),
+    ...(held.length ? held : [empty("None yet.")]),
+    h("h3", { class: "muted" }, "Invitations"),
+    ...(invited.length ? invited : [empty("None yet.")]));
+}
+
 // ---- notices on this device (D33-C2) ----
 
 async function pushPanel() {
@@ -450,7 +505,7 @@ async function pushPanel() {
 }
 
 const RENDER = { pending: renderPending, grants: renderGrants, accounts: renderAccounts,
-                 objects: renderObjects, devices: renderDevices };
+                 objects: renderObjects, agents: renderAgents, devices: renderDevices };
 
 async function show(tab) {
   state.tab = tab;

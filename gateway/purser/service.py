@@ -193,7 +193,11 @@ class Service:
         self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES],
                                          pairing=lambda code: self.server.take_pairing(code, portal=True),
                                          open_pairing=lambda person, authority: self.server._open_pairing(
-                                             person, authority, ENROLL_SECONDS))
+                                             person, authority, ENROLL_SECONDS),
+                                         agent_gateway=lambda: {
+                                             "host": settings["remote_host"],
+                                             "port": self.server.listener.getsockname()[1],
+                                             "certificate_sha256": self.fingerprint})
                        if settings.get("portal") else None)
         self.notifier = None
         if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)

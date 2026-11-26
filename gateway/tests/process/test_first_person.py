@@ -271,7 +271,7 @@ def test_the_checklist_shows_the_persons_own_setup(home):
     assert items["devices"] == {"item": "devices", "done": False, "active": 1, "pending": 0}
     assert items["envelope"]["done"] and items["envelope"]["recipients"] == ["friend@example.test"]
     assert items["notices"]["done"] is False and items["accounts"] == {"item": "accounts", "done": True, "waiting": 0}
-    assert items["agent"]["available"] is False
+    assert items["agent"] == {"item": "agent", "done": False, "available": True}  # step 56
     w = act(tab, p, "pair")[1].json()
     second = phone()
     did = s.portal.enroll(second, w["code"]).json()["device"]

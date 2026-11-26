@@ -983,6 +983,12 @@ class Device:
                     reply["message"] = ("Scan this with the phone's camera, or pair another computer "
                                         "with the code. Then confirm the new device here.")
                 return 200, reply
+            if res["action"] == "invite_agent":  # shown once (step 56); the agent asks for its scope
+                inv = {**res["invitation"], "address": self.state["gateway"]}
+                return 200, {"ok": True, "message": f"Give {inv['peer']} this invitation, privately:",
+                             "code": inv["code"], "invitation": inv,
+                             "detail": f"Valid once, for {int(inv['expires_in'])} s. It grants no operations: "
+                                       "the agent asks you for what it needs."}
             if res["action"] == "confirm_device":
                 return 200, {"ok": True, "message": f"Added {res['target']}. It can now sign in and approve."}
             if res["action"] == "revoke_device":

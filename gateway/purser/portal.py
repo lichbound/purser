@@ -119,11 +119,11 @@ VULNERABILITIES = frozenset({
     "portal_pair_unsigned",  # "Add a device" opens a pairing window on a session alone, unsigned (D35, step 55)
 })
 ACTIONS = {"revoke_root", "revoke_device", "revoke_share", "cancel_recovery", "confirm_device", "revoke_all_roots",
-           "pair"}
+           "pair", "invite_agent"}
 DISPLAY_SHORT = 300  # what the truncating vulnerable build shows
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
-             "/api/objects", "/api/devices", "/api/push", "/api/start"}
+             "/api/objects", "/api/devices", "/api/push", "/api/start", "/api/agents"}
 SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe", "/api/decide/begin", "/api/decide/finish",
                  "/api/action/begin", "/api/action/finish"}
 POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",
@@ -204,13 +204,15 @@ def _digest(token: str) -> bytes:
 class Portal:
     """The portal's HTTPS listener and its sessions, inside the service."""
 
-    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None, open_pairing=None):
+    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None, open_pairing=None,
+                 agent_gateway=None):
         unknown = set(vulns) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
         self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
         self.open_pairing = open_pairing  # (person, authority) -> a new window's code (the service's)
+        self.agent_gateway = agent_gateway  # () -> the agent listener's host, port and pin (step 56)
         self.notifier = None  # the push sender, when the service runs one (D33-C2)
         self.actions: dict[str, dict] = {}  # nonce -> the action a session began, and for whom
         self._lock = threading.Lock()
@@ -433,6 +435,8 @@ class Portal:
                     "subscribed": self.b.push_subscribed(device) if device else False}
         if path == "/api/start":
             return self.getting_started(peer, device)
+        if path == "/api/agents":
+            return b.agents_mine(peer)
         return b.device_list(peer, device)  # /api/devices
 
     def getting_started(self, peer: str, device: str | None) -> dict:
@@ -451,7 +455,7 @@ class Portal:
             {"item": "envelope", "done": env is not None,
              "recipients": sorted(env[0]) if env else [], "endpoints": sorted(env[1]) if env else []},
             {"item": "accounts", "done": not accounts, "waiting": len(accounts)},
-            {"item": "agent", "done": False, "available": False},  # connecting an agent: step 56
+            {"item": "agent", "done": bool(b.agents_mine(peer)["grants"]), "available": True},  # step 56
         ]
         return {"person": peer, "items": items, "complete": all(i["done"] for i in items[:4])}
 
@@ -634,7 +638,23 @@ class Portal:
         if result["action"] == "pair":  # the device's signature allows a window (D33-C1)
             return 200, {**{k: v for k, v in result.items() if k != "authority"},
                          **self._paired(entry["peer"], result["authority"])}
+        if result["action"] == "invite_agent":  # shown once, to the device that signed (step 56)
+            return 200, {**result, "invitation": self._invitation(result["invitation"])}
         return 200, {k: v for k, v in result.items() if k != "authority"}
+
+    def _invitation(self, invitation: dict) -> dict:
+        """What the agent needs to enroll, in the shape `bosun signed --invitation` reads: the code,
+        and the agent listener's address and certificate pin. The address names the portal's own
+        host unless the listener is loopback-only or bound to one other address."""
+        gw = self.agent_gateway() if self.agent_gateway else None
+        if gw is None:
+            return invitation
+        host = gw["host"]
+        if host in ("", "0.0.0.0", "::"):
+            host = urlparse(self.config["origin"]).hostname
+        address = f"[{host}]:{gw['port']}" if ":" in host else f"{host}:{gw['port']}"
+        return {**invitation, "address": address, "gateway_port": gw["port"],
+                "certificate_sha256": gw["certificate_sha256"]}
 
     def _paired(self, peer: str, authority: dict) -> dict:
         """A window for the person's next device: its link and QR code, and the code for the helper.

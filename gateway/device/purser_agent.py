@@ -6,11 +6,13 @@ Built on the SDK (`purser_client`, D27). Copy this file and the SDK's
 install the `cryptography` package.
 
     python3 purser_agent.py enroll --gateway 192.168.1.20:8743 --code CODE --fingerprint HEX
+    python3 purser_agent.py enroll --invitation invitation.json
     python3 purser_agent.py call obj.read '{"object": "obj-invoice"}'
     python3 purser_agent.py repl
 
 Someone holding a handle with `derive` invites the agent (`agent.invite`)
-and passes it the code and the gateway's certificate fingerprint. `enroll`
+and passes it the code and the gateway's certificate fingerprint, or the
+invitation the portal's "Connect an agent" shows, as a JSON file. `enroll`
 checks the fingerprint, makes the agent's own session key (it never
 leaves this machine), redeems the code, and saves the agent's handle.
 `call` sends one signed request; `repl` reads `op {json args}` lines.
@@ -42,6 +44,20 @@ def enroll(gateway: str, code: str, fingerprint: str) -> Identity:
     return sdk_enroll(gateway, code=code, fingerprint=fingerprint)
 
 
+def from_invitation(path: Path) -> tuple[str, str, str]:
+    """The gateway address, code and certificate fingerprint in an invitation JSON file."""
+    value = json.loads(path.read_text())
+    if not isinstance(value, dict):
+        raise ValueError("not an invitation")
+    try:
+        found = value["address"], value["code"], value["certificate_sha256"]
+    except KeyError as exc:
+        raise ValueError(f"the invitation has no {exc.args[0]}") from None
+    if not all(isinstance(v, str) and v for v in found):
+        raise ValueError("not an invitation")
+    return found
+
+
 def call(client: Client, op: str, args: dict, handle: str | None) -> dict:
     """One request, reported as the wire reply would be: `ok` with a result, or the error."""
     try:
@@ -62,9 +78,10 @@ def main() -> None:
     ap.add_argument("--state", type=Path, default=DEFAULT_STATE)
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("enroll")
-    e.add_argument("--gateway", required=True, help="host:port")
-    e.add_argument("--code", required=True)
-    e.add_argument("--fingerprint", required=True, help="the gateway certificate's SHA-256")
+    e.add_argument("--invitation", type=Path, help="the invitation JSON, in place of the three below")
+    e.add_argument("--gateway", help="host:port")
+    e.add_argument("--code")
+    e.add_argument("--fingerprint", help="the gateway certificate's SHA-256")
     c = sub.add_parser("call")
     c.add_argument("op")
     c.add_argument("args", nargs="?", default="{}", help="the arguments, as JSON")
@@ -76,8 +93,20 @@ def main() -> None:
                  "gateway requires. Use a Python from python.org or Homebrew.")
 
     if args.cmd == "enroll":
+        given = (args.gateway, args.code, args.fingerprint)
+        if args.invitation is not None:
+            if any(given):
+                sys.exit("Give --invitation, or --gateway, --code and --fingerprint, not both.")
+            try:
+                given = from_invitation(args.invitation)
+            except (OSError, ValueError) as exc:
+                sys.exit(f"Not enrolled: {exc}.")
+        elif not all(given):
+            sys.exit("Give --invitation, or all of --gateway, --code and --fingerprint.")
+        if args.state.exists():
+            sys.exit(f"{args.state} already holds an identity. Use another --state; never overwrite one.")
         try:
-            identity = enroll(args.gateway, args.code, args.fingerprint)
+            identity = enroll(*given)
         except ssl.SSLError as exc:
             sys.exit(f"Not enrolled: {exc}. The invitation's code wasn't sent.")
         except PurserError as exc:

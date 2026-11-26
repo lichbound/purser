@@ -140,6 +140,8 @@ Each line is an operation and its arguments as JSON. For example:
 - `handle.describe {}`
 - `obj.read {"object": "obj-taxes"}`, which is refused because it's out of scope.
 
+An agent a person connects from the portal ("Connect an agent", step 56) gets an invitation JSON instead: save it and run `python3 purser_agent.py --state NAME.json enroll --invitation invitation.json`. Such an agent starts with no operations and asks the person for its scope. `enroll` never overwrites an existing identity file.
+
 `python3 purser_agent.py call OP '{json}'` sends a single request. Enrolling makes the agent's own key, kept in `purser-agent.json` (owner-only). The code works once. The agent is built on the SDK (D27): a request whose reply is lost is reported, never resent, so repeat an effect yourself with the same `idem`. A `purser-agent.json` from the earlier CLI still loads.
 
 ## Managing devices

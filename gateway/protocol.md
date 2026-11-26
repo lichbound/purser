@@ -790,6 +790,7 @@ purser-person-v1
 | `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
 | `share_object` | canonical share JSON (D31) | Shares a document; returns `{"share"}`. See document owners and shares |
 | `revoke_share` | a share ID | Revokes it and everything relying on it |
+| `invite_agent` | the new agent's peer name | Connects an agent (D35-C2, step 56). The name must match the peer-name grammar (`malformed`/`schema`) and be free: no known peer and no pending invitation holds it (`denied`/`name_taken`), checked at the challenge and again at signing. Signing makes, in one transaction, a root of the person's own with `ops: ["derive"]` and nothing else (no objects, recipients, endpoints, accounts or writes, a pool of 0) that ends 600 s later, and under it a single-use invitation for 600 s with zero operations, its grant ending with that root. Returns `{"invitation": {"invite", "code", "peer", "expires_in", "root", "certificate_sha256"}}` to the signer only; the code is stored as a hash. The agent enrolls with `agent.enroll` as for any invitation, then asks for its scope with `root.request`. Revoking the root (`revoke_root`) closes an unused invitation (`revoked` at enrollment). Journaled as `agent_root`, `invite` and `person_action`. Vulnerable controls: `invite_agent_authority` (the invitation carries `derive`), `invite_root_lingers` (the root lasts 7 days) |
 
 **Pending devices (D33-C1).** A device added under a person's own device's window is `pending`: it signs nothing, can't sign in to the portal, and its session key doesn't speak for the person. `device.list` shows it with `"fingerprint"` (the first 16 hex digits of SHA-256 of its key, upper case, in groups of four) and `"label"`; after 600 s it shows as `expired`. At every start the gateway marks any still-pending device `discarded` and journals `{"kind": "person_key", "event": "discarded"}`. Adding one journals `event: "pending"` with its fingerprint.
 
@@ -1094,7 +1095,8 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
     {"error": reason}` with the gateway's reason. Success: `200 {"id", "kind", "status"}`.
 - **Acting:**
   - `POST /api/action/begin {"action", "target"}` for `revoke_root`, `revoke_device`, `revoke_share`,
-    `cancel_recovery`, `confirm_device`, `revoke_all_roots` or `pair` (target `""`; step 55) (other
+    `cancel_recovery`, `confirm_device`, `revoke_all_roots`, `pair` (target `""`; step 55) or
+    `invite_agent` (target the agent's name; step 56) (other
     actions are `400 {"error": "malformed"}`). It runs `person.challenge` and gives `{"nonce", "action", "target", "display",
     "challenge", "credential_id"}`, the challenge being base64url SHA-256 of `person_message`. For
     `revoke_all_roots` the portal sets the target itself: every live root the person holds.
@@ -1106,12 +1108,23 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
     "qr", "certificate_sha256"}`: `link` is `ORIGIN/#enroll=CODE`, `qr` its QR code as rows of `"1"`
     (dark) and `"0"`, and the code also works in the helper. What either adds is pending until a
     `confirm_device`. Nothing opens at `begin`. Portal vulnerable control: `portal_pair_unsigned`.
+    For `invite_agent` (**Connect an agent**, step 56) the result's `invitation` also carries
+    `address` and `gateway_port`: the agent listener's `remote_host:port`, with the portal origin's
+    host name in place of a wildcard host (`0.0.0.0` or `::`), and an IPv6 host in brackets. This
+    JSON is what `purser_agent.py enroll --invitation FILE` and `bosun signed --invitation` read.
+    It is shown once; no view gives the code again.
+- **Agents** (step 56): `GET /api/agents` gives the session's own person's `{"invitations":
+  [{"invite", "agent", "status", "expires_in"?}], "grants": [{"agent", "root", "request", "ops",
+  "expires_in"}]}`. `invitations` are those under a root the person holds, oldest first; a pending
+  one whose time or root has ended shows as `expired`, a used one as `redeemed`. `grants` are the
+  person's live roots that another peer requested and the person approved. Read-only, never a code
+  or handle.
 - **Getting started** (step 55): `GET /api/start` gives the session's own person's checklist,
   `{"person", "complete", "items": [...]}`, items in this order: `{"item": "devices", "done"
   (two or more active), "active", "pending"}`, `{"item": "notices", "done" (this device
   subscribed), "available"}`, `{"item": "envelope", "done" (an envelope is set), "recipients",
   "endpoints"}` (read-only), `{"item": "accounts", "done" (none waiting), "waiting"}`, and `{"item":
-  "agent", "done": false, "available": false}` (step 56). `complete` is the first four done. The page
+  "agent", "done" (some entry in `/api/agents` `grants`), "available": true}` (step 56). `complete` is the first four done. The page
   shows it above what is waiting until it is complete; it never blocks anything.
 - **Notices** (D33-C2, step 49), Web Push to signed-in devices:
   - `GET /api/push` gives `{"available", "key", "subscribed"}`: whether the gateway can send
