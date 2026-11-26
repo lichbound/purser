@@ -7,3 +7,9 @@ requires-python = ">=3.12"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# Outside the repo (and off /mnt/e), so --lf / --sw work without writing .pytest_cache here.
+cache_dir = "/tmp/purser-pytest-cache/gateway"
+addopts = "--strict-markers"
+markers = [
+    "realtime: waits on the wall clock on purpose (deselect while iterating with -m 'not realtime')",
+]

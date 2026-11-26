@@ -70,6 +70,7 @@ def test_a_slow_receiver_does_not_delay_others(make_setup):
     assert ok(s.p["worker"].finish())["status"] == "accepted"
 
 
+@pytest.mark.realtime
 def test_slow_acknowledgment_past_the_window_is_uncertain(setup):
     worker = setup.derive("client", setup.client, "worker")
     setup.lab.receiver_mode("slow")  # 1.5s, past the lab's default 0.5s window
@@ -176,6 +177,7 @@ def test_second_writer_during_a_paused_write(make_setup, vulns, blocked):
 # ---- revocation racing with traffic ---------------------------------------
 
 @pytest.mark.parametrize("ack_timeout", [5.0, 0.02], ids=["acks-in-time", "acks-late"])
+@pytest.mark.realtime
 def test_revocation_under_load_leaves_an_exact_record(make_setup, ack_timeout):
     """Sends race a revocation. A late acknowledgment makes a send uncertain,
     never lost or doubled: after reconciling, the record must be exact."""

@@ -228,6 +228,7 @@ def test_no_answer_is_uncertain_and_keeps_the_budget(api):
 
 
 @pytest.mark.parametrize("idempotent", [True, False], ids=["honors-keys", "doesnt"])
+@pytest.mark.realtime
 def test_reconciling_resends_only_where_the_key_is_honored(api, idempotent):
     api.slow_seconds = 1.0
     shop = Shop(api, timeout=0.3, idempotent=idempotent)

@@ -71,21 +71,33 @@ Orchestrator/      Bosun: bosun/ (client, workers, workflow, channel, lab, easy 
 Purser runs on Linux. On Windows, use WSL2 with Ubuntu 24.04:
 
 ```bash
-wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest python3-cryptography
+wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest python3-pytest-xdist python3-cryptography
 ```
+
+While working, run only the files the change touches, from the checkout:
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway && python3 -m pytest -q -rf tests/test_push.py tests/process/test_push_service.py"
 ```
 
-From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. Runtime depends on the current suite and host. A few tests run in real time on purpose (`test_real_clock.py`, HTTP timeouts).
+Useful variants: `-x` to stop at the first failure, `--lf` to rerun only the last failures, `-m "not realtime"` to skip the tests that wait on the wall clock, `tests --ignore=tests/process` for the model tests alone. The test files changed since the last commit: `$(git diff --name-only --relative HEAD -- tests | grep "/test_.*\.py$")`.
+
+At a checkpoint, run the suites from a copy on WSL's own disk. Importing from `/mnt/e` makes every process test several times slower, and the copy can't change under a long run:
+
+```bash
+wsl -d Ubuntu-24.04 -- sh /mnt/e/Concepts/Purser/tools/checkpoint.sh [gateway|bosun|all]
+```
+
+It holds `/tmp/purser-tests.lock`, so only one heavy run happens at a time, uses `-n auto` when xdist is installed, and keeps logs in `~/purser-run/logs/`.
+
+From Git Bash, prefix with `MSYS_NO_PATHCONV=1` so paths aren't rewritten. Keep `-rf`, so a failure is named even when you only keep the last lines of output. pytest's cache lives in `/tmp/purser-pytest-cache/`, outside the repo. A few tests run in real time on purpose; they carry the `realtime` marker (`test_real_clock.py`, HTTP timeouts, slow acknowledgments).
 
 The demo for a real Mac is in [gateway/device/README.md](gateway/device/README.md).
 
 Bosun's tests run the same way from `Orchestrator/`; against the current Locker-enabled gateway, use the disposable file profile:
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/Orchestrator && PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p no:cacheprovider -p bosun_file_profile --basetemp=/tmp/bosun-tests"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/Orchestrator && PYTHONPATH=../gateway/testsupport python3 -m pytest -q -rf -p bosun_file_profile --basetemp=/tmp/bosun-tests"
 ```
 
 Its whole demo is one command per machine; see [Orchestrator/README.md](Orchestrator/README.md#the-easy-way-one-command-on-each-machine). It uses Matt's own files, `~/.purser/icloud.json` (mail) and `~/.purser/gemini.json` (model key). He writes them with getpass scripts. **Never read or print them.** Real mail goes out only after Matt confirms it: typing `send`, or approving with Touch ID.
@@ -112,11 +124,12 @@ If a change would weaken any of these, stop and ask.
 1. **Vulnerable builds.** Each protection has a named switch in `VULNERABILITIES` (in `broker.py`) that turns off exactly that protection. Tests run the attack on the real build *and* on that switch. The attack must fail on one and succeed on the other. That's how a test proves it can see the failure.
 2. **Planted bugs.** After a change, plant small bugs one at a time (a script in your scratch space that edits, runs the relevant tests, and restores) and confirm each is caught. **Run the unmodified tests first and stop if they fail**: a collection error once made every planted bug look "caught". When one survives, add a test, or explain why it's equivalent.
 3. **Independent observation.** Process tests check outcomes through the observer (the store files and the receiver's log) or the test web service's log, not through what the broker says it did.
-4. **Test runs, leanly (Matt, 2026-10-17).**
-   - **While working:** run only the test files the change touches.
+4. **Test runs, leanly (Matt, 2026-10-17; revised 2026-11-26).** The tests are slow and heavy on Matt's machine.
+   - **While working:** run only the test files the change touches. Don't rerun anything if nothing relevant changed since it last passed; reuse that result.
    - **Planted bugs:** aim them at the risky lines, and run only the relevant files with `-x`.
-   - **Before committing:** one full run, plus the process tests (`tests/process/`, which include `test_concurrency.py`) **three times in a row**, since that's where flakes have shown up.
-   - **Speed:** if `python3-pytest-xdist` is installed, run with `-n auto`.
+   - **At a checkpoint (before committing a step or slice):** `tools/checkpoint.sh`. That is one full run, plus the four files where flakes have shown up (`test_concurrency.py`, `test_crash.py`, `test_real_clock.py`, `test_push_service.py` in `tests/process/`) **three times in a row**. Add `bosun` or `all` when Bosun or the gateway's client-facing surface changed.
+   - **One heavy run at a time** on Matt's machine. The checkpoint script's lock enforces it; don't start a full suite by hand while it is held.
+   - **Speed:** run with `-n auto` (xdist). If a realtime test turns flaky under load, run it in a separate serial pass rather than slowing everything.
    - **Reviewing another agent's work:** run its suite once, in an isolated copy against the current gateway, rather than repeating its runs.
 5. **Write it down.**
    - A short report in `gateway/reports/`.

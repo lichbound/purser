@@ -13,7 +13,9 @@ bosun = "bosun.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-p no:cacheprovider"
+# Outside the repo (and off /mnt/e), so --lf / --sw work without writing .pytest_cache here.
+cache_dir = "/tmp/purser-pytest-cache/bosun"
+addopts = "--strict-markers"
 
 [tool.setuptools.packages.find]
 include = ["bosun*"]

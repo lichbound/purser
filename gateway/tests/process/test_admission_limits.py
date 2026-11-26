@@ -71,6 +71,7 @@ def test_one_peer_cannot_hold_more_than_its_share(tmp_path, vulns):
 
 
 @pytest.mark.parametrize("vulns", [(), ("unlimited_connections",)])
+@pytest.mark.realtime
 def test_the_total_is_bounded_before_any_handshake(tmp_path, vulns):
     s = configured(tmp_path, vulns)
     held = []

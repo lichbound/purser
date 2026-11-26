@@ -69,6 +69,7 @@ def push_service(tmp_path):
     p.close()
 
 
+@pytest.mark.realtime
 def test_a_waiting_request_reaches_the_phone_once_and_says_nothing_of_it(tmp_path, push_service):
     s = start(tmp_path, push_service)
     try:

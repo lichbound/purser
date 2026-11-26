@@ -69,6 +69,7 @@ def test_the_agents_handle_describes_its_endpoints(shop):
     assert f"POST {shop.api.origin}/v1/invoices" in d["endpoints"]
 
 
+@pytest.mark.realtime
 def test_an_uncertain_request_is_settled_after_a_crash(shop):
     """No answer, then the gateway crashes: recovery keeps it uncertain; reconciling
     resends it with the same Idempotency-Key, which the service answers as a replay."""

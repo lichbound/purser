@@ -1,4 +1,5 @@
 from pathlib import Path
+import tempfile
 
 import pytest
 
@@ -10,7 +11,8 @@ from bosun.workflow import Workflow
 
 def pytest_configure(config):
     if config.option.basetemp is None:
-        config.option.basetemp = str(Path(__file__).resolve().parents[1] / ".runtime" / "test-temp")
+        # On WSL's own disk, not /mnt/e: every ledger is SQLite, and DrvFs makes it slow.
+        config.option.basetemp = str(Path(tempfile.gettempdir()) / "bosun-tests")
     Path(config.option.basetemp).parent.mkdir(parents=True, exist_ok=True)
 
 

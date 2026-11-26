@@ -67,6 +67,7 @@ def test_a_repeat_returns_the_same_answer(api):
     assert first["response"]["service"] == "refused"
 
 
+@pytest.mark.realtime
 def test_reconciling_records_the_answer_too(api):
     api.slow_seconds = 0.8
     b, task = make_gateway(api, timeout=0.3)

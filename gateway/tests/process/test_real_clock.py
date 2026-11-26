@@ -12,6 +12,8 @@ import pytest
 from harness.lab import LabError
 from lab_setup import INVOICE, ok, reason
 
+pytestmark = pytest.mark.realtime
+
 
 @pytest.fixture
 def real(make_setup):

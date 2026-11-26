@@ -60,6 +60,7 @@ def test_an_uncertain_clock_allows_no_resend(api):
     assert shop.b.reconcile() == [] and len(api.log) == 1
 
 
+@pytest.mark.realtime
 def test_without_a_window_an_idempotent_origin_resends_as_before(api):
     api.slow_seconds = 1.0
     shop = Shop(api, timeout=0.3, idempotent=True)

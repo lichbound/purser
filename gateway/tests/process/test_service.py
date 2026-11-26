@@ -173,6 +173,7 @@ def test_sigterm_stops_it_cleanly(service):
     assert "stopped" in s.proc.stdout.read()
 
 
+@pytest.mark.realtime
 def test_launcher_waits_for_listen_and_signal_readiness(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor, TimeoutError
     state = tmp_path / "delayed"
