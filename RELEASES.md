@@ -1,0 +1,24 @@
+# Releases
+
+Each release is an annotated git tag, `vMAJOR.MINOR.PATCH`; the minor number follows the gateway step
+([D35-C4](docs/decisions.md#d35-c4)). `purser-admin upgrade TAG` reads this table **at the tag it is
+about to install**, so a tag must list itself here. Matt creates and pushes the tags.
+
+The storage schema is the state database's `user_version`; the wire protocol is what `hello` reports.
+They are separate numbers: no client should infer one from the other.
+
+| Tag | Storage schema | Wire protocol | What it adds |
+|---|---|---|---|
+| v0.58.0 | 13 | 1 | The first tagged release: deployment through step 58 (`init`, first person in the portal, connect an agent, snapshot and restore, `upgrade`, the certificate timer) |
+
+## Compatibility (closes X07)
+
+- **Wire protocol 1 holds throughout `v0.x`.** New abilities are negotiated features in `hello`,
+  never a changed meaning for an existing frame.
+- **Upgrades go forward only.** `upgrade` refuses a release whose schema is older than the database's.
+- **A database newer than the code refuses to start**, naming both schemas.
+- **Rollback is a restore** of the snapshot `upgrade` took, through the fence (D35-C3): every grant
+  from before ends, and agents ask again. When a failed upgrade didn't change the schema, `upgrade`
+  puts the previous code back by itself and nothing else changes.
+- Migrations only add, and each start that migrates keeps a copy of the database it started from
+  (`broker.db.vN-TIME.bak`).

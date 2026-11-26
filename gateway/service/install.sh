@@ -15,8 +15,11 @@
 #
 # State lives in ~/.purser/service (owner-only). An existing service.json is left alone.
 #
-# Undo: systemctl --user disable --now purser; rm ~/.config/systemd/user/purser.service
+# Undo: systemctl --user disable --now purser purser-cert.timer;
+#       rm ~/.config/systemd/user/purser.service ~/.config/systemd/user/purser-cert.*
 #       ~/.local/bin/purser-admin   (the state directory is left alone)
+#
+# Upgrading later: purser-admin upgrade vX.Y.Z (see RELEASES.md and gateway/service/README.md).
 set -eu
 
 GATEWAY=$(cd "$(dirname "$0")/.." && pwd)
@@ -77,6 +80,12 @@ if [ ! -f "$HOME/.purser/service/service.json" ]; then
 fi
 
 systemctl --user enable --now purser
+# The portal's certificate renews itself daily (D35-C4(5)); without a portal, nothing is written.
+(cd "$GATEWAY" && /usr/bin/python3 -m purser.units cert-timer --state "$HOME/.purser/service" --dir "$UNIT_DIR")
+if [ -f "$UNIT_DIR/purser-cert.timer" ]; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now purser-cert.timer
+fi
 sleep 2
 systemctl --user --no-pager status purser | head -5
 echo

@@ -43,6 +43,10 @@ never printed; handles never leave the gateway.
                                            database and documents together, its certificate, and (lab
                                            `file` Locker only) the Locker key; a tpm snapshot restores
                                            only on this machine (D35-C3)
+    upgrade TAG [--no-fetch] [--no-service] [--json]
+                                           move the service to a release: check, snapshot, stop,
+                                           check out the tag, start, check again; on failure the code
+                                           goes back, and a restore is printed, never run (D35-C4)
     restore DIR [--previous-lost] [--json] with the service stopped: check the snapshot, move the
                                            current state aside, put the snapshot in its place, and
                                            end every grant and anything waiting from before;
@@ -270,6 +274,23 @@ def _person_add(state: Path, args) -> int:
     return 0
 
 
+def _upgrade(state: Path, args) -> int:
+    from .upgrade import Upgrade, UpgradeError
+    say = (lambda text: print(text, file=sys.stderr)) if args.json else print
+    try:
+        result = Upgrade(state, args.tag, fetch=not args.no_fetch, service=not args.no_service, say=say,
+                         vulns=[v for v in args.vulns.split(",") if v], ready_seconds=args.ready_seconds).run()
+    except UpgradeError as exc:
+        print(f"purser-admin: not upgraded: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=1))
+    elif result["upgraded"]:
+        print(f"Upgraded to {result['upgraded']} (schema {result['schema']['before']} -> "
+              f"{result['schema']['after']}). The snapshot from before is {result['snapshot']}.")
+    return 0 if result["upgraded"] else 1
+
+
 def _restore(state: Path, args) -> int:
     from .snapshot import SnapshotError, restore
     try:
@@ -399,6 +420,14 @@ def main(argv=None) -> int:
     session.add_argument("peer")
     sub.add_parser("reconcile")
     sub.add_parser("snapshot").add_argument("dir", type=Path)
+    up = sub.add_parser("upgrade")
+    up.add_argument("tag")
+    up.add_argument("--no-fetch", action="store_true", help="use the tags already here")
+    up.add_argument("--no-service", action="store_true",
+                    help="don't run systemctl: you stop and start the service when asked")
+    up.add_argument("--json", action="store_true")
+    up.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
+    up.add_argument("--ready-seconds", type=float, default=60.0, help=argparse.SUPPRESS)  # tests only
     rest = sub.add_parser("restore")
     rest.add_argument("dir", type=Path)
     rest.add_argument("--previous-lost", action="store_true",
@@ -423,6 +452,9 @@ def main(argv=None) -> int:
 
     if args.cmd == "restore":
         return _restore(state, args)
+
+    if args.cmd == "upgrade":
+        return _upgrade(state, args)
 
     if args.cmd == "check":
         from . import check

@@ -1045,6 +1045,26 @@ Vulnerable controls (tests only): broker `first_key_unconfirmed`, `first_key_any
 - Vulnerable controls (tests only): `snapshot_unlocked` (service), `restore_unchecked_manifest`,
   `restore_keeps_roots`, `restore_no_epoch`, `restore_forgets_revocations` (`restore --vulns`).
 
+<a id="upgrade"></a>**Upgrades** (step 58, D35-C4). `purser-admin upgrade TAG [--no-fetch] [--no-service]
+[--json]` is a command-line tool; it uses the operator socket only for `status`, `check` and
+`snapshot`. Refusals (exit 1, nothing changed): `bad_tag` (not `vN.N.N`), `unknown_tag` (not an
+annotated tag), `local_changes` (tracked files differ), `unlisted` (not in `RELEASES.md` at that tag),
+`downgrade` (its schema is older than the database's), `check_failed`, `still_running` (the service
+didn't stop). `RELEASES.md` rows read `| vN.N.N | schema | protocol | ... |`. After a snapshot to
+`~/.purser/snapshots/before-TAG-TIME` it runs `systemctl --user stop purser`, `git checkout --detach
+TAG`, `systemctl --user start purser`, waits up to 60 s for `status` (stopping early when `systemctl
+--user is-active purser` fails), and runs `check`. `--json` gives `{"upgraded": TAG | null, "from"
+(the previous commit), "snapshot", "schema": {"before", "after"}}`, and on failure `"failed"`,
+`"rolled_back"` (`"code"`, or null when the schema moved) and `"restore"` (the command to run). Exit 0
+only when upgraded. Vulnerable controls (tests only, `--vulns`): `upgrade_skips_check`,
+`upgrade_without_snapshot`, `upgrade_dirty_tree`, `upgrade_allows_downgrade`, `upgrade_restores_itself`.
+
+**The certificate timer** (step 58): `python3 -m purser.units cert-timer --state DIR --dir UNITDIR`
+writes `purser-cert.service` (`Type=oneshot`, `ExecStart=/usr/bin/tailscale cert --cert-file CERT
+--key-file KEY HOST`) and `purser-cert.timer` (`OnCalendar=daily`, `RandomizedDelaySec=1h`,
+`Persistent=true`) when `service.json` has a portal; CERT and KEY must be absolute paths of
+`[A-Za-z0-9._/@+-]` without `..`, HOST a dotted name, or nothing is written (exit 1).
+
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
 - `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.

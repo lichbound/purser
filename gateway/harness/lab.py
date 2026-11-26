@@ -112,8 +112,16 @@ class Puppet:
 
     def kill(self) -> None:
         self.proc.kill()
-        self.proc.communicate()
+        # Close the command channel first. Under load, bwrap's sandboxed child can miss its
+        # die-with-parent signal and outlive the killed bwrap, holding stderr open: waiting
+        # for EOF there hung a checkpoint run. The puppet exits when this channel ends.
         self.cmd.close()
+        try:
+            self.proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            if self.proc.stderr:
+                self.proc.stderr.close()
+            self.proc.wait()
 
     def close(self) -> str:
         """Stop the puppet and return anything it wrote to stderr."""
