@@ -1,6 +1,6 @@
 # Design notes
 
-The numbered notes behind [Purser](../README.md): the original operating-system design ("Fourth OS"), the proposals, the reviews, and the [decision log](decisions.md). **For the current design, read [SPEC.md](../SPEC.md); for implementation, review and remaining work, read [STATUS.md](../STATUS.md).** This index stays as the map of the detailed notes, and the status history at the end records how the project got here.
+The numbered notes behind [Purser](../README.md): the early design notes, the proposals, the reviews, and the [decision log](decisions.md). **For the current design, read [SPEC.md](../SPEC.md); for implementation, review and remaining work, read [STATUS.md](../STATUS.md).** This index stays as the map of the detailed notes, and the status history at the end records how the project got here.
 
 The historical design packet has a short reading path. For current implementation work, start with the root README handoff and status register instead:
 
@@ -11,7 +11,7 @@ For a first look, read [the short concept walkthrough](../archive/reviews/43-con
 3. [Everyday workflows](proposals/29-everyday-workflows.md): documents, unattended backup, assistant tasks, and review without routine permission queues.
 4. [Enforcement map](../archive/proposals/34-enforcement-and-evidence-map.md) and [hostile paper traces](../archive/proposals/31-adversarial-paper-traces.md): who must enforce each claim and what would falsify it.
 5. [Decision log and open questions](decisions.md): accepted choices and the proposed boundaries still needing a decision or evidence.
-6. Historical [name shortlist](../archive/proposals/24-name-shortlist.md): superseded for the current gateway/orchestrator by Purser (D16) and Bosun (D21); no OS name was selected.
+6. Historical [name shortlist](../archive/proposals/24-name-shortlist.md): superseded for the current gateway/orchestrator by Purser (D16) and Bosun (D21).
 
 On 2026-10-04 Matt resolved that date's pending proposals through [note 57](design/57-decision-sheet.md): twelve decisions and a foundations batch accepted, eleven notes adopted as Working spec, and the rest deferred. A status header at the top of each note gives its disposition at that time. Purser and Bosun have since been implemented and tested; current evidence is linked from the status register.
 

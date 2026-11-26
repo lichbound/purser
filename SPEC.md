@@ -15,7 +15,7 @@
 - effects built by the gateway itself from structured fields;
 - attribution attached to every effect.
 
-**Where it came from.** It grew out of a design for an operating system built on the same rule. "Fourth OS" remains that long-term vision's working title. D1 chose an authority layer on an existing OS first, and D13 made the agent gateway its first workload.
+**Where it came from.** D1 chose to build Purser as an authority layer on Linux, and D13 made the agent gateway its first workload.
 
 **Status.** The core claim is *enforced in a bounded experiment*. A working implementation (`gateway/`; [dated validation](STATUS.md#implementation-and-verification)) shows it on one mediated path against sandboxed hostile processes, including crashes and restarts. Nothing here is production software.
 
@@ -305,7 +305,7 @@ Labels are from [note 34](archive/proposals/34-enforcement-and-evidence-map.md):
 | Concurrency: shared budgets, operation IDs, single-version writes, and revocation hold under parallel requests; a stalled or slow peer doesn't block others | Enforced ([report](gateway/reports/gateway-3-concurrency.md)) |
 | Elapsed time and pausing on an uncertain clock (D7): deadlines pass in real time and carry on through a crash; a reboot pauses deadline-bound work until the time is confirmed; estimated time ends authority but never counts toward a wait | Enforced on a real clock ([report](gateway/reports/gateway-11-real-clock.md)); a real reboot and a paused virtual machine are simulated, not run |
 | A real orchestrated workload: an untrusted orchestrator (Bosun) runs model agents on two machines; neither agent holds the model key; the person approves the out-of-grant email with Touch ID; one delivery through a real provider | Ran for real (2026-10-16); Bosun's tests check it against the real gateway ([Bosun report](Orchestrator/reports/agents.md)) |
-| Broader OS operator/app/session model, trusted input and compatibility | Specified only beyond the concrete gateway/session/device mechanisms evidenced above |
+| Broader operator/app/session model, trusted input and compatibility | Specified only beyond the concrete gateway/session/device mechanisms evidenced above |
 
 How the evidence was checked:
 

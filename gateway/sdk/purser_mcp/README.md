@@ -98,7 +98,7 @@ Each effect's ID is a hash of the task name, the tool, and its exact arguments. 
    services never reopen operator root issuance.
 2. **Register the server with Claude Code** (from Windows; `wsl.exe` carries stdio through):
    ```bash
-   claude mcp add purser -- wsl.exe -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway/sdk && exec python3 -m purser_mcp --identity /home/mryan/.purser/mcp/claude.json --task notes"
+   claude mcp add purser -- wsl.exe -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway/sdk && exec python3 -m purser_mcp --identity /home/mryan/.purser/mcp/claude.json --task notes"
    ```
 3. Ask Claude to request the task's exact scope, wait for your signature and
    explicitly adopt it before reading/mailing. Documents and named accounts must

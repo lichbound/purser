@@ -152,7 +152,7 @@ wsl -d Ubuntu-24.04 -u root -- apt-get install -y bubblewrap python3-pytest pyth
 Run the tests from the repository's Linux path:
 
 ```bash
-wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/fourth-os/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
+wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway && python3 -m pytest -q -rf -p no:cacheprovider"
 ```
 
 Sockets are created under the Linux `/tmp`, never under `/mnt/…`. The Windows filesystem mount doesn't support Unix socket files reliably.
