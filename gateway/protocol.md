@@ -977,6 +977,33 @@ and `tailscale status --json`.
 Init vulnerable controls (tests only): `init_overwrites_state`, `init_loose_modes`, `init_runs_fix_commands`,
 `init_reads_secret_files`, `init_skips_validation`.
 
+<a id="person-add"></a>**A person's first key, in the portal** (step 55, D35(3)), operator-socket operations:
+- `person.add {"person"}` opens a **portal-only** pairing window for a person who has never had an
+  active key, and gives `{"person", "code", "expires_in", "portal"}` (300 s). Refused: `already_enrolled`
+  (a new key for them is recovery: `pair.open`, which starts one; `person.add` never does), `no_portal`.
+  Only the portal's enroll page can use the code: the helper's pairing frame gets `wrong_code`, counted
+  as one. Journals `{"kind": "operator", "action": "person.add", "person"}`, never the code.
+- A key the portal's enroll page makes under any operator first-key window (this one or `pair.open`'s)
+  is `pending`, with `confirm_by: "operator"` in the enroll answer, until the operator confirms it.
+  It lapses after 600 s and is discarded at a restart, like any pending device. A device that was
+  only ever pending or discarded doesn't make its person "enrolled": a first key never confirmed is
+  no key, and the next attempt is still a first key.
+- `person.pending {"person"}` gives `{"person", "pending": [{"device", "fingerprint", "label",
+  "expires_in"}]}`: first keys the operator's windows added, still waiting; empty once the person
+  has an active key.
+- `person.confirm {"person", "device", "fingerprint"}` makes it active, only if it is such a key, the
+  person still has no active key (`recovery_required` otherwise), and `fingerprint` is exactly the
+  key's (`fingerprint_mismatch`). Gives `{"person", "device", "status": "active"}`; journals
+  `person_key` `{"event": "enrolled", "added_by": "operator", "confirmed_by": "operator", "fingerprint"}`.
+- `person.decline {"person", "device"}` discards it (`person_key` `discarded`, `why: "operator declined"`).
+- `purser-admin person add NAME [--json]` runs these: it prints `ORIGIN/#enroll=CODE` and a QR code
+  of it, waits for a key made **with this link** (keys already waiting are ignored), shows its
+  fingerprint, and asks `[y/N]`; yes confirms, anything else declines. Exit 0 only when confirmed.
+  `person pending`, `person confirm PERSON DEVICE FINGERPRINT...` and `person decline` are the same
+  steps by hand.
+
+Vulnerable controls (tests only): broker `first_key_unconfirmed`, `first_key_any_fingerprint`.
+
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
 - `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.
@@ -1050,8 +1077,8 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
 - **Adding a device** (D33-C1, step 48), with a code from an open pairing window:
   - `POST /api/enroll/begin {}` gives `{"id", "challenge", "rp_id", "user_id", "expires_in"}`. The challenge is base64url of SHA-256(`purser-portal-enroll-v1\n` || nonce). A sign-in challenge never enrolls and an enroll challenge never signs in.
   - The page calls `navigator.credentials.create` with ES256, `residentKey: "required"`, `userVerification: "required"` and `attestation: "none"`, and shows the new key's fingerprint, computed from `getPublicKey()` on the device itself.
-  - `POST /api/enroll/finish {"id", "code", "credential_id", "client_data_json", "authenticator_data", "label"?}` (base64url; `authenticator_data` from `getAuthenticatorData()`). The gateway checks the creation: `webauthn.create`, the challenge, the origin, not cross-origin, the relying party hash, user present and verified, an attached credential whose ID is `credential_id`, and an ES256 P-256 key; no attestation. A label is collapsed to single spaces and must be at most 40 printable characters. Only then is the code used up. Answers: `200 {"person", "device", "status", "fingerprint"}`, or `400` with `{"error"}`: `malformed`, `label`, `passkey` (the code is kept), `code` (no window, expired, wrong, or used; five wrong codes close the window), or `refused` (what opened the window has ended, such as a revoked device).
-  - The device is enrolled for the portal's relying party and origin, with no session key. Under a person's own device's window it is `pending` until `confirm_device`.
+  - `POST /api/enroll/finish {"id", "code", "credential_id", "client_data_json", "authenticator_data", "label"?}` (base64url; `authenticator_data` from `getAuthenticatorData()`). The gateway checks the creation: `webauthn.create`, the challenge, the origin, not cross-origin, the relying party hash, user present and verified, an attached credential whose ID is `credential_id`, and an ES256 P-256 key; no attestation. A label is collapsed to single spaces and must be at most 40 printable characters. Only then is the code used up. Answers: `200 {"person", "device", "status", "fingerprint", "confirm_by"?}` (`confirm_by`, for a pending device: `"operator"` for a first key, `"you"` under the person's own device's window), or `400` with `{"error"}`: `malformed`, `label`, `passkey` (the code is kept), `code` (no window, expired, wrong, or used; five wrong codes close the window), or `refused` (what opened the window has ended, such as a revoked device).
+  - The device is enrolled for the portal's relying party and origin, with no session key. Under a person's own device's window it is `pending` until `confirm_device`; under the operator's first-key window it is `pending` until `person.confirm` (step 55).
 - **Deciding** (D33-C3, step 50; a session is needed, and the POST rules above):
   - `POST /api/decide/begin {"id", "approve": bool}` gives `{"id", "kind", "approve", "display",
     "display_sha256", "challenge", "credential_id"}` for an item in `/api/pending`: the gateway's full
@@ -1067,14 +1094,25 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
     {"error": reason}` with the gateway's reason. Success: `200 {"id", "kind", "status"}`.
 - **Acting:**
   - `POST /api/action/begin {"action", "target"}` for `revoke_root`, `revoke_device`, `revoke_share`,
-    `cancel_recovery`, `confirm_device` or `revoke_all_roots` (other actions are `400 {"error":
-    "malformed"}`). It runs `person.challenge` and gives `{"nonce", "action", "target", "display",
+    `cancel_recovery`, `confirm_device`, `revoke_all_roots` or `pair` (target `""`; step 55) (other
+    actions are `400 {"error": "malformed"}`). It runs `person.challenge` and gives `{"nonce", "action", "target", "display",
     "challenge", "credential_id"}`, the challenge being base64url SHA-256 of `person_message`. For
     `revoke_all_roots` the portal sets the target itself: every live root the person holds.
   - `POST /api/action/finish {"nonce", "client_data_json", "authenticator_data", "signature"}`. Only
     the session's device that began the action can finish it (`404 {"error": "unknown_action"}`
     otherwise), with its own passkey (`bad_signature`). Then `person.act` runs. Success gives its
-    result (`{"action", "target", "device", ...}`).
+    result (`{"action", "target", "device", ...}`). For `pair` (**Add a device**, step 55) it also
+    opens a 600 s window under that device's authority and gives `{"code", "expires_in", "link",
+    "qr", "certificate_sha256"}`: `link` is `ORIGIN/#enroll=CODE`, `qr` its QR code as rows of `"1"`
+    (dark) and `"0"`, and the code also works in the helper. What either adds is pending until a
+    `confirm_device`. Nothing opens at `begin`. Portal vulnerable control: `portal_pair_unsigned`.
+- **Getting started** (step 55): `GET /api/start` gives the session's own person's checklist,
+  `{"person", "complete", "items": [...]}`, items in this order: `{"item": "devices", "done"
+  (two or more active), "active", "pending"}`, `{"item": "notices", "done" (this device
+  subscribed), "available"}`, `{"item": "envelope", "done" (an envelope is set), "recipients",
+  "endpoints"}` (read-only), `{"item": "accounts", "done" (none waiting), "waiting"}`, and `{"item":
+  "agent", "done": false, "available": false}` (step 56). `complete` is the first four done. The page
+  shows it above what is waiting until it is complete; it never blocks anything.
 - **Notices** (D33-C2, step 49), Web Push to signed-in devices:
   - `GET /api/push` gives `{"available", "key", "subscribed"}`: whether the gateway can send
     (its VAPID key, kept in the Locker as `push:vapid`, can be read), that key as base64url

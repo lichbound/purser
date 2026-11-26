@@ -83,3 +83,7 @@ pre.display {
 .card .btn { margin-top: 10px; margin-right: 8px; }
 .outcome { font-weight: 600; min-height: 1.4em; }
 .outcome.bad { color: var(--bad); }
+.checklist { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.checklist li { margin: 0.35rem 0; }
+.checklist li.done { color: var(--muted, #667); }
+canvas.qr { display: block; margin: 0.5rem auto; max-width: 100%; height: auto; }

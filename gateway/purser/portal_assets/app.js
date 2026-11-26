@@ -157,14 +157,19 @@ async function enroll() {
       error.className = "error warn";
       error.textContent = "Warning: the gateway recorded a different key than this device made. Don't confirm it.";
     }
-    document.getElementById("enroll-message").textContent = d.status === "pending"
-      ? `One more step before this device can sign in. On a device you've already enrolled (such as your `
-        + `computer's Purser page), open Devices, find ${d.device}, and check it shows this fingerprint:`
-      : `Added for ${d.person} as ${d.device}. Its fingerprint:`;
-    document.getElementById("enroll-check").textContent = d.status === "pending"
-      ? "If it matches, choose Confirm with passkey there. Then come back here and sign in." : "";
+    const byOperator = d.confirm_by === "operator";
+    document.getElementById("enroll-message").textContent = d.status !== "pending"
+      ? `Added for ${d.person} as ${d.device}. Its fingerprint:`
+      : byOperator
+        ? `One more step: your operator confirms this first device. Tell them this fingerprint, `
+          + `or check it matches the one their screen shows:`
+        : `One more step before this device can sign in. On a device you've already enrolled (such as your `
+          + `computer's Purser page), open Devices, find ${d.device}, and check it shows this fingerprint:`;
+    document.getElementById("enroll-check").textContent = d.status !== "pending" ? ""
+      : byOperator ? "Once they've confirmed it, sign in here. It lapses if it isn't confirmed within 10 minutes."
+      : "If it matches, choose Confirm with passkey there. Then come back here and sign in.";
     document.getElementById("enroll-signin").textContent = d.status === "pending"
-      ? "I've confirmed it: sign in" : "Sign in";
+      ? "It's confirmed: sign in" : "Sign in";
   } catch (e) {
     error.textContent = e && e.name === "NotAllowedError" ? "Cancelled." : "This device couldn't be added.";
   }
@@ -172,11 +177,36 @@ async function enroll() {
 
 // ---- views ----
 
+// ---- getting started (D35, step 55): shown until the first four are done ----
+
+const START = {
+  devices: (i) => i.done ? `${i.active} devices. A lost one is removed from another, with no wait.`
+    : `${i.active} device${i.active === 1 ? "" : "s"}. Add a second (Devices, then Add a device): `
+      + "if you lose your only one, getting back in takes a 72-hour recovery.",
+  notices: (i) => i.done ? "Notices are on for this device."
+    : i.available ? "Turn on notices for this device (Devices), to be told when something waits."
+    : "Notices aren't available on this gateway.",
+  envelope: (i) => i.done
+    ? `Your agents may reach: ${[...i.recipients, ...i.endpoints].join(", ") || "nothing yet"}. Your operator sets this.`
+    : "Your agents can't reach anyone yet. Ask your operator to set your envelope.",
+  accounts: (i) => i.done ? "No account is waiting for you."
+    : `${i.waiting} account${i.waiting === 1 ? "" : "s"} waiting for your signature (below).`,
+  agent: () => "Connect an agent: coming in a later step.",
+};
+
+async function startCard() {
+  const s = await get("/api/start").catch(() => null);
+  if (!s || s.complete) return [];
+  return [h("div", { class: "card start" }, h("h3", {}, "Getting started"),
+    h("ul", { class: "checklist" }, s.items.map((i) =>
+      h("li", { class: i.done ? "done" : "todo" }, (i.done ? "\u2713 " : "\u25CB ") + START[i.item](i)))))];
+}
+
 async function renderPending(el) {
   const data = await get("/api/pending");
   const items = data ? data.pending : [];
   document.getElementById("pending-count").textContent = items.length ? String(items.length) : "";
-  el.replaceChildren(...(items.length ? items.map((p) => {
+  el.replaceChildren(...await startCard(), ...(items.length ? items.map((p) => {
     const card = h("button", { class: "card", type: "button" },
       h("h3", {}, p.op || p.kind),
       h("div", { class: "meta" }, `Asked by ${(p.requested_by || []).join(" → ")}`,
@@ -285,11 +315,36 @@ async function act(action, target, title) {
       const f = await post("/api/action/finish", { nonce: c.nonce, ...proof });
       const res = await f.json();
       outcome(f.ok ? "Done." : `Refused: ${res.error}`, !f.ok);
+      if (f.ok && res.qr) showPairing(res);
       show(state.tab);
     } catch (e) {
       outcome(e && e.name === "NotAllowedError" ? "Cancelled: nothing was done." : "Not done.", true);
     }
   };
+}
+
+// A window for the next device (D33-C1): a phone scans the code or opens the link; the PC's
+// helper takes the code. What it adds waits until you confirm it here, by its fingerprint.
+function qrCanvas(rows) {
+  const scale = 6, quiet = 4, n = rows.length + 2 * quiet;
+  const c = h("canvas", { class: "qr", width: String(n * scale), height: String(n * scale),
+    "aria-label": "QR code for adding a device" });
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = "#000";
+  rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) {
+    if (row[x] === "1") g.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+  } });
+  return c;
+}
+
+function showPairing(res) {
+  $("detail-title").textContent = "Add a device";
+  $("detail-meta").textContent = `Works once, for ${ago(res.expires_in)}.`;
+  $("detail-display").replaceChildren(qrCanvas(res.qr), h("p", {}, res.link),
+    h("p", {}, `Or, for the helper on a computer, the code ${res.code}.`),
+    h("p", {}, "The new device then waits here, under Devices, until you confirm its fingerprint."));
+  $("detail-outcome").textContent = "";
 }
 
 function button(label, onclick, cls) {
@@ -349,7 +404,10 @@ async function renderDevices(el) {
     h("h3", {}, `Recovery ${r.recovery} is waiting`),
     h("div", { class: "meta" }, `Someone asked the operator to add a device for you. Ready in ${ago(r.ready_in)}. If it wasn't you, cancel it.`),
     button("Cancel it", () => act("cancel_recovery", r.recovery, `Cancel ${r.recovery}`), "danger")));
-  el.replaceChildren(await pushPanel(), ...warn, ...cards);
+  const add = h("div", { class: "card" }, h("h3", {}, "Add a device"),
+    h("div", { class: "meta" }, "A phone, tablet or computer. You confirm it here before it can do anything."),
+    button("Add a device", () => act("pair", "", "Add a device")));
+  el.replaceChildren(await pushPanel(), ...warn, ...cards, add);
 }
 
 // ---- notices on this device (D33-C2) ----

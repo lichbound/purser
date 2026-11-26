@@ -75,7 +75,7 @@ def test_init_writes_a_config_the_service_starts_in_signed_mode(tmp_path):
     assert config["root_request_caps"] == CAPS and config["portal"]["origin"] == "https://purser.test:8755"
     assert mode(state) == 0o700 and mode(state / "service.json") == 0o600
     assert not list(state.glob(".init-*")) and not list(state.glob(".service.json.*"))  # no staging left
-    assert any("pair open matt" in n for n in result["next"])
+    assert any("person add matt" in n for n in result["next"])  # a portal: the first key there (step 55)
     s = Running(state).start()
     try:
         assert s.ok("status")["root_authority"]["mode"] == "signed"

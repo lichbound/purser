@@ -601,26 +601,31 @@ class BrokerServer:
             time.sleep(CLOCK_SAVE_SECONDS)
             self.broker.save_clock()
 
-    def _open_pairing(self, person: str, authority: dict | None, seconds=PAIR_SECONDS) -> dict:
+    def _open_pairing(self, person: str, authority: dict | None, seconds=PAIR_SECONDS,
+                      portal_only: bool = False) -> dict:
         """One pairing window at a time; a new one replaces the old code.
 
         The operator's windows last at most PAIR_SECONDS; one a person's own device
         opened, at most ENROLL_SECONDS (D33-C1), since what it adds still waits for
-        that person's confirmation."""
+        that person's confirmation. `portal_only` (`person add`, D35(3)): only the
+        portal's enroll page may use the code, where a first key waits for the
+        operator's yes; the helper's pairing frame can't."""
         longest = ENROLL_SECONDS if authority and "device" in authority else PAIR_SECONDS
         seconds = min(float(seconds), longest)  # shorter, never longer
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
         with self._pairing_lock:
             self.pairing = {"peer": person, "code_sha256": _sha256(code.encode()),
                             "expires": time.monotonic() + seconds,
-                            "attempts": PAIR_ATTEMPTS, "authority": authority}
+                            "attempts": PAIR_ATTEMPTS, "authority": authority,
+                            "portal_only": portal_only}
         return {"code": f"{code[:5]}-{code[5:]}", "expires_in": seconds,
                 "certificate_sha256": self.certificate_sha256, "portal": self.portal_origin}
 
-    def take_pairing(self, code) -> dict:
+    def take_pairing(self, code, portal: bool = False) -> dict:
         """Use up the open window's code: its person and authority, or Refused.
 
         Callers check everything else first, so a malformed request can't burn the code.
+        `portal`: the caller is the portal's enroll page (a portal-only window's one user).
         """
         if not isinstance(code, str):
             raise Refused("wrong_code")
@@ -630,6 +635,8 @@ class BrokerServer:
                 self.pairing = None
                 raise Refused("no_pairing_window")
             given = _sha256(code.replace("-", "").upper().encode())
+            if window.get("portal_only") and not portal:  # counted as a wrong code
+                given = b""
             if not hmac.compare_digest(given, window["code_sha256"]):
                 window["attempts"] -= 1
                 if window["attempts"] <= 0:

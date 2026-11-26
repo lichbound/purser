@@ -92,6 +92,8 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "forget_revocations",  # device revocations are kept in memory only
     "enroll_without_existing_device",  # a phone added under a device's window is active without confirmation (D33-C1)
     "pending_device_signs",  # a pending device counts as active: it signs in, approves and acts
+    "first_key_unconfirmed",  # a first key made in the portal is active without the operator's yes (D35(3))
+    "first_key_any_fingerprint",  # the operator's yes confirms a first key whatever fingerprint was shown
     "enroll_code_reuse",  # a pairing code works again after it was redeemed
     "portal_stop_widens",  # "stop everything" also revokes roots its signed text didn't list (D33-C3)
     "estimated_waits",    # recovery waits count estimated time, not only measured time
@@ -484,7 +486,10 @@ class Broker:
             self._deny("denied", "not_a_person", peer=peer, op=op)
 
     def _ever_enrolled(self, peer: str) -> bool:
-        return self.db.execute("SELECT 1 FROM devices WHERE peer = ?",
+        """Whether a key of this person's was ever active. A device that only waited for
+        confirmation and never got it (pending, or discarded at a restart) doesn't count:
+        a first key the operator never confirmed leaves the person with no key (D35(3))."""
+        return self.db.execute("SELECT 1 FROM devices WHERE peer = ? AND status NOT IN ('pending', 'discarded')",
                                (peer,)).fetchone() is not None
 
     def _device(self, did) -> dict | None:
@@ -570,24 +575,30 @@ class Broker:
     @_locked
     def register_human_passkey(self, peer: str, public_key_spki: bytes, credential_id: str,
                                rp_id: str, origin: str, session_key: bytes | None = None,
-                               authority: dict | None = None) -> str:
+                               authority: dict | None = None, operator_confirms: bool = False) -> str:
         """Enroll a passkey device (WebAuthn, ES256) and its session key. Returns its ID.
 
         `authority` is what allows it (D20): None for a person's first key,
         {"device": id} when one of their active devices signed for it, or
         {"recovery": id} once that recovery's waiting period has passed.
+        `operator_confirms` (the portal's first keys, D35(3)): a first key waits
+        until the operator confirms its fingerprint (`confirm_first_key`).
         """
         self._peers.add(peer)
         return self._enroll(peer, authority, "webauthn", public_key_spki,
                             credential_id=credential_id, rp_id=rp_id, origin=origin,
-                            session_key=session_key)
+                            session_key=session_key, operator_confirms=operator_confirms)
 
-    def _enroll(self, peer: str, authority: dict | None, kind: str, key: bytes, **kw) -> str:
+    def _enroll(self, peer: str, authority: dict | None, kind: str, key: bytes, *,
+                operator_confirms: bool = False, **kw) -> str:
         added_by = self._check_enrollment(peer, authority)
         # Under a person's own device's window, the new device waits for that person's
         # confirmation on an enrolled device (D33-C1). The operator's windows (a first key,
-        # a recovery past its wait) enroll directly, as D20 allows.
+        # a recovery past its wait) enroll directly, as D20 allows, except a first key made
+        # in the portal, which waits for the operator's yes to its fingerprint (D35(3)).
         if authority and "device" in authority and "enroll_without_existing_device" not in self.vulns:
+            kw["status"] = "pending"
+        if not authority and operator_confirms and "first_key_unconfirmed" not in self.vulns:
             kw["status"] = "pending"
         with self._tx():
             if authority and "recovery" in authority:
@@ -697,6 +708,66 @@ class Broker:
             return None
         return {"device": did, "peer": d["peer"], "status": d["status"],
                 "fingerprint": key_fingerprint(d["key"])}
+
+    # ---- a first key made in the portal, confirmed by the operator (D35(3), step 55) ----
+
+    @_locked
+    def person_enrolled(self, peer: str) -> bool:
+        """Whether this person ever had an active key (then a new one is recovery, D20)."""
+        return self._ever_enrolled(peer)
+
+    def _first_key_pending(self, peer: str, did) -> dict | None:
+        d = self._pending_device(peer, did)
+        if d is None or d["added_by"] != "operator":
+            return None
+        return d
+
+    @_locked
+    def first_keys_pending(self, peer: str) -> list[dict]:
+        """First keys waiting for the operator's confirmation, with what the phone shows."""
+        if self._ever_enrolled(peer):
+            return []
+        now = self.clock.now()
+        return [{"device": d["device"], "fingerprint": key_fingerprint(d["key"]),
+                 "label": self._labels.get(d["device"]),
+                 "expires_in": max(0.0, d["added_at"] + ENROLL_SECONDS - now)}
+                for d in self._devices(peer, active=False) if self._first_key_pending(peer, d["device"])]
+
+    @_locked
+    def confirm_first_key(self, peer: str, did: str, fingerprint: str) -> dict:
+        """The operator's yes to a first key whose fingerprint they compared (D20, D35(3)).
+
+        Only a key the operator's own window added, still waiting, for a person who has
+        never had an active key, and only if `fingerprint` is the key's own."""
+        op = "person.confirm"
+        d = self._first_key_pending(peer, did)
+        if d is None:
+            self._deny("denied", "unknown_device", peer=peer, op=op)
+        if self._ever_enrolled(peer):  # a key became active meanwhile: this is recovery now
+            self._deny("denied", "recovery_required", peer=peer, op=op)
+        if (not isinstance(fingerprint, str) or fingerprint != key_fingerprint(d["key"])) \
+                and "first_key_any_fingerprint" not in self.vulns:
+            self._deny("denied", "fingerprint_mismatch", peer=peer, op=op)
+        with self._tx():
+            self.db.execute("UPDATE devices SET status = 'active' WHERE device = ?", (did,))
+            self._labels.pop(did, None)
+            self.journal.record("person_key", protected=True, peer=peer, event="enrolled", device=did,
+                                key_type=d["kind"], added_by="operator", confirmed_by="operator",
+                                fingerprint=key_fingerprint(d["key"]))
+        return {"person": peer, "device": did, "status": "active"}
+
+    @_locked
+    def decline_first_key(self, peer: str, did: str) -> dict:
+        """The operator's no: the key is discarded now, so no later yes can confirm it."""
+        d = self._first_key_pending(peer, did)
+        if d is None:
+            self._deny("denied", "unknown_device", peer=peer, op="person.decline")
+        with self._tx():
+            self.db.execute("UPDATE devices SET status = 'discarded' WHERE device = ?", (did,))
+            self._labels.pop(did, None)
+            self.journal.record("person_key", protected=True, peer=peer, event="discarded", device=did,
+                                why="operator declined")
+        return {"person": peer, "device": did, "status": "discarded"}
 
     @_locked
     def label_pending(self, did: str, label: str) -> None:

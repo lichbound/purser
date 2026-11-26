@@ -55,8 +55,9 @@ from . import health
 from . import portal as portal_mod
 from . import push as push_mod
 from . import operator_views as views
-from .broker import FEATURES, INVITE_TTL, admission_limits
-from .broker_server import BrokerServer, STATE_OPS
+from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
+from .broker_server import PAIR_SECONDS, BrokerServer, STATE_OPS
+from .remote import PEER_NAME
 from .smtp import MAIL_EFFECT_SECONDS, load_config
 from .locker import FileBackend, TpmBackend, Locked
 from .root_requests import limits as root_limits
@@ -77,7 +78,8 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "account.add", "account.list", "account.rotate", "account.revoke", "account.policy", "account.import-mail", "account.adopt", "view.accounts",
                 "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
-                "view.portal", "view.devices", "portal.signout", "check"}
+                "view.portal", "view.devices", "portal.signout", "check",
+                "person.add", "person.pending", "person.confirm", "person.decline"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -189,7 +191,9 @@ class Service:
         self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
         self.operator = self._open_operator_socket()
         self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES],
-                                         pairing=self.server.take_pairing)
+                                         pairing=lambda code: self.server.take_pairing(code, portal=True),
+                                         open_pairing=lambda person, authority: self.server._open_pairing(
+                                             person, authority, ENROLL_SECONDS))
                        if settings.get("portal") else None)
         self.notifier = None
         if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)
@@ -295,6 +299,8 @@ class Service:
             return check.live(self)
         if op == "view.portal":
             return self._portal_view()
+        if op.startswith("person."):
+            return self._person(op, args)
         if op == "view.devices":
             with b.lock:
                 return views.devices(b, self.vulns)
@@ -409,6 +415,37 @@ class Service:
         b = self.server.broker
         with b.lock:
             return views.summary(b)
+
+    # ---- a person's first key, in the portal (D35(3), step 55) ----
+
+    def _person(self, op: str, a: dict):
+        """`person add`: a portal-only window for a person with no key yet, whose first key
+        then waits for the operator to compare its fingerprint and confirm it (D20)."""
+        b = self.server.broker
+        person = a.get("person")
+        if not isinstance(person, str) or not PEER_NAME.fullmatch(person):
+            raise ValueError("person: a peer name")
+        if op == "person.pending":
+            return {"person": person, "pending": b.first_keys_pending(person)}
+        if op in ("person.confirm", "person.decline"):
+            try:
+                result = (b.confirm_first_key(person, a.get("device"), a.get("fingerprint")) if op == "person.confirm"
+                          else b.decline_first_key(person, a.get("device")))
+            except Denied as d:
+                raise Refused(d.reason) from None
+            with b.lock:
+                b.journal.record("operator", action=op, person=person, device=a.get("device"))
+            return result
+        # person.add
+        if self.portal is None:
+            raise Refused("no_portal")  # the helper's `pair open` is the way without one
+        if b.person_enrolled(person):  # never starts a recovery: that is `pair open`, on purpose
+            raise Refused("already_enrolled")
+        window = self.server._open_pairing(person, None, PAIR_SECONDS, portal_only=True)
+        with b.lock:
+            b.journal.record("operator", action=op, person=person)
+        return {"person": person, "code": window["code"], "expires_in": window["expires_in"],
+                "portal": window["portal"]}
 
     # ---- observing/stopping roots, and pre-cutover interim issuance ----
 

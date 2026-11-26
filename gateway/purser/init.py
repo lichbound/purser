@@ -440,6 +440,8 @@ def next_steps(config: dict, answers: dict, state: Path) -> list[str]:
     flag = "" if default_state else f" --state {state}"
     steps = ["systemctl --user enable --now purser" if default_state
              else f"python3 -m purser.service --state {state}   (from the gateway folder)",
+             f"purser-admin{flag} person add {person}   then open the link on your phone and confirm "
+             "the fingerprint here" if config.get("portal") else
              f"purser-admin{flag} pair open {person}   then pair your first device: gateway/device/README.md"]
     mail = answers.get("mail_import")
     if mail:

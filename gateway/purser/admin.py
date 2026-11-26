@@ -21,7 +21,15 @@ never printed; handles never leave the gateway.
     mount list                             mapped directories and their file counts
     credential set ORIGIN [--header H] [--idempotent [--window SECONDS]]
                                            store an HTTP origin's credential (asks for it)
-    pair open PERSON                       open a 5-minute pairing window for a person
+    person add PERSON [--json]             a person's first device, in the portal: prints a link and
+                                           QR code, waits, then asks you to compare the fingerprint
+                                           the phone shows (D35(3)); refuses anyone already enrolled
+    person pending PERSON                  first keys waiting for your confirmation
+    person confirm PERSON DEVICE FINGERPRINT
+                                           confirm one, having compared its fingerprint
+    person decline PERSON DEVICE           discard one
+    pair open PERSON                       open a 5-minute pairing window for a person (the helper's;
+                                           for someone already enrolled, this starts a recovery)
     root issue --holder H --ops a,b --expires-in S [--objects ...] [--recipients ...]
                [--endpoints ...] [--pool NAME=N ...]
                                            interim, until person-signed grants: a root grant
@@ -197,6 +205,63 @@ def _init(state: Path, args) -> int:
     return 0
 
 
+def _person_add(state: Path, args) -> int:
+    """Open a portal-only window, show its link, wait for the first key, and confirm it only
+    on the operator's yes to the fingerprint the phone shows (D20, D35(3))."""
+    from .qr import qr_matrix, terminal
+    out = sys.stderr if args.json else sys.stdout
+
+    def say(text=""):
+        print(text, file=out, flush=True)
+
+    before = {k["device"] for k in request(state, "person.pending", person=args.person)["pending"]}
+    opened = request(state, "person.add", person=args.person)
+    if not opened.get("portal"):
+        raise AdminError("person.add: the service gave no portal origin")
+    link = f"{opened['portal']}/#enroll={opened['code']}"
+    say(f"Open this on {args.person}'s phone (or scan it). It works once, for "
+        f"{opened['expires_in']:.0f} seconds:\n")
+    say(f"  {link}\n")
+    try:
+        say(terminal(qr_matrix(link)))
+    except UnicodeEncodeError:  # a terminal without UTF-8: the link alone
+        say("(This terminal can't show the QR code; type the link instead.)")
+    say("\nWaiting for the passkey...")
+    deadline = time.monotonic() + opened["expires_in"] + 5
+    found = []
+    while time.monotonic() < deadline:
+        found = [k for k in request(state, "person.pending", person=args.person)["pending"]
+                 if k["device"] not in before]  # only a key made with this run's link
+        if found:
+            break
+        time.sleep(args.poll)
+    if not found:
+        result = {"person": args.person, "status": "no_key", "detail": "the link expired unused"}
+        say("No passkey arrived; the link has expired. Run person add again.")
+        if args.json:
+            print(json.dumps(result))
+        return 1
+    key = found[0]
+    named = f' (it calls itself "{key["label"]}")' if key.get("label") else ""
+    say(f"\nA passkey arrived as {key['device']}{named}.")
+    say(f"The phone shows a fingerprint. It must be exactly:  {key['fingerprint']}")
+    print("Same on the phone? [y/N] ", end="", file=out, flush=True)
+    answer = sys.stdin.readline().strip().lower()
+    if answer not in ("y", "yes"):
+        request(state, "person.decline", person=args.person, device=key["device"])
+        result = {"person": args.person, "device": key["device"], "status": "not_confirmed"}
+        say("Not confirmed: that key is discarded and never becomes active.")
+        if args.json:
+            print(json.dumps(result))
+        return 1
+    result = request(state, "person.confirm", person=args.person, device=key["device"],
+                     fingerprint=key["fingerprint"])
+    say(f"Confirmed: {args.person} can sign in at {opened['portal']} with that passkey.")
+    if args.json:
+        print(json.dumps(result))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="purser-admin", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -268,6 +333,19 @@ def main(argv=None) -> int:
     import_mail.add_argument("--idem")
     pair = sub.add_parser("pair").add_subparsers(dest="sub", required=True).add_parser("open")
     pair.add_argument("person")
+    person = sub.add_parser("person").add_subparsers(dest="sub", required=True)
+    person_add = person.add_parser("add")
+    person_add.add_argument("person")
+    person_add.add_argument("--json", action="store_true", help="prompts to stderr, the result as JSON")
+    person_add.add_argument("--poll", type=float, default=1.0, help=argparse.SUPPRESS)
+    person.add_parser("pending").add_argument("person")
+    person_confirm = person.add_parser("confirm")
+    person_confirm.add_argument("person")
+    person_confirm.add_argument("device")
+    person_confirm.add_argument("fingerprint", nargs="+", help="as the phone shows it, e.g. ABCD 1234 ...")
+    person_decline = person.add_parser("decline")
+    person_decline.add_argument("person")
+    person_decline.add_argument("device")
     root = sub.add_parser("root").add_subparsers(dest="sub", required=True)
     issue = root.add_parser("issue")
     issue.add_argument("--holder", required=True)
@@ -393,6 +471,15 @@ def main(argv=None) -> int:
                                  policy=json.loads(args.policy.read_text()), budget=args.budget)
         elif args.cmd == "pair":
             result = request(state, "pair.open", peer=args.person)
+        elif args.cmd == "person" and args.sub == "add":
+            return _person_add(state, args)
+        elif args.cmd == "person" and args.sub == "pending":
+            result = request(state, "person.pending", person=args.person)
+        elif args.cmd == "person" and args.sub == "decline":
+            result = request(state, "person.decline", person=args.person, device=args.device)
+        elif args.cmd == "person":
+            result = request(state, "person.confirm", person=args.person, device=args.device,
+                             fingerprint=" ".join(" ".join(args.fingerprint).split()).upper())
         elif args.cmd == "root" and args.sub == "issue":
             result = request(state, "root.issue", holder=args.holder, pools=_pools(args.pool),
                              **_bounds(args))

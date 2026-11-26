@@ -25,13 +25,17 @@ at sign-out, at a restart, and at once when its device is revoked or retired
 (rechecked on every request).
 
 **Adding a phone** (D33-C1, step 48): an enrolled device's signed `pair` action
-opens a window and shows `https://<portal>/#enroll=<code>` as a QR code; the code
-is in the fragment, which a browser never sends. The phone's page creates a
-discoverable passkey on this origin and sends it with the code. The gateway
-checks the creation, uses the code up, and adds the device: **pending** under a
-person's own device's window, until they sign `confirm_device` on an enrolled
-device that shows the same key fingerprint the phone shows; active at once
-under the operator's windows (a first key, or a recovery past its wait).
+(from the helper, or "Add a device" here, step 55) opens a window and shows
+`https://<portal>/#enroll=<code>` as a QR code; the code is in the fragment,
+which a browser never sends. The phone's page creates a discoverable passkey on
+this origin and sends it with the code. The gateway checks the creation, uses
+the code up, and adds the device: **pending** under a person's own device's
+window, until they sign `confirm_device` on an enrolled device that shows the
+same key fingerprint the phone shows. A **first key** (the operator's
+`person add`, D35(3)) is pending until the operator confirms that fingerprint;
+a recovery past its wait enrolls at once.
+
+**Getting started** (step 55): `/api/start` is the person's own checklist.
 
 **Notices** (D33-C2, step 49): a signed-in device may subscribe to Web Push
 (`purser/push.py`); the service then tells it, in fixed generic words, that
@@ -112,12 +116,14 @@ VULNERABILITIES = frozenset({
     "enroll_unchecked_create",  # a new passkey is added without checking its creation (D33-C1)
     "portal_any_device_signs",  # another device's signature counts in this session (D33-C3)
     "portal_truncated_display",  # long text is shortened on the page while the signature binds all of it
+    "portal_pair_unsigned",  # "Add a device" opens a pairing window on a session alone, unsigned (D35, step 55)
 })
-ACTIONS = {"revoke_root", "revoke_device", "revoke_share", "cancel_recovery", "confirm_device", "revoke_all_roots"}
+ACTIONS = {"revoke_root", "revoke_device", "revoke_share", "cancel_recovery", "confirm_device", "revoke_all_roots",
+           "pair"}
 DISPLAY_SHORT = 300  # what the truncating vulnerable build shows
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
-             "/api/objects", "/api/devices", "/api/push"}
+             "/api/objects", "/api/devices", "/api/push", "/api/start"}
 SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe", "/api/decide/begin", "/api/decide/finish",
                  "/api/action/begin", "/api/action/finish"}
 POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",
@@ -198,12 +204,13 @@ def _digest(token: str) -> bytes:
 class Portal:
     """The portal's HTTPS listener and its sessions, inside the service."""
 
-    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None):
+    def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None, open_pairing=None):
         unknown = set(vulns) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
         self.b, self.config, self.vulns, self.now = broker, config, frozenset(vulns), now
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
+        self.open_pairing = open_pairing  # (person, authority) -> a new window's code (the service's)
         self.notifier = None  # the push sender, when the service runs one (D33-C2)
         self.actions: dict[str, dict] = {}  # nonce -> the action a session began, and for whom
         self._lock = threading.Lock()
@@ -345,16 +352,20 @@ class Portal:
         except PairingRefused:  # no window, expired, or a wrong code
             return 400, {"error": "code"}
         try:
+            # A first key made here waits for the operator's yes to its fingerprint (D35(3)).
             device = self.b.register_human_passkey(window["peer"], spki, credential_id,
                                                    self.config["rp_id"], self.config["origin"],
-                                                   None, window["authority"])
+                                                   None, window["authority"], operator_confirms=True)
         except Denied:  # e.g. the device that opened the window was revoked meanwhile
             return 400, {"error": "refused"}
         status = self.b.device_status(device)
         if label and status["status"] == "pending":
             self.b.label_pending(device, label)
-        return 200, {"person": window["peer"], "device": device, "status": status["status"],
-                     "fingerprint": status["fingerprint"]}
+        reply = {"person": window["peer"], "device": device, "status": status["status"],
+                 "fingerprint": status["fingerprint"]}
+        if status["status"] == "pending":
+            reply["confirm_by"] = "operator" if not window["authority"] else "you"
+        return 200, reply
 
     def session(self, header: str) -> dict | None:
         scheme, _, token = header.partition(" ")
@@ -420,7 +431,29 @@ class Portal:
             n = self.notifier
             return {"available": bool(n and n.available), "key": n.public_key() if n else None,
                     "subscribed": self.b.push_subscribed(device) if device else False}
+        if path == "/api/start":
+            return self.getting_started(peer, device)
         return b.device_list(peer, device)  # /api/devices
+
+    def getting_started(self, peer: str, device: str | None) -> dict:
+        """The signed-in person's own setup, as a checklist (D35, step 55). Read-only."""
+        b = self.b
+        devices = b.device_list(peer, device)["devices"]
+        active = [d for d in devices if d["status"] == "active"]
+        n = self.notifier
+        env = b.root_requests.envelope(peer)
+        accounts = b.account_changes.pending(peer)["pending"]
+        items = [
+            {"item": "devices", "done": len(active) >= 2, "active": len(active),
+             "pending": sum(d["status"] == "pending" for d in devices)},
+            {"item": "notices", "done": bool(device and b.push_subscribed(device)),
+             "available": bool(n and n.available)},
+            {"item": "envelope", "done": env is not None,
+             "recipients": sorted(env[0]) if env else [], "endpoints": sorted(env[1]) if env else []},
+            {"item": "accounts", "done": not accounts, "waiting": len(accounts)},
+            {"item": "agent", "done": False, "available": False},  # connecting an agent: step 56
+        ]
+        return {"person": peer, "items": items, "complete": all(i["done"] for i in items[:4])}
 
     def subscribe(self, s: dict, body: dict) -> tuple[int, dict]:
         """A signed-in device's push subscription: an allowed endpoint and valid keys (D33-C2)."""
@@ -564,6 +597,8 @@ class Portal:
             return 400, {"error": "malformed"}
         if action == "revoke_all_roots":
             target = self.b.all_roots_target(peer)  # exactly the roots live now, listed in the text
+        if action == "pair" and "portal_pair_unsigned" in self.vulns:
+            return 200, self._paired(peer, {"device": s["device"]})
         try:
             c = self.b.person_challenge(peer, action, target)
         except Denied as d:
@@ -596,7 +631,21 @@ class Portal:
             result = self.b.person_act(entry["peer"], nonce, None, passkey)
         except Denied as d:
             return 400, {"error": d.reason}
+        if result["action"] == "pair":  # the device's signature allows a window (D33-C1)
+            return 200, {**{k: v for k, v in result.items() if k != "authority"},
+                         **self._paired(entry["peer"], result["authority"])}
         return 200, {k: v for k, v in result.items() if k != "authority"}
+
+    def _paired(self, peer: str, authority: dict) -> dict:
+        """A window for the person's next device: its link and QR code, and the code for the helper.
+        What it adds waits for the person's confirmation on an enrolled device (D33-C1)."""
+        from .qr import qr_matrix
+        if self.open_pairing is None:
+            return {"error": "unavailable"}
+        window = self.open_pairing(peer, authority)
+        link = f"{self.config['origin']}/#enroll={window['code']}"
+        return {"code": window["code"], "expires_in": window["expires_in"], "link": link,
+                "qr": qr_matrix(link), "certificate_sha256": window.get("certificate_sha256")}
 
 
 class _Server(http.server.ThreadingHTTPServer):

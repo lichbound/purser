@@ -256,7 +256,7 @@ def test_cancelling_a_recovery_from_the_phone(home):
 
 def test_only_these_actions(home):
     tab = home.tab()
-    for action in ("pair", "replace_key", "share_object", "nonsense"):
+    for action in ("replace_key", "share_object", "nonsense"):  # pair is "Add a device" (step 55)
         r = tab.post("/api/action/begin", {"action": action, "target": ""})
         assert (r.status, r.json()) == (400, {"error": "malformed"})
 
