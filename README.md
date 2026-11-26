@@ -80,7 +80,7 @@ wsl -d Ubuntu-24.04 -- sh -c "cd /mnt/e/Concepts/Purser/gateway && python3 -m py
 
 ## Background
 
-Purser grew out of a design for an operating system in which every program and agent works this way ("Fourth OS"). That remains the long-term vision. The project chose to build an authority layer on an existing OS first (D1), and to make an agent gateway its first workload (D13). The design notes under `docs/` hold that reasoning.
+The project chose to build Purser as an authority layer on Linux (D1), and to make an agent gateway its first workload (D13). The design notes under `docs/` hold that reasoning.
 
 ## License
 

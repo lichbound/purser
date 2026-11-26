@@ -8,7 +8,7 @@ Instructions for AI coding agents and new contributors working in this repositor
 
 **Bosun**, in `Orchestrator/`, is an agent orchestrator built on Purser as an ordinary, untrusted client. It never imports Purser code. It has its own [README](Orchestrator/README.md), tests, and reports. Purser's invariants below don't bend for it: if Bosun needs something, it's a request to Purser.
 
-It's a **research prototype in Python**, tested against sandboxed, hostile agents. It is not production software. It grew out of an operating-system design called "Fourth OS", which is why the folder still has that name. The OS design is background now; the gateway is the project.
+It's a **research prototype in Python**, tested against sandboxed, hostile agents. It is not production software.
 
 **Matt is the sole decision-maker.** Decisions are logged in [docs/decisions.md](docs/decisions.md) as D1, D2, and so on. Don't make a design decision that belongs to him. Propose it, with a recommendation, and wait.
 
