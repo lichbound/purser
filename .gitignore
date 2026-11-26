@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Local runs, scratch and test temp output
+.runtime/
+scratch/
+gateway/locker/*.exe
+
+# Secrets and local machine config (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+icloud.json
+gemini.json
+.mcp.json
+
+# Editors and OS
+.obsidian/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
