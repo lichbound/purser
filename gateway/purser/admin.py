@@ -39,6 +39,14 @@ never printed; handles never leave the gateway.
     root revoke GRANT                      revoke a root grant and everything under it
     session revoke PEER                    cut off an agent's remote session
     reconcile                              settle what can be settled now
+    snapshot DIR                           copy the running service's state to a new directory: the
+                                           database and documents together, its certificate, and (lab
+                                           `file` Locker only) the Locker key; a tpm snapshot restores
+                                           only on this machine (D35-C3)
+    restore DIR [--previous-lost] [--json] with the service stopped: check the snapshot, move the
+                                           current state aside, put the snapshot in its place, and
+                                           end every grant and anything waiting from before;
+                                           revocations made since carry forward (D35-C3)
     pool NAME                              a budget's limit, reserved, and spent
 
   Watching (read-only):
@@ -262,6 +270,30 @@ def _person_add(state: Path, args) -> int:
     return 0
 
 
+def _restore(state: Path, args) -> int:
+    from .snapshot import SnapshotError, restore
+    try:
+        result = restore(state, args.dir.expanduser(), previous_lost=args.previous_lost,
+                         vulns=[v for v in args.vulns.split(",") if v])
+    except SnapshotError as exc:
+        print(f"purser-admin: not restored: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=1))
+        return 0
+    print(f"Restored {result['restored']} from the snapshot of {result['snapshot_utc']}.")
+    if result["aside"]:
+        print(f"The state it replaced is kept at {result['aside']}. Nothing was deleted.")
+    ended = result["ended"]
+    print(f"Ended: {ended.get('grants', 0)} grants, {ended.get('approvals', 0)} approvals, "
+          f"{ended.get('invitations', 0)} invitations and everything else that was waiting.")
+    if result["previous_lost"]:
+        print("Restored without the state it replaces: revocations made since the snapshot are unknown. "
+              "Each person is asked, in the portal, to remove any device they had removed since.")
+    print("Start the service, run `purser-admin check`, and have each agent ask for fresh authority.")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="purser-admin", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -366,6 +398,13 @@ def main(argv=None) -> int:
     session = sub.add_parser("session").add_subparsers(dest="sub", required=True).add_parser("revoke")
     session.add_argument("peer")
     sub.add_parser("reconcile")
+    sub.add_parser("snapshot").add_argument("dir", type=Path)
+    rest = sub.add_parser("restore")
+    rest.add_argument("dir", type=Path)
+    rest.add_argument("--previous-lost", action="store_true",
+                      help="the current state is gone or unreadable: restore without carrying its revocations")
+    rest.add_argument("--json", action="store_true")
+    rest.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     pool = sub.add_parser("pool")
     pool.add_argument("name")
     w = sub.add_parser("watch")
@@ -381,6 +420,9 @@ def main(argv=None) -> int:
 
     if args.cmd == "init":
         return _init(state, args)
+
+    if args.cmd == "restore":
+        return _restore(state, args)
 
     if args.cmd == "check":
         from . import check
@@ -495,6 +537,8 @@ def main(argv=None) -> int:
             result = {"revoked": args.peer}
         elif args.cmd == "reconcile":
             result = request(state, "reconcile")
+        elif args.cmd == "snapshot":
+            result = request(state, "snapshot", path=str(args.dir.expanduser().absolute()))
         elif args.cmd == "watch":
             try:
                 watch(state, args.start, once=args.once)

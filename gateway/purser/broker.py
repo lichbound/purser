@@ -361,6 +361,8 @@ class Broker:
         self.mounts = mount_store.Mounts(self)
         self._load_clock()
         self.clock.listener = self._save_clock
+        # Grants up to this number were ended by a restore's fence (D35-C3, step 57).
+        self._restored_upto = (self._meta("restore") or {}).get("upto_gid", 0)
         self._peers: set[str] = set()
         # Devices revoked under the `forget_revocations` control: memory only.
         self._forgotten: set[str] = set()
@@ -997,6 +999,12 @@ class Broker:
                          json.dumps(bounds), self.clock.now() + invite_seconds))
         self.journal.record("invite", invite=iid, inviter=parent.gid, peer=name, bounds=bounds)
         return {"invite": iid, "code": code, "peer": name, "expires_in": invite_seconds}
+
+    @_locked
+    def restore_notice(self) -> dict | None:
+        """After a restore made without the state it replaced: when its snapshot was taken (D35-C3)."""
+        r = self._meta("restore")
+        return {"snapshot_utc": r["snapshot_utc"]} if r and r.get("previous_lost") else None
 
     @_locked
     def agents_mine(self, peer: str) -> dict:
@@ -3419,8 +3427,9 @@ class Broker:
             return "clock_uncertain"
         now = self.clock.now()
         for g in self._chain(self._grant(grant.gid)):  # fresh from the database
-            if g.revoked:
-                return "revoked"
+            if g.revoked:  # ended by a restore's fence, or revoked (D35-C3, step 57)
+                restored = g.gid[2:].isdigit() and int(g.gid[2:]) <= self._restored_upto
+                return "restored" if restored else "revoked"
             if now >= g.expires_at:
                 return "expired"
         return None

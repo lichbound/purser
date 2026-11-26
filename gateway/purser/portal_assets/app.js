@@ -203,11 +203,22 @@ async function startCard() {
       h("li", { class: i.done ? "done" : "todo" }, (i.done ? "\u2713 " : "\u25CB ") + START[i.item](i)))))];
 }
 
+// After a restore made without the state it replaced (D35-C3(5)): removals made since the
+// snapshot are unknown, so the person checks their devices.
+function restoreCard() {
+  const r = state.restore;
+  if (!r) return [];
+  return [h("div", { class: "card start" }, h("h3", {}, "Restored from a snapshot"),
+    h("div", { class: "meta" }, `This gateway was restored from a snapshot of ${r.snapshot_utc}. `
+      + "If you removed a device since then, remove it again (Devices). Everything you had signed "
+      + "before has ended; your agents will ask again.")) ];
+}
+
 async function renderPending(el) {
   const data = await get("/api/pending");
   const items = data ? data.pending : [];
   document.getElementById("pending-count").textContent = items.length ? String(items.length) : "";
-  el.replaceChildren(...await startCard(), ...(items.length ? items.map((p) => {
+  el.replaceChildren(...restoreCard(), ...await startCard(), ...(items.length ? items.map((p) => {
     const card = h("button", { class: "card", type: "button" },
       h("h3", {}, p.op || p.kind),
       h("div", { class: "meta" }, `Asked by ${(p.requested_by || []).join(" → ")}`,
@@ -522,6 +533,7 @@ async function start() {
   document.getElementById("signin").hidden = true;
   document.getElementById("app").hidden = false;
   document.getElementById("who").textContent = me.person;
+  state.restore = me.restore || null;
   show(state.tab);
 }
 

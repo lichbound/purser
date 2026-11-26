@@ -414,8 +414,10 @@ class Portal:
     def view(self, path: str, peer: str, device: str, query: dict):
         b = self.b
         if path == "/api/me":
+            notice = b.restore_notice()
             return {"person": peer, "device": device, "origin": self.config["origin"],
-                    "credential_id": self.b.device_credential(device) if device else None}
+                    "credential_id": self.b.device_credential(device) if device else None,
+                    **({"restore": notice} if notice else {})}
         if path == "/api/pending":
             return {"pending": [{k: v for k, v in p.items() if k != "handle"}
                                 for p in self._pending(peer).values()]}

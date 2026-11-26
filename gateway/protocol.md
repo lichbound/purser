@@ -806,7 +806,7 @@ The broker reads the result back in full: recipients, sender, subject, one body 
 
 | `code` | `reason` values | Meaning |
 |---|---|---|
-| `denied` | `expired`, `revoked`, `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch`, `compose_mismatch`, `prepare_failed`, `too_many_recipients` | Authority check failed, or the effect was cancelled before handoff. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
+| `denied` | `expired`, `revoked`, `restored` (the grant came from before a restore's fence, D35-C3), `out_of_scope`, `op_not_granted`, `budget_exhausted`, `wrong_peer`, `unknown_handle`, `unknown_peer`, `not_narrower`, `replay_mismatch`, `compose_mismatch`, `prepare_failed`, `too_many_recipients` | Authority check failed, or the effect was cancelled before handoff. No effect happened. An unknown object and an out-of-scope object both give `out_of_scope`, so denials don't reveal what exists |
 | `conflict` | `version` | The object changed since the caller read it |
 | `unavailable` | `journal_full`, `clock_uncertain` | Refused before any effect (T9, D7) |
 | `malformed` | `frame`, `schema`, `unknown_field`, `ambiguous_address`, `header_injection`, `too_large` | Message rejected before any authority check |
@@ -1005,6 +1005,46 @@ Init vulnerable controls (tests only): `init_overwrites_state`, `init_loose_mode
 
 Vulnerable controls (tests only): broker `first_key_unconfirmed`, `first_key_any_fingerprint`.
 
+<a id="snapshot"></a>**Snapshots and restores** (step 57, D35-C3):
+- `snapshot {"path"}` (operator socket; `path` absolute, not existing, its parent existing, outside
+  the state directory: `exists`, `no_parent`, `inside_state`). Holding the broker's lock, the service
+  writes SQLite's online backup of `broker.db` and copies the document store (`store/`, without
+  `*.tmp` leftovers); then `service.json`, `tls/cert.pem`, `tls/key.pem` and, for the `file` Locker
+  only, `locker.kek`. Files are 0600, directories 0700, each synced. Last comes `manifest.json`:
+  `{"kind": "purser-snapshot", "format": 1, "schema", "created_utc", "elapsed", "locker", "state",
+  "files": {path: sha256}}`. Gives `{"snapshot", "schema", "files", "locker", "manifest_sha256",
+  "created_utc"}` and journals `{"kind": "operator", "action": "snapshot", "path", "manifest_sha256",
+  "schema"}`. A failed snapshot removes its directory.
+- `purser-admin restore DIR [--previous-lost] [--json]` is a command-line tool that runs with the
+  service stopped; it never speaks to the operator socket. In order:
+  1. The manifest must be well formed, name `broker.db` and `tls/`'s two files (and `locker.kek`
+     exactly when the Locker is `file`), with relative paths only; the directory must hold exactly
+     those files, regular, with those hashes (`changed`); its schema must not be newer than this
+     Purser's (`newer_schema`). A `tpm` snapshot restores only to the state path it names (`other_state`).
+  2. The state directory's `service.lock` must be free (`service_running`). If the current
+     `broker.db` passes `quick_check`, `--previous-lost` is refused (`previous_readable`); if it
+     doesn't, or there is no state, it is required (`previous_unreadable`).
+  3. The current state is renamed to `STATE.before-restore-YYYYmmdd-HHMMSS` (never deleted), and the
+     snapshot's files are copied into a new owner-only state directory, whose lock is held until the
+     fence is in.
+  4. **The fence**, one transaction on the restored database: every grant is revoked; approvals
+     `pending` or `approved` become `voided`; invitations `pending` become `cancelled`; root requests
+     and account changes `pending` become `expired`; unused person-action nonces are used; waiting
+     recoveries are `cancelled` (`closed_by: "restore"`); pending devices are `discarded`. From the
+     replaced database, when readable: each device `revoked`, `retired` or `discarded` there takes
+     that status; an agent session missing there is deleted, and one with another key there takes
+     that key; shares and Locker credentials revoked there are revoked; push subscriptions missing
+     there are deleted. Then `meta.restore` = `{"epoch", "upto_gid", "snapshot_utc", "restored_utc",
+     "previous_lost", "snapshot", "manifest_sha256", "aside"}` and a protected journal entry
+     `{"kind": "restored", ...same, "ended": {table: count}}`.
+  It prints what it did (`--json`: `{"restored", "from", "aside", "snapshot_utc", "previous_lost",
+  "epoch", "ended"}`); exit 1 with the reason otherwise, having changed nothing.
+- After a restore, a grant numbered up to `upto_gid` that is revoked is refused as `restored`;
+  `handle.describe` and `grant_status` report the same. People, devices and agent sessions stay.
+  The elapsed clock carries on from the snapshot under D7. Uncertain effects keep their budgets.
+- Vulnerable controls (tests only): `snapshot_unlocked` (service), `restore_unchecked_manifest`,
+  `restore_keeps_roots`, `restore_no_epoch`, `restore_forgets_revocations` (`restore --vulns`).
+
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
 - `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.
@@ -1059,7 +1099,9 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
   and at its next request after its device is revoked or retired. Then `401
   {"error": "signed_out"}`.
 - **Views** (`GET`, the session's own person only; no request names a person):
-  - `/api/me`: `{"person", "device", "origin", "credential_id"}` (the session device's passkey credential).
+  - `/api/me`: `{"person", "device", "origin", "credential_id"}` (the session device's passkey credential),
+    and `"restore": {"snapshot_utc"}` after a restore made with `--previous-lost` (step 57): the page then
+    asks the person to remove again any device they had removed since that time.
   - `/api/pending`: `{"pending": [...]}`: approvals waiting under the person's live roots
     (`kind: "approval"`, with `approval`, `op`, `requested_by`, `expires_in`), undecided root
     requests (`kind: "root"`) and account changes (`kind: "account"`) addressed to them.

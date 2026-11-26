@@ -55,6 +55,7 @@ from . import health
 from . import portal as portal_mod
 from . import push as push_mod
 from . import operator_views as views
+from . import snapshot as snapshot_mod
 from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
 from .broker_server import PAIR_SECONDS, BrokerServer, STATE_OPS
 from .remote import PEER_NAME
@@ -79,7 +80,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
                 "view.portal", "view.devices", "portal.signout", "check",
-                "person.add", "person.pending", "person.confirm", "person.decline"}
+                "person.add", "person.pending", "person.confirm", "person.decline", "snapshot"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -154,7 +155,8 @@ class Service:
         self.state = state
         self.vulns = set(vulns)
         broker_vulns = [v for v in vulns
-                        if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES | push_mod.VULNERABILITIES]
+                        if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES | push_mod.VULNERABILITIES
+                        | snapshot_mod.VULNERABILITIES]
         cert, key = make_certificate(state / "tls")
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -298,6 +300,8 @@ class Service:
             if op == "account.import-mail":
                 return b.account_import_mail(**args)
             return getattr(b, op.replace(".", "_"))(**args)
+        if op == "snapshot":  # D35-C3, step 57: the database and store together, under the lock
+            return self._snapshot(args)
         if op == "check":  # read-only: is this service set up right? (purser/check.py)
             from . import check
             return check.live(self)
@@ -340,6 +344,19 @@ class Service:
                   "session.revoke", "reconcile", "object.assign_owners", "mount.add", "mount.sync"):
             with b.lock:
                 b.journal.record("operator", action=op, **_audit(op, args))
+        return result
+
+    def _snapshot(self, args) -> dict:
+        path = args.get("path")
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise ValueError("path: an absolute directory to create")
+        b = self.server.broker
+        result = snapshot_mod.take(self.state, b.db, b.lock, Path(path), clock=b.clock,
+                                   locker=self.settings["locker"],
+                                   vulns=self.vulns & snapshot_mod.VULNERABILITIES)
+        with b.lock:
+            b.journal.record("operator", action="snapshot", path=result["snapshot"],
+                             manifest_sha256=result["manifest_sha256"], schema=result["schema"])
         return result
 
     def _prepare_account(self, op, name, args):
