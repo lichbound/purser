@@ -59,7 +59,7 @@ class Waiting(Exception):
     """The person hasn't approved yet; nothing was adopted."""
 
 
-def scope_for(report: Report, *, lifetime: float, reports: int) -> dict:
+def scope_for(report: Report, *, lifetime: float, reports: int, accounts=()) -> dict:
     """The exact scope a coordinator asks for: the same at setup and at every renewal."""
     model = bool(report.model_turns())
     scope = {"ops": ["derive", "read", "send", "write"] + (["http"] if model else []),
@@ -71,6 +71,8 @@ def scope_for(report: Report, *, lifetime: float, reports: int) -> dict:
         scope["operations"] = [operation_entry(report.model_operation)]
     elif model:
         scope["endpoints"] = [report.model_endpoint]
+    if accounts:  # a person's own mail account is used only when its name is in the grant
+        scope["accounts"] = sorted(accounts)
     return scope
 
 
@@ -120,7 +122,7 @@ def await_approval(client, request, *, peer, person, scope, wait, vulnerabilitie
 
 def setup(state, directory, *, person, recipient, invitation, input_a=None, input_b=None,
           prefix="bosun", grant_recipient="approval-required@bosun.invalid", lifetime=MAX_LIFETIME,
-          reports=7, model_endpoint="", model_calls=1, model=None, address=None, confirmed_send=False,
+          reports=7, model_endpoint="", model_calls=1, model=None, accounts=(), address=None, confirmed_send=False,
           wait=280.0, vulnerabilities=(), sleep=time.sleep):
     """Admit, request and adopt. Rerunnable: it resumes from setup.json, never re-requesting.
 
@@ -163,7 +165,7 @@ def setup(state, directory, *, person, recipient, invitation, input_a=None, inpu
         raise ValueError("this service isn't in signed mode; use service_setup for interim roots")
     pin = status["certificate_sha256"]
     endpoint = address or "127.0.0.1:" + status["remote"].rsplit(":", 1)[1]
-    scope = scope_for(report, lifetime=lifetime, reports=reports)
+    scope = scope_for(report, lifetime=lifetime, reports=reports, accounts=accounts)
 
     if "key" not in known:  # documents, then enrollment with the person's invitation
         invite = invitation if isinstance(invitation, dict) else json.loads(Path(invitation).read_text())
@@ -292,11 +294,14 @@ def main(argv=None):
                         "operation covers (Purser refuses one for Gemini under a signed root)")
     parser.add_argument("--max-output-tokens", type=int, default=MAX_OUTPUT_TOKENS)
     parser.add_argument("--model-calls", type=int, help="model calls per analyst per report (default 2)")
+    parser.add_argument("--accounts", default="", help="comma-separated owner/label accounts the coordinator "
+                        "may use, such as the person's mail account")
     parser.add_argument("--address")
     parser.add_argument("--confirm-send", action="store_true")
     parser.add_argument("--wait", type=float, default=280.0, help="seconds to wait for the approval")
     args = vars(parser.parse_args(argv))
     args["confirmed_send"] = args.pop("confirm_send")
+    args["accounts"] = [a for a in args["accounts"].split(",") if a]
     origin, tokens = args.pop("model_origin"), args.pop("max_output_tokens")
     if args["model"]:
         args["model"] = {"op": "gemini.generate", "origin": origin, "model": args["model"],
