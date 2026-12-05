@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import subprocess
@@ -17,7 +18,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 VULNERABILITIES = frozenset({"locker_plaintext", "locker_open_key", "locker_ignore_revoked",
                              "locker_skip_recheck", "locker_log_credential",
-                             "linux_tpm_any_key",  # systemd-creds may pick its key: the host key, or none
+                             "linux_tpm_any_key",  # whatever key systemd-creds picks is kept: the host key, or none
                              "linux_tpm_unnamed"})  # the sealed key isn't bound to its credential name
 
 
@@ -107,19 +108,42 @@ class TpmBackend:
 
 
 class LinuxTpmBackend:
-    """The data key sealed by this machine's TPM 2.0 through `systemd-creds` (D35-C1, D35-C5, step 59).
+    """The data key sealed by this machine's TPM 2.0 through `systemd-creds` (D35-C5, D35-C6, step 59).
 
-    Always `--with-key=tpm2`: never the host key (root-only on systemd 255, and on the same disk as
-    the data) and never a silent fallback. No PCR binding, so a firmware or Secure Boot change can't
-    lock the Locker; the key is still this TPM's. The credential is named, and decrypting checks the
-    name. The service's user needs access to /dev/tpmrm0 (the `tss` group), a system setting.
+    No PCR binding, so a firmware or Secure Boot change can't lock the Locker; the key is still this
+    TPM's. The credential is named, and decrypting checks the name. Never a silent fallback: every
+    credential's key type, read from its header, must include the TPM.
+
+    - systemd 255 (Ubuntu 24.04): `--with-key=tpm2`, run by the service itself. Never the host key
+      (root-only there, and on the same disk as the data). The service's user needs /dev/tpmrm0
+      (the `tss` group), a system setting.
+    - systemd 256 and later (Ubuntu 26.04's 259): an unprivileged `systemd-creds` asks systemd's
+      credential service, which wants interactive authentication for a system credential. A user
+      credential (`--user`) needs none, but the service picks its key itself, ignoring `--with-key`:
+      host+TPM2 scoped to this user and machine when the TPM works, the host key alone when it
+      doesn't. So the header check is what keeps the TPM in it (D35-C6).
     """
 
     kind = "linux-tpm"
     NAME = "purser-locker-data-key"
+    # systemd's credential key types (src/shared/creds-util.h): the first 16 bytes of a credential.
+    TPM_KEYS = {  # system-scoped, sealed with the TPM (systemd 255's --with-key=tpm2 path)
+        "0c7cc07b117645919c4b0bea08bc20fe",  # TPM2_HMAC
+        "faf7eb9341e3412ca1a436f95a29362f",  # TPM2_HMAC_WITH_PK
+        "d4062dfb71ad4c86804b40ef1180f1fc",  # TPM2_HMAC_PINNED_SRK
+        "5e2d5c7603724eaf843c6fb5f64098f5",  # TPM2_HMAC_WITH_PK_PINNED_SRK
+    }
+    USER_TPM_KEYS = {  # user-scoped, host key and TPM together (systemd 256+'s --user path)
+        "ef4ac13679a9480ea7db68897f9f165d",  # HOST_AND_TPM2_HMAC_SCOPED
+        "adbc4ca3efb64201ba881b6f2e4095ea",  # HOST_AND_TPM2_HMAC_WITH_PK_SCOPED
+        "2a1f877a4275431ab3f9ed1f5d8f6601",  # HOST_AND_TPM2_HMAC_SCOPED_PINNED_SRK
+        "16e492949f94400286758f94b7c52bc7",  # HOST_AND_TPM2_HMAC_WITH_PK_SCOPED_PINNED_SRK
+    }
+    USER_SCOPED_FROM = 256  # systemd's first per-user credentials
 
     def __init__(self, tool="systemd-creds", vulns=()):
         self.tool, self.vulns = tool, set(vulns)
+        self._user = None
 
     def _run(self, args, data):
         try:
@@ -130,15 +154,41 @@ class LinuxTpmBackend:
             raise Locked()  # never the tool's message: it may echo what it was given
         return result.stdout
 
+    def user_scoped(self) -> bool:
+        """Whether this systemd seals per user (256+). Asked once; an unreadable version is locked."""
+        if self._user is None:
+            found = re.match(rb"systemd (\d+)\b", self._run(["--version"], b""))
+            if not found:
+                raise Locked()
+            self._user = int(found.group(1)) >= self.USER_SCOPED_FROM
+        return self._user
+
+    def _scope(self):
+        return ["--user"] if self.user_scoped() else []
+
     def _name(self):
         return "--name=" if "linux_tpm_unnamed" in self.vulns else f"--name={self.NAME}"
 
+    def _check_key(self, sealed):
+        """The credential's key type includes the TPM, for this scope; otherwise it's refused."""
+        if "linux_tpm_any_key" in self.vulns:
+            return sealed
+        try:
+            kind = base64.b64decode(b"".join(sealed.split()), validate=True)[:16].hex()
+        except ValueError:
+            raise Locked() from None
+        if kind not in (self.USER_TPM_KEYS if self.user_scoped() else self.TPM_KEYS):
+            raise Locked()
+        return sealed
+
     def wrap(self, data):
-        key = "--with-key=auto" if "linux_tpm_any_key" in self.vulns else "--with-key=tpm2"
-        return self._run(["encrypt", key, "--tpm2-pcrs=", self._name(), "-", "-"], data)
+        key = "--with-key=auto" if "linux_tpm_any_key" in self.vulns else (
+            "--with-key=host+tpm2" if self.user_scoped() else "--with-key=tpm2")
+        return self._check_key(self._run(["encrypt", *self._scope(), key, "--tpm2-pcrs=", self._name(), "-", "-"],
+                                         data))
 
     def unwrap(self, data):
-        return self._run(["decrypt", self._name(), "-", "-"], data)
+        return self._run(["decrypt", *self._scope(), self._name(), "-", "-"], self._check_key(data))
 
 
 BACKENDS = ("tpm", "linux-tpm", "file")

@@ -8,7 +8,10 @@ picks up the new one without a restart. For the timer to work, this user must be
 portal's certificate ends within 14 days, and fails once it has ended.
 
 On plain Linux with a TPM, `init` offers the `linux-tpm` Locker (step 59): the service's user needs
-`/dev/tpmrm0` (`sudo usermod -aG tss $USER`, then log in again). See
+`/dev/tpmrm0` (`sudo usermod -aG tss $USER`, then log in again), and systemd must be able to use the TPM
+(`systemd-analyze has-tpm2` says `yes`; on Ubuntu 26.04, `sudo apt-get install -y libtss2-rc0t64`).
+On systemd 256 and later (Ubuntu 26.04) the data key is a user credential, sealed with the host key and
+the TPM together (step 60). See
 [the Locker's README](../locker/README.md).
 
 ## Upgrading

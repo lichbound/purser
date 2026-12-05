@@ -1,8 +1,8 @@
-"""A service on the linux-tpm Locker (D35-C5, step 59), with a stand-in `systemd-creds` on PATH.
+"""A service on the linux-tpm Locker (D35-C5, D35-C6, step 59), with a stand-in `systemd-creds` on PATH.
 
 The service seals its data key at first start, keeps a credential across a restart,
 and reports the backend in `check`; on a machine without a TPM it reports the Locker
-locked rather than falling back.
+locked rather than falling back. Both on systemd 255 and on 259, which seals per user.
 """
 
 import json
@@ -19,14 +19,14 @@ FAKE = GATEWAY / "harness" / "fake_systemd_creds.py"
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    def make(tpm=True):
+    def make(tpm=True, systemd=255):
         d = tmp_path / "machine"
         d.mkdir()
         if tpm:
             (d / "tpm").write_bytes(os.urandom(32))
         tool = d / "bin" / "systemd-creds"
         tool.parent.mkdir()
-        tool.write_text(f"#!/bin/sh\nFAKE_TPM_DIR={d} exec {sys.executable} {FAKE} \"$@\"\n")
+        tool.write_text(f"#!/bin/sh\nFAKE_TPM_DIR={d} FAKE_SYSTEMD={systemd} exec {sys.executable} {FAKE} \"$@\"\n")
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("PATH", f"{tool.parent}:{os.environ['PATH']}")
         return d
@@ -45,8 +45,9 @@ def locker(s):
     return {c["check"]: c for c in s.ok("check")["checks"]}["locker"]
 
 
-def test_the_service_seals_its_key_with_the_tpm_and_keeps_credentials(tmp_path, machine):
-    d = machine()
+@pytest.mark.parametrize("systemd", [255, 259])
+def test_the_service_seals_its_key_with_the_tpm_and_keeps_credentials(tmp_path, machine, systemd):
+    d = machine(systemd=systemd)
     s = start(tmp_path)
     try:
         assert locker(s) == {"check": "locker", "status": "ok", "detail": "linux-tpm"}
@@ -59,14 +60,17 @@ def test_the_service_seals_its_key_with_the_tpm_and_keeps_credentials(tmp_path, 
         assert any(a["status"] == "available" for a in accounts), accounts
     finally:
         s.stop()
-    calls = [json.loads(line)[0] for line in (d / "calls").read_text().splitlines()]
-    assert calls[0] == "encrypt" and "decrypt" in calls
+    calls = [json.loads(line) for line in (d / "calls").read_text().splitlines()]
+    verbs = [c[0] for c in calls if c[0] != "--version"]
+    assert verbs[0] == "encrypt" and "decrypt" in verbs
+    assert all(("--user" in c) == (systemd >= 256) for c in calls if c[0] != "--version")
     assert not (s.state / "locker.kek").exists()  # no key file beside the data
     assert b"s3cret" not in (s.state / "broker.db").read_bytes()
 
 
-def test_without_a_tpm_the_locker_is_locked_not_weakened(tmp_path, machine):
-    machine(tpm=False)
+@pytest.mark.parametrize("systemd", [255, 259])
+def test_without_a_tpm_the_locker_is_locked_not_weakened(tmp_path, machine, systemd):
+    machine(tpm=False, systemd=systemd)
     s = start(tmp_path)
     try:
         assert locker(s)["status"] == "fail" and "locker_locked" in locker(s)["detail"]

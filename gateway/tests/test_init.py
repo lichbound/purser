@@ -48,6 +48,9 @@ def test_the_locker_is_explicit_and_tpm_needs_the_windows_helper():
         init.check_answers({"locker": "tpm", "root_request_caps": CAPS}, linux)
     # Step 59 (D35-C5): plain Linux with an openable TPM uses systemd-creds; without one, file only.
     assert init.check_answers({"locker": "linux-tpm", "root_request_caps": CAPS}, linux) == []
+    with pytest.raises(InitError, match="has-tpm2"):
+        init.check_answers({"locker": "linux-tpm", "root_request_caps": CAPS},
+                           host(platform="linux", tpm_helper=False, linux_tpm="openable", tpm2_stack=False))
     for tpm in ("absent", "present"):
         with pytest.raises(InitError, match="tss group"):
             init.check_answers({"locker": "linux-tpm", "root_request_caps": CAPS},
@@ -100,6 +103,10 @@ def test_prerequisites_name_their_fixes():
     assert linux["locker"]["fix"] == "sudo usermod -aG tss matt  (then log in again)"
     openable = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="openable")))
     assert openable["locker"]["status"] == "ok" and "linux-tpm" in openable["locker"]["detail"]
+    # Ubuntu 26.04 out of the box: the device opens, but systemd lacks a TPM library (D35-C6).
+    partial = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="openable",
+                                              tpm2_stack=False)))
+    assert partial["locker"]["status"] == "warn" and "libtss2-rc0t64" in partial["locker"]["fix"]
     old = by_name(init.prerequisites(host(python=(3, 9, 1), cryptography=())))
     assert old["python"]["status"] == "fail" and old["cryptography"]["status"] == "fail"
 

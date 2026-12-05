@@ -46,7 +46,7 @@ VULNERABILITIES = frozenset({
 })
 
 # The only commands `init` runs. Each only reads.
-READ_ONLY = (("loginctl", "show-user"), ("tailscale", "status", "--json"))
+READ_ONLY = (("loginctl", "show-user"), ("tailscale", "status", "--json"), ("systemd-analyze", "has-tpm2"))
 MIN_PYTHON = (3, 10)
 MIN_CRYPTOGRAPHY = (41,)
 SUGGESTED = {"ops": ["derive", "read", "write", "send"], "max_seconds": 7 * 86400, "budgets": {"send": 50}}
@@ -84,6 +84,7 @@ class Host:
     python: tuple = field(default_factory=lambda: sys.version_info[:3])
     cryptography: tuple = ()
     ran: list = field(default_factory=list)  # every command it ran, for the record
+    tpm2_stack: bool | None = None  # `systemd-analyze has-tpm2` says systemd can use it; None: not asked
 
 
 def run_read_only(host_ran: list, argv: list[str], vulns=()) -> subprocess.CompletedProcess | None:
@@ -132,6 +133,11 @@ def probe(platform: str | None = None, vulns=()) -> Host:
     dev = Path("/dev/tpmrm0")
     linux_tpm = ("absent" if not dev.exists() else
                  "openable" if os.access(dev, os.R_OK | os.W_OK) else "present")
+    tpm2_stack = None
+    if platform == "linux" and linux_tpm != "absent":
+        # systemd needs every TPM library too (Ubuntu 26.04 left out libtss2-rc): "partial" isn't enough.
+        out = run_read_only(ran, ["systemd-analyze", "has-tpm2"], vulns)
+        tpm2_stack = None if out is None else out.returncode == 0
     tailscale = None
     out = run_read_only(ran, ["tailscale", "status", "--json"], vulns)
     if out is not None:
@@ -147,7 +153,7 @@ def probe(platform: str | None = None, vulns=()) -> Host:
     except Exception:  # noqa: BLE001 - missing or odd: report it, don't crash
         crypto = ()
     return Host(platform=platform, user=user, systemd=systemd, linger=linger, tpm_helper=tpm_helper,
-                linux_tpm=linux_tpm, tailscale=tailscale, bwrap=_bwrap_confines(), cryptography=crypto, ran=ran)
+                linux_tpm=linux_tpm, tpm2_stack=tpm2_stack, tailscale=tailscale, bwrap=_bwrap_confines(), cryptography=crypto, ran=ran)
 
 
 def port_free(port: int, host: str = "0.0.0.0") -> bool:
@@ -191,7 +197,12 @@ def prerequisites(host: Host) -> list[dict]:
                            else "the Windows TPM helper wasn't found; only the lab file backend is available",
                            None if host.tpm_helper else "build it: see gateway/locker/README.md"))
     else:
-        if host.linux_tpm == "openable":
+        if host.linux_tpm == "openable" and host.tpm2_stack is False:
+            items.append(_item("locker", "warn", "/dev/tpmrm0 opens, but systemd can't use the TPM yet "
+                               "(`systemd-analyze has-tpm2` isn't yes); only the lab file backend is available",
+                               "sudo apt-get install -y libtss2-rc0t64  (libtss2-rc0 on Ubuntu 24.04), "
+                               "then check `systemd-analyze has-tpm2`"))
+        elif host.linux_tpm == "openable":
             items.append(_item("locker", "ok", "/dev/tpmrm0 is there and openable: the linux-tpm backend "
                                "(systemd-creds); the first start proves it"))
         else:
@@ -246,6 +257,9 @@ def check_answers(answers: dict, host: Host) -> list[str]:
         if host.linux_tpm != "openable":
             raise InitError("the linux-tpm backend needs /dev/tpmrm0 openable by this user (the tss group); "
                             "use \"file\" for a lab")
+        if host.tpm2_stack is False:
+            raise InitError("the linux-tpm backend needs systemd to use the TPM (`systemd-analyze has-tpm2`); "
+                            "install libtss2-rc0t64, or use \"file\" for a lab")
     elif locker == "file":
         notes.append("locker: file is a lab backend, not for a live service (D30)")
     else:

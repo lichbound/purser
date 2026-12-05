@@ -12,6 +12,7 @@ They are separate numbers: no client should infer one from the other.
 | v0.58.0 | 13 | 1 | The first tagged release: deployment through step 58 (`init`, first person in the portal, connect an agent, snapshot and restore, `upgrade`, the certificate timer) |
 | v0.59.0 | 13 | 1 | The `linux-tpm` Locker on plain Linux, through `systemd-creds` (step 59) |
 | v0.59.1 | 13 | 1 | No gateway change: Bosun's typed Gemini (slice 11) and `bosun golden` (slice 12), the [upgrade guide](gateway/service/UPGRADING.md), and a test-only launcher in `gateway/testsupport/` |
+| v0.60.0 | 13 | 1 | The `linux-tpm` Locker on systemd 256 and later (Ubuntu 26.04): a user credential, host key and TPM together, its key type checked; `init` checks `systemd-analyze has-tpm2` (step 60, D35-C6) |
 
 ## Compatibility (closes X07)
 

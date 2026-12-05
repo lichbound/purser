@@ -860,7 +860,11 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 `python3 -m purser.service --state DIR` runs the gateway on its own, with no control channel. Its settings come from `DIR/service.json` (`remote_host`, `remote_port`, `http_timeout`, `ack_timeout`, `smtp_config`, `settle_seconds`, `health_seconds`, `locker`, `root_request_caps`), and command-line options override them. Defaults: `0.0.0.0:8753`, a 30-second HTTP timeout, no mail server, settling every 60 seconds, and health checks every 300 (0 turns either off), and `locker: "tpm"`. Labs explicitly select `"file"`; plain Linux with a TPM selects `"linux-tpm"` (step 59,
 D35-C5): the data key is sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=
 --name=purser-locker-data-key - -` and opened with `systemd-creds decrypt --name=purser-locker-data-key - -`,
-the key never in an argument; any failure, or a Locker made by another backend, leaves it locked
+the key never in an argument. On systemd 256 and later (step 60, D35-C6; `systemd-creds --version`, asked once)
+both commands take `--user` and encryption asks for `--with-key=host+tpm2`, a user credential. On both paths the
+credential's key type (its first 16 bytes) must include the TPM: `tpm2` types on 255, the scoped `host+tpm2` types
+on 256+. Any failure, a credential without the TPM, an unreadable version, or a Locker made by another backend
+leaves it locked
 (`locker_locked`), never falling back. Vulnerable controls: `linux_tpm_any_key` (`--with-key=auto`),
 `linux_tpm_unnamed` (no name). See [Locker operations](locker/README.md). A previously imported mail account does not need its source file on restart.
 
@@ -966,7 +970,7 @@ needs no service and refuses a state directory that has `service.json` or `broke
 JSON with exactly these keys:
 
 - `locker` (required): `"tpm"` (WSL with Purser's Windows TPM helper only), `"linux-tpm"` (step 59:
-  `/dev/tpmrm0` openable by this user) or `"file"` (lab);
+  `/dev/tpmrm0` openable by this user; step 60: and `systemd-analyze has-tpm2` not saying no) or `"file"` (lab);
 - `root_request_caps` (required): as in `service.json`, checked by the service's own rule; never defaulted;
 - `remote_host`: `"0.0.0.0"` (default) or `"127.0.0.1"`; `remote_port`: default 8753;
 - `portal`: `{"origin", "cert", "key"}` or `{"lab": NAME}` (a `.test` name; a self-signed certificate is made
