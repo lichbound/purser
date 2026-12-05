@@ -104,8 +104,14 @@ def test_newer_cryptography_uses_the_utc_fields(tmp_path, monkeypatch):
 
     class Newer:
         def __init__(self, cert):
-            self.not_valid_before_utc = cert.not_valid_before.replace(tzinfo=UTC)
-            self.not_valid_after_utc = cert.not_valid_after.replace(tzinfo=UTC)
+            # Read the real fields the way the installed cryptography wants: since 42 the naive
+            # ones warn, which the test under it treats as a failure.
+            if hasattr(cert, "not_valid_before_utc"):
+                self.not_valid_before_utc = cert.not_valid_before_utc
+                self.not_valid_after_utc = cert.not_valid_after_utc
+            else:
+                self.not_valid_before_utc = cert.not_valid_before.replace(tzinfo=UTC)
+                self.not_valid_after_utc = cert.not_valid_after.replace(tzinfo=UTC)
 
         @property
         def not_valid_before(self):

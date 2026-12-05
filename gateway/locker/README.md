@@ -29,6 +29,14 @@ host-key fallback: on systemd 255 the host key is root-only, and it would sit on
 protects against a copied disk, not against the host's administrator, and moving the VM needs
 Hyper-V's key protector as well (D35-C1).
 
+**On systemd 256 and later** (Ubuntu 26.04; step 60, D35-C6) an unprivileged system credential needs
+polkit, so the key is sealed as a **user credential**: `systemd-creds encrypt --user
+--with-key=host+tpm2`, scoped to the service's user and the machine, with the host key and the TPM
+together. systemd picks the key type in user mode and quietly drops the TPM when it can't use it, so
+Purser checks every credential's key type and opens only one that includes the TPM. systemd must be
+able to use the TPM (`systemd-analyze has-tpm2` says `yes`; on 26.04 install `libtss2-rc0t64`). A
+Locker sealed on 255 and carried to 256+ by a distribution upgrade stays locked until rewrapped (W04).
+
 Services default to `"locker": "tpm"` in `service.json`. Disposable lab services
 must explicitly use `"locker": "file"`; their `locker.kek` is mode 0600 and must
 be backed up securely with their database. Broker/harness lab APIs select this

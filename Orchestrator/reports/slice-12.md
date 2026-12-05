@@ -19,7 +19,7 @@ step 59 (see "On the VM" below).
   for anything that needs Matt. Progress is kept in `~/.bosun/golden/progress.json` (0600). It
   never runs sudo, never opens a credential file (it passes only the path), and talks to Purser only
   through `install.sh`, the operator CLI and the wire protocol. The stages:
-  1. **preflight:** Linux and Ubuntu 24.04, a release tag, a clean checkout, bubblewrap, the TPM
+  1. **preflight:** Linux and Ubuntu 24.04 (26.04 too, since `v0.60.1`), a release tag, a clean checkout, bubblewrap, the TPM
      openable (`tss`), Tailscale up with a name, and linger on. Each missing item comes with its
      command.
   2. **the hermetic mailbox** (hermetic only): a user service.
@@ -104,6 +104,7 @@ Results:
 
 ## On the VM (Matt's hands)
 
+As planned on 2026-12-02 (the run itself used Ubuntu 26.04, `v0.60.x` and `gemini-3.5-flash-lite`; see below).
 On a fresh Hyper-V Gen 2 VM running Ubuntu 24.04, with its virtual TPM on and Tailscale up:
 
 1. Clone two checkouts: the gateway at `v0.59.0` (`~/purser`), and Bosun at the slice 12 tag
@@ -168,8 +169,9 @@ done by hand); the mail config copied with `scp` was group-readable and Purser r
 
 ## Limits
 
-- **Not yet run on the VM.** Everything above ran in WSL. The install, the TPM, systemd, Tailscale,
-  the portal passkey and the phone were stood in for, or skipped.
+- **The tests stand in for the machine.** The tests above ran in WSL, where the install, the TPM,
+  systemd, Tailscale, the portal passkey and the phone were stood in for, or skipped. The VM run
+  (2026-12-05, above) is the real-machine evidence. Its follow-ups are W12 in STATUS.md.
 - **The helper caches its root handles from pairing.** A person's PC/Mac helper doesn't list
   approvals under a root approved after pairing until it reloads. The test refreshes it; the
   portal lists roots fresh. This is a gateway helper issue, not fixed here.
