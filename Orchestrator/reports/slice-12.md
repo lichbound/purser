@@ -115,6 +115,22 @@ On a fresh Hyper-V Gen 2 VM running Ubuntu 24.04, with its virtual TPM on and Ta
 
 The VM results go below once they exist.
 
+### First VM attempt (2026-12-05)
+
+On Matt's Hyper-V VM, **Ubuntu 26.04.1** (systemd 259) with a virtual TPM, from `v0.59.0`/`v0.59.1`
+tagged locally. Preflight, the mailbox, `install.sh` and matt's first passkey (fingerprint compared
+and confirmed) all worked. Two bugs stopped it:
+
+- **`bosun golden` wrote `init`'s answers through Bosun's state envelope**, which adds a `schema`
+  field; `purser-admin init` refused them ("answers take only ..."). The tests had read the file back
+  with `read_bundle`, which hid the field. Golden now writes plain JSON (0600), and a test checks the
+  keys against the gateway's own list, asked in a separate process. It also accepts Ubuntu 26.04.
+- **The `linux-tpm` Locker was locked on systemd 259**: fixed in gateway
+  [step 60](../../gateway/reports/gateway-60-linux-tpm-systemd-256.md)
+  ([D35-C6](../../docs/decisions.md#d35-c6)).
+
+The VM run continues from `v0.60.0` (step 60) and `v0.60.1` (this fix), with `--rehearse v0.60.1`.
+
 ## Limits
 
 - **Not yet run on the VM.** Everything above ran in WSL. The install, the TPM, systemd, Tailscale,

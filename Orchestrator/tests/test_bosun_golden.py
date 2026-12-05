@@ -15,6 +15,7 @@ import smtplib
 import socket
 import ssl
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -177,6 +178,22 @@ def test_a_failed_install_stops_without_marking_anything(tmp_path):
     assert not g.done("install")
     answers = read_bundle(tmp_path / ".bosun" / "golden" / "init-answers.json")
     assert answers["locker"] == "file"
+
+
+def test_the_init_answers_are_plain_json_that_purser_init_takes(tmp_path):
+    """Purser reads this file, so it carries no Bosun state envelope (`schema`); the VM run caught that."""
+    g = path(tmp_path, Runner(sh=(1, "")), lab=True)
+    g.progress["done"]["preflight"] = {"portal": None}
+    with pytest.raises(golden.Stop):
+        g.install()
+    path_ = tmp_path / ".bosun" / "golden" / "init-answers.json"
+    assert path_.stat().st_mode & 0o777 == 0o600
+    answers = json.loads(path_.read_text())
+    assert answers == g.answers()
+    # The gateway's own list of what `init` takes, asked in a separate process (Bosun imports no Purser code).
+    keys = subprocess.run([sys.executable, "-c", "from purser.init import ANSWER_KEYS; print(sorted(ANSWER_KEYS))"],
+                          cwd=golden.GATEWAY, capture_output=True, text=True, check=True).stdout
+    assert set(answers) <= set(json.loads(keys.replace("'", '"')))
 
 
 def test_the_real_run_waits_for_the_hermetic_one(tmp_path):

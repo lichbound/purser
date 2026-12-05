@@ -1,6 +1,6 @@
 """`bosun golden`: the golden path from a fresh install to one report (D34, D35(7), D34-C1).
 
-Run it on a fresh, disposable Ubuntu 24.04 machine, from a checkout of a release tag:
+Run it on a fresh, disposable Ubuntu 26.04 (or 24.04) machine, from a checkout of a release tag:
 
     python3 -m bosun.golden --person matt --inbox you@example.com            # hermetic run
     python3 -m bosun.golden --person matt --inbox you@example.com --real \\
@@ -135,11 +135,11 @@ class Golden:
     def preflight(self):
         problems, commands = [], []
         if platform.system() != "Linux":
-            raise Stop("the golden path runs on Linux (a fresh Ubuntu 24.04 machine)")
+            raise Stop("the golden path runs on Linux (a fresh Ubuntu 26.04 or 24.04 machine)")
         release = _os_release()
-        if release.get("ID") != "ubuntu" or release.get("VERSION_ID") != "24.04":
+        if release.get("ID") != "ubuntu" or release.get("VERSION_ID") not in ("24.04", "26.04"):
             self.say(f"Note: this is {release.get('PRETTY_NAME', 'an unknown system')}; "
-                     "the golden path is written for Ubuntu 24.04.")
+                     "the golden path is written for Ubuntu 26.04 and 24.04.")
         repo = self.gateway.parent  # the checkout Purser is installed from, at a release tag
         tag = self.run_(["git", "-C", str(repo), "describe", "--exact-match", "--tags", "HEAD"],
                         capture_output=True, text=True)
@@ -223,7 +223,12 @@ class Golden:
             raise Stop(f"{self.state} already has a configuration that this golden path didn't write. "
                        "It starts from a fresh install; use a fresh machine, or move that state aside yourself.")
         answers = self.directory / "init-answers.json"
-        secret_file(answers, self.answers())
+        # Purser reads this file, so it is plain JSON: Bosun's state envelope adds `schema`, which
+        # `purser-admin init` refuses.
+        answers.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(answers, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self.answers(), f, indent=2)
         self.say("Installing Purser (install.sh runs purser-admin init with the golden path's answers)...")
         env = {**os.environ, "PURSER_INIT_ANSWERS": str(answers)}
         result = self.run_(["sh", str(self.gateway / "service" / "install.sh")], cwd=self.gateway, env=env)
