@@ -8,8 +8,8 @@ fresh install to one Bosun report and its one email, plus the user-facing
 Purser code. Nothing under `gateway/purser/` changed. No live service, identity, credential or
 system setting was touched.
 
-**Status:** built and tested in WSL against a real signed-mode service. **The VM run is still to
-come.** That run is the evidence D35(7) asks for, and the first real-TPM, real-systemd run of
+**Status:** built and tested in WSL against a real signed-mode service. **The VM run passed on
+2026-12-05** (see "VM results" below), after fixes released as `v0.60.1` and `v0.60.2`. That run is the evidence D35(7) asks for, and the first real-TPM, real-systemd run of
 step 59 (see "On the VM" below).
 
 ## Delivered
@@ -130,6 +130,41 @@ and confirmed) all worked. Two bugs stopped it:
   ([D35-C6](../../docs/decisions.md#d35-c6)).
 
 The VM run continues from `v0.60.0` (step 60) and `v0.60.1` (this fix), with `--rehearse v0.60.1`.
+
+### VM results (2026-12-05)
+
+Same VM, a fresh install from `v0.60.0` (the earlier state set aside, not deleted), Bosun at `v0.60.1`,
+inbox `matt@lichbound.dev`. `libtss2-rc0t64` installed first (see step 60). The **`linux-tpm` Locker
+was available** from the first start, sealed by the virtual TPM through systemd 259's user credentials.
+matt's passkey was made on his iPhone in the portal over Tailscale and its fingerprint compared before
+the operator's yes; every approval below was made on that phone.
+
+- **Hermetic run: passed.** The mail account (the loopback mailbox), `bosun-hermetic` connected from
+  the portal, Bosun's scope, and the report's email were each approved on the phone. Evidence: every
+  root held by matt, 1 accepted mail effect, 1 message for the inbox in the mailbox's log.
+- **Rehearsal (`--rehearse v0.60.1`): passed.** `purser-admin upgrade v0.60.1` (check, snapshot, stop,
+  checkout, start, check; schema 13 to 13), a second report, snapshot, stop, restore, start, then a third
+  report once Bosun's new root was approved. Evidence: roots from before the restore (`g-1`, `g-3`)
+  revived: none; fresh root `g-31`; 3 accepted emails across the three reports.
+- **Real run (`--real`): passed**, after two more fixes and a model change:
+  - The real coordinator's first report reused `golden-000001`, so its workers' peer names were the
+    hermetic run's and the gateway refused them (`name_taken`); nothing was sent. Each mode now names
+    its reports apart (`golden-real-NNNNNN`).
+  - `gemini-2.5-flash` answered HTTP 404 (retired). Matt chose `gemini-3.5-flash-lite`. golden has no
+    way to change the model after setup, so the caps envelope in `service.json` was edited by hand (a
+    copy kept, `check` 19 ok after a restart) and Bosun's saved scope was edited to ask for a renewal
+    naming the new model, which Matt approved on the phone.
+  - Evidence: every root held by matt; **4 Gemini calls through Purser, all HTTP 200** (two per
+    analyst, the key held only in the Locker); the report's one email to `matt@lichbound.dev` accepted
+    from Matt's iCloud account with his approval. The evidence first said "model calls: 0": it counted
+    an `op` the gateway doesn't record for typed calls. It now counts this run's accepted HTTP sends to
+    Gemini's origin, and the real path fails without one; rerun, it says 4.
+- **Fixes from the run** are in `v0.60.2` (no gateway change). The real run used them as local edits
+  on top of `v0.60.1`.
+
+Still open from the run: golden can't change the model after setup (a renewal with a new scope is
+done by hand); the mail config copied with `scp` was group-readable and Purser refused it until
+`chmod 600`, which golden could check in its preflight.
 
 ## Limits
 

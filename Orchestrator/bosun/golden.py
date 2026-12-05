@@ -4,7 +4,7 @@ Run it on a fresh, disposable Ubuntu 26.04 (or 24.04) machine, from a checkout o
 
     python3 -m bosun.golden --person matt --inbox you@example.com            # hermetic run
     python3 -m bosun.golden --person matt --inbox you@example.com --real \\
-        --mail-config ~/.purser/icloud.json --model gemini-2.5-flash          # then the real one
+        --mail-config ~/.purser/icloud.json --model gemini-3.5-flash-lite     # then the real one
 
 It is resumable. Each stage checks the gateway for what is already done, does
 what it can, and stops with exact instructions for anything that needs you:
@@ -50,6 +50,12 @@ LAB_PORTAL = "purser-golden.test"
 REPORTS = 7
 SINK_LABEL = "golden-sink"
 SINK_UNIT = "bosun-golden-sink.service"
+
+
+def schedule_name(mode):
+    """Each mode's reports have their own names: a worker's peer name is `RUN_ROLE`, and the gateway
+    refuses a taken name, so the real coordinator's first run can't reuse the hermetic run's names."""
+    return "golden" if mode == "hermetic" else f"golden-{mode}"
 
 
 class Stop(Exception):
@@ -366,7 +372,7 @@ class Golden:
             return signed.ensure_authority(config_path, active_run=active_run, wait=0, sleep=lambda s: None)
 
         def ready():
-            outcome.update(tick(config, runs, "golden", authority=renew))
+            outcome.update(tick(config, runs, schedule_name(mode), authority=renew))
             self.say(f"Report {outcome.get('run')}: {outcome['state']}")
             if outcome["state"] == "waiting_for_authority":
                 self.say(f"Waiting for authority: {outcome.get('detail')}")
@@ -388,7 +394,10 @@ class Golden:
             "roots": [{k: r.get(k) for k in ("grant", "holder", "status", "requested_by")} for r in roots],
             "mail_effects": [{k: e.get(k) for k in ("decision", "status", "approval", "mail", "receipt", "evidence")}
                              for e in mail],
-            "model_calls": sum(1 for e in effects if e.get("op") in {"http.send", "op.call"}),
+            # The gateway records a typed Gemini call as an HTTP send to Gemini's origin, under this run's IDs.
+            "model_calls": sum(1 for e in effects if e.get("status") == "accepted"
+                               and str(e.get("idem") or "").startswith(f"{report['run']}:")
+                               and str((e.get("http") or {}).get("url") or "").startswith(GEMINI_ORIGIN + "/")),
         }
         if not self.real:
             delivered = [m for m in messages(self.directory / "sink") if self.inbox in m["to"]]
@@ -399,6 +408,8 @@ class Golden:
             problems.append("a root is held by someone other than the person")
         if not any(e.get("status") == "accepted" for e in mail):
             problems.append("no accepted mail effect")
+        if self.real and self.model and not found["model_calls"]:
+            problems.append("the real report made no accepted model call through Purser")
         if not self.real and len(found["mailbox"]) < 1:
             problems.append("the hermetic mailbox received nothing for the inbox")
         found["problems"] = problems

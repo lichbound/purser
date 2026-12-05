@@ -14,6 +14,7 @@ They are separate numbers: no client should infer one from the other.
 | v0.59.1 | 13 | 1 | No gateway change: Bosun's typed Gemini (slice 11) and `bosun golden` (slice 12), the [upgrade guide](gateway/service/UPGRADING.md), and a test-only launcher in `gateway/testsupport/` |
 | v0.60.0 | 13 | 1 | The `linux-tpm` Locker on systemd 256 and later (Ubuntu 26.04): a user credential, host key and TPM together, its key type checked; `init` checks `systemd-analyze has-tpm2` (step 60, D35-C6) |
 | v0.60.1 | 13 | 1 | No gateway change: `bosun golden` writes `init`'s answers as plain JSON, and accepts Ubuntu 26.04 |
+| v0.60.2 | 13 | 1 | No gateway change: `bosun golden` names each mode's reports apart, and its real evidence counts this run's Gemini calls and requires one |
 
 ## Compatibility (closes X07)
 

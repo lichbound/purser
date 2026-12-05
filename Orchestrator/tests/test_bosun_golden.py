@@ -11,6 +11,7 @@ a fake process runner.
 import base64
 import imaplib
 import json
+import re
 import smtplib
 import socket
 import ssl
@@ -418,3 +419,58 @@ def test_an_invitation_for_another_gateway_is_refused(tmp_path):
     with pytest.raises(golden.Stop, match="another gateway"):
         g.connect()
     assert not (g.directory / "invitation-hermetic.json").exists()
+
+
+def test_each_mode_names_its_reports_apart(tmp_path, monkeypatch):
+    """The VM run: the real coordinator's first report reused `golden-000001`, so its workers'
+    peer names were the hermetic run's, and the gateway refused them (`name_taken`)."""
+    from bosun import schedule
+    names = []
+
+    def tick(config, runs, name, **kwargs):
+        names.append(name)
+        return {"run": f"{name}-000001", "directory": str(runs / f"{name}-000001"), "state": "complete"}
+
+    monkeypatch.setattr(schedule, "tick", tick)
+    g = path(tmp_path, Runner())
+    for mode in ("hermetic", "real"):
+        g.progress["done"][f"{mode}:setup"] = {"config": str(tmp_path / mode / "coordinator.json")}
+        g._report(mode)
+    assert len(set(names)) == 2 and names[0] == "golden"
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,24}", n) for n in names)  # tick's own rule
+
+
+def model_call(run, url=None, status="accepted"):
+    """A typed Gemini call as the gateway's `effects` view shows it (the VM run's real record)."""
+    url = url or f"{golden.GEMINI_ORIGIN}/v1beta/models/gemini-3.5-flash-lite:generateContent"
+    return {"idem": f"{run}:analyst_a:1:write:model:1", "kind": "send", "op": "send", "status": status,
+            "http": {"method": "POST", "url": url}}
+
+
+def real_evidence_path(tmp_path, effects):
+    g = evidence_path(tmp_path, Admin(effects={"effects": effects},
+                                      root={"roots": [{"grant": "g-1", "holder": "matt"}]}))
+    g.real, g.mode, g.model = True, "real", "gemini-3.5-flash-lite"
+    g.progress["done"]["real:report"] = {"run": "golden-real-000003", "directory": "x"}
+    return g
+
+
+def test_real_evidence_counts_this_runs_model_calls(tmp_path):
+    """The VM run reported 0 model calls after four accepted ones: it looked for the wrong `op`."""
+    g = real_evidence_path(tmp_path, [ACCEPTED, model_call("golden-real-000003"), model_call("golden-real-000003"),
+                                      model_call("golden-real-000003", status="uncertain"),
+                                      model_call("golden-real-000002"),
+                                      model_call("golden-000001")])
+    g.evidence()
+    assert read_bundle(g.directory / "evidence-real.json")["model_calls"] == 2
+
+
+@pytest.mark.parametrize("effects", [
+    [ACCEPTED],
+    [ACCEPTED, model_call("golden-real-000002")],  # an earlier run's call
+    [ACCEPTED, model_call("golden-real-000003", url="https://api.example.test/v1beta/models/x:generateContent")],
+], ids=["none", "another-run", "another-origin"])
+def test_real_evidence_without_a_model_call_stops(tmp_path, effects):
+    g = real_evidence_path(tmp_path, effects)
+    with pytest.raises(golden.Stop, match="no accepted model call"):
+        g.evidence()
