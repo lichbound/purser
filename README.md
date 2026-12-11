@@ -14,11 +14,11 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 > - **Last session:** a [follow-up](gateway/reports/followup-2026-12-05.md) recorded the run's loose ends as **W12** in [STATUS.md](STATUS.md), fixed the cryptography-46 test (`test_newer_cryptography_uses_the_utc_fields`), named one of the two `test_init_service.py` tests that fail on a machine with a usable TPM, and corrected 24.04/26.04 and "no tag yet" drift. No gateway code changed.
 > - **Next, in order:**
 >   1. **On the VM (Matt's hands, or a session there):** `python3 -m pytest -rf tests/process/test_init_service.py` in `gateway/`, and `tests/test_bosun_worker_reconnect.py` in `Orchestrator/`, to name the second init failure and confirm the cryptography fix; then fix the init tests (W12(b)).
->   2. **W12(a), changing the model after setup:** propose to Matt whether it is a gateway operator command for envelopes, a golden option, or a documented procedure; build what he chooses. W12(c)–(e) are small fixes.
+>   2. **W12(a), changing the model after setup:** Matt chose a gateway operator command for envelopes ([D35-C7](docs/decisions.md#d35-c7), 2026-12-11); propose the command's design choices to him, then build it. W12(c)–(e) are small fixes.
 >   3. **W11:** its closure evidence is met; ask Matt to close it.
 >   4. **W10 on the phone:** decline, revocation, the operator pane and certificate renewal (the VM's portal can host them).
 >   5. **W02** hardware checks, **W01/W09** reviews (steps 52–60 and slices 10–12 have no independent review), then **W06**, the live upgrade, following [UPGRADING.md](gateway/service/UPGRADING.md) with `purser-admin check` before and after.
-> - **Decisions:** none new and none pending. Review I2 is [D33-C5](docs/decisions.md#d33-c5) (2026-11-26). Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
+> - **Decisions:** [D35-C7](docs/decisions.md#d35-c7) (2026-12-11): W12(a) is a gateway operator command; its design choices are still to propose. Review I2 is [D33-C5](docs/decisions.md#d33-c5) (2026-11-26). Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
