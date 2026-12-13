@@ -220,6 +220,12 @@ def live(service) -> dict:
                            "none" if not held else f"{held} uncertain or in flight; `purser-admin reconcile` settles "
                            "what can be settled"))
         items += _people_items(b.db, b.root_requests.caps, list(b.store.ids()))
+        if b.root_requests.caps is not None:
+            outside = b.root_requests.roots_outside()
+            items.append(_item("roots and envelopes", "ok" if not outside else "warn",
+                               "every active signed root lies within its person's envelope" if not outside else
+                               f"{', '.join(outside)} name a recipient or endpoint their person's envelope no "
+                               "longer holds; those uses are refused, and the agent can ask for a fresh root"))
     tools = service.health["tools"]
     failing = sorted(name for name, h in tools.items() if not h.get("ok"))
     items.append(_item("account health", "warn" if failing else "ok",

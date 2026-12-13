@@ -15,7 +15,11 @@ roots (D28-C2) that is refused, so here:
    is active. Then `coordinator.json` is written, as interim setup writes it.
 
 **Renewal** asks again, with exactly the same scope, once fewer than 24 hours are
-left. It only happens between runs, never under an unfinished one. An unapproved
+left. **Changing the model** (W12(a), D35-C7, slice 13: `python3 -m bosun.signed model NEW
+--config coordinator.json`) saves a scope naming the new model and makes a renewal due now;
+the coordinator's configuration takes the new model only when the person approves that
+renewal, and no new report starts until then. The person's envelope must allow the new
+model's endpoint first (`purser-admin envelope change`, gateway step 61). It only happens between runs, never under an unfinished one. An unapproved
 renewal leaves the scheduler waiting and saying why; it never falls back to
 anything wider, and a lost reply is retried with the same operation ID.
 
@@ -30,6 +34,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -41,7 +46,7 @@ from .channel import read_bundle, secret_file
 from .client import PurserError, ReplyLost, WireClient, canonical, encode
 from .service_run import configuration, connect
 from .service_setup import MAX_LIFETIME, Admin
-from .workflow import Report, operation_entry
+from .workflow import Report, check_model_operation, operation_entry
 
 GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
 MAX_OUTPUT_TOKENS = 8192  # Gemini 2.5 counts thinking toward the cap: much less returns nothing
@@ -50,6 +55,7 @@ VULNERABILITIES = frozenset({
     "renew_while_running",  # swap the coordinator's root under an unfinished run
     "renew_new_idem",  # a retry after a lost reply asks again under a fresh operation ID
     "invitation_pin_unchecked",  # enroll with an invitation whose pin differs from the service's
+    "model_change_early",  # the configuration takes a new model before the person approves the renewal
 })
 RENEW_BEFORE = 24 * 3600.0  # ask for a fresh root once fewer than this many seconds are left
 POLL_SECONDS = 2.0
@@ -57,6 +63,82 @@ POLL_SECONDS = 2.0
 
 class Waiting(Exception):
     """The person hasn't approved yet; nothing was adopted."""
+
+
+# ---- changing the model (W12(a), D35-C7, slice 13) ----
+
+def change_model(config_path, model, *, vulnerabilities=()) -> dict:
+    """Save a scope naming another model and make a renewal due now; the person approves it.
+
+    The configuration keeps the old model until that renewal is approved (`ensure_authority`),
+    so no report runs under a root that doesn't name the model it calls. Refused while a
+    renewal is already asked for: its operation ID belongs to the scope it asked for.
+    """
+    _check(vulnerabilities)
+    config_path = Path(config_path)
+    authority_path = config_path.parent / "authority.json"
+    if not authority_path.exists():
+        raise ValueError("not a signed coordinator: an interim root's model is the operator's to change")
+    authority, config = read_bundle(authority_path), configuration(config_path)
+    current = config.get("model_operation")
+    if not current:
+        raise ValueError("this coordinator has no typed model to change")
+    scope = authority["scope"]
+    renewal = authority.get("renewal") or {"attempt": 1}
+    if "idem" in renewal or "request" in renewal:
+        raise ValueError("a renewal is already asked for: approve or decline it on the phone, "
+                         "let the scheduler see the answer, then change the model")
+    if scope.get("operations") != [operation_entry(current)]:
+        raise ValueError("the saved scope doesn't name the configured model (a change may already be "
+                         "waiting for the person's approval); inspect authority.json first")
+    if model == current["model"]:
+        raise ValueError(f"the coordinator already uses {model}")
+    wanted = {**current, "model": model}
+    check_model_operation(wanted)
+    authority["scope"] = {**scope, "operations": [operation_entry(wanted)]}
+    authority["renewal"] = renewal
+    secret_file(authority_path, authority)
+    if "model_change_early" in vulnerabilities:
+        config["model_operation"] = wanted
+        secret_file(config_path, config)
+    endpoints = {}
+    if wanted["op"] == "gemini.generate":
+        endpoints = {k: f"POST {current['origin']}/v1beta/models/{m}:generateContent"
+                     for k, m in (("old", current["model"]), ("new", model))}
+    return {"person": authority["person"], "from": current["model"], "to": model, "endpoints": endpoints}
+
+
+def take_model(config, scope) -> None:
+    """After an approved renewal: the configuration's model follows the scope the person approved."""
+    current = config.get("model_operation")
+    entries = scope.get("operations") or []
+    if not current or len(entries) != 1:
+        return
+    (entry,) = entries
+    if (entry["op"], entry["origin"]) != (current["op"], current["origin"]) or len(entry["limits"]["models"]) != 1:
+        raise ValueError("the approved scope names another operation than the configured model")
+    config["model_operation"] = {**current, "model": entry["limits"]["models"][0],
+                                 "max_output_tokens": entry["limits"]["max_output_tokens"]}
+
+
+def model_main(argv) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m bosun.signed model",
+                                     description="Move a signed coordinator's analysts to another model.")
+    parser.add_argument("model", help="the new model, such as gemini-3.5-flash-lite")
+    parser.add_argument("--config", type=Path, default=Path.home() / ".bosun" / "service" / "coordinator.json")
+    args = parser.parse_args(argv)
+    try:
+        result = change_model(args.config.expanduser(), args.model)
+    except ValueError as exc:
+        print(f"bosun: model not changed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Saved: the next report asks {result['person']} to approve a root naming {result['to']} "
+          f"instead of {result['from']}. No new report starts until then.")
+    if result["endpoints"]:
+        print("The person's envelope must allow the new model first. On the Purser machine:\n"
+              f"  purser-admin envelope change {result['person']} --add-endpoint '{result['endpoints']['new']}' "
+              f"--remove-endpoint '{result['endpoints']['old']}'")
+    return 0
 
 
 def scope_for(report: Report, *, lifetime: float, reports: int, accounts=()) -> dict:
@@ -263,6 +345,7 @@ def ensure_authority(config_path, *, active_run=False, wait=280.0, vulnerabiliti
         except Waiting as pending:
             return {"state": "waiting", "detail": str(pending), "expires_in": left}
         config["parent"] = status["handle"]
+        take_model(config, renewal["scope"])  # a changed model applies only now, once approved
         secret_file(config_path, config)  # the new root, used from the next run
         authority.update(request=status["request"], grant=status["grant"], renewal=None)
         secret_file(authority_path, authority)
@@ -274,6 +357,9 @@ def ensure_authority(config_path, *, active_run=False, wait=280.0, vulnerabiliti
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["model"]:
+        return model_main(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--state", type=Path, required=True, help="the Purser service's state directory")
     parser.add_argument("--directory", type=Path, default=Path.home() / ".bosun" / "service")

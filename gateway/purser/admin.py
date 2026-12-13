@@ -30,6 +30,13 @@ never printed; handles never leave the gateway.
     person decline PERSON DEVICE           discard one
     pair open PERSON                       open a 5-minute pairing window for a person (the helper's;
                                            for someone already enrolled, this starts a recovery)
+    envelope show [PERSON]                 a person's recipient and endpoint envelope (D31(4)), or everyone's
+    envelope change PERSON [--add-endpoint 'METHOD URL' ...] [--remove-endpoint 'METHOD URL' ...]
+                           [--add-recipient R ...] [--remove-recipient R ...]
+                                           change it on the running service: checked as service.json is at
+                                           start, saved there (the old file kept as service.json.prev), then
+                                           live. A removed entry is refused at its next use; an added one is
+                                           usable only once the person approves a root that names it (D35-C7)
     root issue --holder H --ops a,b --expires-in S [--objects ...] [--recipients ...]
                [--endpoints ...] [--pool NAME=N ...]
                                            interim, until person-signed grants: a root grant
@@ -399,6 +406,14 @@ def main(argv=None) -> int:
     person_decline = person.add_parser("decline")
     person_decline.add_argument("person")
     person_decline.add_argument("device")
+    envelope = sub.add_parser("envelope").add_subparsers(dest="sub", required=True)
+    envelope.add_parser("show").add_argument("person", nargs="?")
+    env_change = envelope.add_parser("change")
+    env_change.add_argument("person")
+    for verb in ("add", "remove"):
+        for field in ("endpoint", "recipient"):
+            env_change.add_argument(f"--{verb}-{field}", dest=f"{verb}_{field}s", action="append", default=[],
+                                    metavar="'METHOD URL'" if field == "endpoint" else "ADDRESS|@DOMAIN")
     root = sub.add_parser("root").add_subparsers(dest="sub", required=True)
     issue = root.add_parser("issue")
     issue.add_argument("--holder", required=True)
@@ -554,6 +569,14 @@ def main(argv=None) -> int:
         elif args.cmd == "person":
             result = request(state, "person.confirm", person=args.person, device=args.device,
                              fingerprint=" ".join(" ".join(args.fingerprint).split()).upper())
+        elif args.cmd == "envelope" and args.sub == "show":
+            result = request(state, "envelope.show", **({"person": args.person} if args.person else {}))
+        elif args.cmd == "envelope":
+            pick = lambda verb: {f: getattr(args, f"{verb}_{f}") for f in ("endpoints", "recipients")
+                                 if getattr(args, f"{verb}_{f}")}
+            result = request(state, "envelope.change", person=args.person, add=pick("add"), remove=pick("remove"))
+            print(f"Changed {args.person}'s envelope; the previous service.json is {result['previous']}. "
+                  "A root naming something new waits for the person's approval.", file=sys.stderr)
         elif args.cmd == "root" and args.sub == "issue":
             result = request(state, "root.issue", holder=args.holder, pools=_pools(args.pool),
                              **_bounds(args))

@@ -241,6 +241,21 @@ class Requests:
                 or (bool(endpoints) and not http_tool.endpoints_within(allowed, frozenset(endpoints)))
                 or (request is not None and not http_tool.in_scope(request, allowed)))
 
+    def roots_outside(self) -> list[str]:
+        """Active envelope-bound roots that name something their person's envelope no longer holds
+        (`check`, after `envelope change`). Read-only; the caller holds the broker lock."""
+        found = []
+        for gid, person in self.b.db.execute("SELECT root, person FROM root_envelopes ORDER BY root").fetchall():
+            grant = self.b._grant(gid)
+            if self.b._lost_authority(grant) is not None:
+                continue
+            typed_endpoints = [ep for e in self.b._operations(grant)
+                               for ep in typed.DEFINITIONS[e["op"]].endpoints(e["origin"], e["limits"])]
+            if self.outside(person, recipients=sorted(grant.recipients),
+                            endpoints=sorted(grant.endpoints) + typed_endpoints):
+                found.append(f"{gid} ({person})")
+        return found
+
     def bound(self, root_gid) -> bool:
         return self.b.db.execute("SELECT 1 FROM root_envelopes WHERE root=?", (root_gid,)).fetchone() is not None
 

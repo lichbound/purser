@@ -412,6 +412,11 @@ advertises this. No wire operation or wire version changes.
   roots at once; an effect stopped before handoff is cancelled and its reservation
   released. Removing `root_request_caps` leaves signed roots with no envelope,
   so they can no longer reach any recipient or endpoint.
+- **Changing an envelope (step 61).** The operator's `envelope.change` saves and
+  applies a new envelope with the service running; every use rechecks it as above.
+  Adding an entry widens no root: a root naming it comes only from a new
+  `root.request` the person approves. `check` warns about active envelope-bound
+  roots that name an entry their person's envelope no longer holds.
 - **Delegation.** A child's recipient entry must equal one of its parent's, or be
   a canonical address whose domain pattern its parent holds. A child can never add
   a pattern its parent lacks (`denied/not_narrower`).
@@ -894,6 +899,8 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `view.grants` | `{}` | `{"grants": [{"grant", "parent", "holder", "ops", "objects", "recipients", "max_recipients", "endpoints", "writes", "pins", "accounts", "expires_in", "status", "pools": {id: {"limit", "reserved", "spent"}}}]}`. `status` is `active`, `revoked`, `expired`, or `clock_uncertain`, along the grant's chain. Never a token |
 | `view.effects` | `{}` | `{"effects": [{"decision", "idem", "status", "reservation", ...}]}`: sends (with `target` and `pools`) and writes (with `version`). The journal adds `kind`, `peer`, `op`, `grant`, `chain`, the mail's `to`/`cc`/`bcc`/`subject` or the request's `method`/`url`, the resolved `account` for HTTP/mail, and any `receipt`, `service`, `evidence`, `approval` |
 | `view.approvals` | `{}` | `{"approvals": [{"approval", "requester", "op", "status", "approver", "decided_by", "expires_in", "request"}]}`. A pending approval past its window shows as `expired`, as `approval.status` answers it |
+| `envelope.show` | `{"person"?}` | `{"signed_requests", "envelopes": {person: {"recipients", "endpoints"}}}` from the live, canonical caps (`signed_requests` is false with no `root_request_caps`); with `person`, `{"person", "envelope"}`, `envelope` null when they have none (step 61) |
+| `envelope.change` | `{"person", "add": {"recipients"?, "endpoints"?}, "remove": {"recipients"?, "endpoints"?}}` | `{"person", "envelope", "added", "removed", "saved", "previous"}` (step 61). Refused, changing nothing, when the service has no `root_request_caps`, `service.json`'s caps differ from the live caps, the person is neither enrolled nor in an envelope, an entry is named twice, both added and removed, already present or absent, nothing changes, or the new caps fail the start-up checks. Otherwise `service.json` is replaced atomically (mode 0600, the old file kept as `service.json.prev`), then the live caps are swapped and an `operator` entry `envelope.change` is journaled |
 | `view.agents` | `{}` | `{"sessions": [peer], "persons": [peer], "devices": [{"device", "person", "kind", "status", "added_by"}], "invites": [{"invite", "peer", "inviter", "status", "expires_in"}], "recoveries": [{"recovery", "person", "status", "ready_in"}]}`. Never a key or code hash |
 
 **Account administration (operator socket only):**

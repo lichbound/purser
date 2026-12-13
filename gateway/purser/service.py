@@ -56,6 +56,7 @@ from . import portal as portal_mod
 from . import push as push_mod
 from . import operator_views as views
 from . import snapshot as snapshot_mod
+from . import envelope_change
 from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
 from .broker_server import PAIR_SECONDS, BrokerServer, STATE_OPS
 from .remote import PEER_NAME
@@ -80,7 +81,8 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "object.assign_owners", "object.list", "mount.add", "mount.sync", "mount.list",
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
                 "view.portal", "view.devices", "portal.signout", "check",
-                "person.add", "person.pending", "person.confirm", "person.decline", "snapshot"}
+                "person.add", "person.pending", "person.confirm", "person.decline", "snapshot",
+                "envelope.show", "envelope.change"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -99,7 +101,7 @@ SERVICE_VULNERABILITIES = frozenset({
     "pane_shows_session_tokens",  # the portal view includes each session's token hash (D33-C4)
     "pane_shows_push_endpoints",  # the notices view includes each subscription's full endpoint
     "pane_shows_device_keys",  # the devices view includes keys and credential IDs
-})
+}) | envelope_change.VULNERABILITIES
 
 
 def make_certificate(directory: Path) -> tuple[Path, Path]:
@@ -188,6 +190,7 @@ class Service:
             self.server.advertise = (*self.server.advertise, "account_changes")
         self.started = time.time()
         self.settings = settings
+        self.envelope_lock = threading.Lock()  # `envelope change` (step 61)
         self.stopping = threading.Event()
         self.smtp_cfg = {k: v for k, v in smtp.items() if k != "password"} if smtp else None
         self.settling = {"every": float(settings["settle_seconds"]), "last": None, "settled": 0,
@@ -304,6 +307,11 @@ class Service:
             return getattr(b, op.replace(".", "_"))(**args)
         if op == "snapshot":  # D35-C3, step 57: the database and store together, under the lock
             return self._snapshot(args)
+        if op == "envelope.show":
+            with b.lock:
+                return envelope_change.show(b.root_requests.caps, args.get("person"))
+        if op == "envelope.change":  # W12(a), D35-C7: change a person's envelope while running
+            return envelope_change.change(self, args)
         if op == "check":  # read-only: is this service set up right? (purser/check.py)
             from . import check
             return check.live(self)
