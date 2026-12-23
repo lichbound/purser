@@ -29,7 +29,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 >   2. **Step 65 (W13(c)):** the portal's web server and the agents' listener each move to a confined process ([D33-C7](docs/decisions.md#d33-c7)).
 >   3. **D36 slice 2 (W14):** people and agents in the portal.
 >   4. **W01:** an independent review of steps 52–64 and slices 10–13, best done before W06.
->   5. **On the VM (Matt's hands, or a session there):** a real reboot: the clock confirms itself once network time agrees. The W12(a) run [passed on 2026-12-23](Orchestrator/reports/slice-13.md#vm-results-2026-12-23).
+>   5. **On the VM (Matt's hands, or a session there):** nothing waiting: the clock [confirmed itself](gateway/reports/followup-2026-12-23-clock.md#on-a-real-vm-2026-12-23) after real reboots, and the W12(a) run [passed on 2026-12-23](Orchestrator/reports/slice-13.md#vm-results-2026-12-23).
 >   6. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
 > - **Decisions:** [D32-C4](docs/decisions.md#d32-c4): step 62's two connection behaviours confirmed. [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
 > - **Waiting on Matt:** the push to `main` and the `v0.64.0` tag.

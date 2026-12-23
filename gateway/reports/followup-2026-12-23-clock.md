@@ -70,11 +70,21 @@ One checkpoint run (`tools/checkpoint.sh gateway`) in a cloud container, Ubuntu 
 final code: **1,784 gateway tests pass**, and the four flake-prone files three times in a row. The Windows TPM round trip
 was skipped there. Bosun wasn't run: nothing it uses changed.
 
+## On a real VM (2026-12-23)
+
+Three real reboots of the setup trial's VM (Ubuntu 26.04, chrony), as reported by the session that ran them. Seconds after boot:
+
+| Commit | Network time | Result |
+| --- | --- | --- |
+| `13103fa` | on | service started at 7.5, synchronized at 13.9, confirmed at about 14.0 |
+| `13103fa` | off, turned on at 45.5 | still paused at 36.8; `no` to `clock confirm` left it paused; synchronized at 52.1 and confirmed at about the same time |
+| `dfbd5df` | on, nothing touched | confirmed at about 13.9; `check` said 22 ok |
+
 ## Limits
 
 - **`bosun golden` still asks for the `tss` group** on every Ubuntu version. It does no harm there.
 
-- **Neither way has been tried after a real reboot.** The tests change the saved boot ID and stand in for `timedatectl`.
+- **Not tried for real:** network time arriving more than 2 minutes after the start, and a machine whose clock is wrong at boot.
 - **Someone who can fake network time at a restart** could set the clock back and keep an expired grant alive for as long as
   the clock is wrong. Matt accepted this (D7-C2). Purser can't tell which time server Ubuntu believed.
 - **A machine that never gets network time** stays paused after a restart until someone runs the command, and nothing tells
