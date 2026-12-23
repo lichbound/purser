@@ -239,7 +239,8 @@ def test_a_fresh_machine_becomes_a_checked_gateway(machine):
     (docs / "plan.txt").write_text("plan")
     run.answer("A folder your agents may work with", str(machine.home))  # the whole home folder: refused
     run.answer("whole home folder", str(docs))
-    run.answer("A mail account to send from", "other")
+    run.answer("A mail account to send from", "outlook")
+    run.answer("Type icloud, gmail or other", "other")
     run.answer("SMTP server", "smtp.example.test")
     run.answer("IMAP server", "imap.example.test")
     run.answer("address to send from", "matt@example.test")
@@ -274,7 +275,7 @@ def test_a_fresh_machine_becomes_a_checked_gateway(machine):
     # Run again, it asks nothing and changes nothing.
     config = (machine.state / "service.json").read_bytes()
     code, text = machine.setup().end()
-    assert code == 0 and "Purser is set up" in text and "?" not in text
+    assert code == 0 and "Purser is set up" in text and "?" not in text and "sign in your phone" not in text
     assert (machine.state / "service.json").read_bytes() == config and machine.changes() == before
 
 
@@ -282,6 +283,8 @@ def test_where_systemd_opens_the_tpm_there_is_no_group_and_no_restart(machine):
     machine.mark("systemd-256")
     run = machine.setup()
     assert "restart" not in run.answer("Make these changes?", "yes")
+    run.until("can take a minute")  # said before the silent wait, not after it
+    run.until("$ tailscale cert")
     questions(run)  # in the same run
     assert not any("usermod" in c for c in machine.changes())
 

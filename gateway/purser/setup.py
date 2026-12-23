@@ -353,6 +353,7 @@ class Setup:
             command = cert_command(name, self.home)  # the approved command, with the name it said it would fill in
             self.approved.add(tuple(command))
             Path(command[3]).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.say("\nGetting the certificate can take a minute, with nothing shown meanwhile.")
         if self.run(command):
             return
         if change.name == "certificate":
@@ -505,6 +506,8 @@ class Setup:
 
     def phone(self, person: str) -> None:
         from .admin import AdminError, enroll_person
+        if any(d["person"] == person and d["status"] == "active" for d in self.request("view.devices")["devices"]):
+            return
         self.say("\nNow sign in your phone. It needs the Tailscale app, signed in to the same network.\n")
         while True:
             try:
@@ -548,6 +551,7 @@ class Setup:
             if not kind:
                 return
             if kind not in (*MAIL, "other"):
+                self.say("Type icloud, gmail or other, or press Enter to skip.")
                 continue
             servers = MAIL.get(kind) or {"host": self.ask("Its SMTP server (port 587)", "").strip(),
                                          "imap_host": self.ask("Its IMAP server", "").strip()}

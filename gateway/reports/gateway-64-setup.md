@@ -2,7 +2,7 @@
 
 2026-12-23. Decisions 1 to 3 of [D36](../../docs/decisions.md#d36), and with [step 63](gateway-63-private-networks.md)
 the first of its five slices. No schema change and no change for agents. No real system setting, service or
-credential was touched: the system tools in the tests are stand-ins. **It has not been run on a real machine yet.**
+credential was touched: the system tools in the tests are stand-ins. It was [run on a fresh VM](#vm-trial-2026-12-23) the same day.
 Changed the same day after a first look on a VM: [no restart on systemd 256+, a plainer list](followup-2026-12-23-clock.md#setup-from-the-first-look-on-a-real-vm).
 
 ## Why
@@ -77,13 +77,28 @@ Bosun: 419 pass, 3 fail. None points at this change, but it isn't a clean run:
 
 The WSL checkpoint on Matt's machine has not been run for these steps.
 
+## VM trial (2026-12-23)
+
+Written up from the report of the session that ran it. A clean Ubuntu 26.04.1 VM (QEMU in WSL, emulated TPM), on commit
+`2c4a91d`. **It passed: `check` said 22 ok, 0 to look at, 0 failing.**
+
+- **What it took:** three commands, one `yes`, the sudo password once, the Tailscale sign-in link, three questions, the
+  passkey and its fingerprint, and a folder. No restart, no `tss` group, no hand edit.
+- **The fingerprint check worked:** Matt mistyped its last group at first, and it was refused until it was right.
+- **After a real restart** Purser and the portal came back by themselves. `purser-admin clock confirm` stayed paused on
+  `no` and cleared on `yes`. Network time agreed between 7 and 14 seconds after boot, about 6 seconds after Purser
+  started, so confirming by itself ([D7-C2](../../docs/decisions.md#d7-c2), built after `2c4a91d`) has to keep looking, as it does.
+- **What it doesn't show:** how someone new would find it, since the session answering the prompts knew the code and Matt
+  did the phone and Tailscale steps. MagicDNS and HTTPS Certificates were already on, no agent was connected, and no mail
+  account was added.
+
+Fixed from it: a finished setup no longer says to sign in a phone; it says that the certificate can take a minute (it was
+silent for 38 seconds); a mail answer it doesn't know gets a reason. Left as it is: `apt`'s own output between setup's lines.
+
 ## Limits and choices to look at
 
-- **Not yet run for real:** `sudo`, `apt`, Tailscale, systemd and the TPM were stand-ins. A fresh Ubuntu VM is the
-  next proof.
-- **The restart.** Joining the `tss` group needs one, so a first setup has two parts on most machines. On systemd 256
-  and later the group may not be needed at all, because systemd's own service opens the TPM. That needs a check on the
-  VM.
+- **Run for real only on Ubuntu 26.04,** once, with an emulated TPM.
+- **The restart** is needed only before systemd 256 (Ubuntu 24.04), for the `tss` group.
 - **24.04's AppArmor step is untested on a real 24.04 kernel** that has the limit. If the sandbox still doesn't start,
   setup says so and stops.
 - **Gmail's servers are filled in but untried.** iCloud's are the ones used before.
