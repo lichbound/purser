@@ -205,6 +205,15 @@ def test_recovery_warning_survives_dead_grant_and_all_poll_calls_are_read_only()
     assert monitor.status()["stale"] and "RECOVERY WAITING" in monitor.status()["message"]
 
 
+def test_saved_roots_stay_when_the_gateway_refuses_to_list_them():
+    gateway = person.Gateway.__new__(person.Gateway)
+    gateway.state = {"handles": [{"handle": "saved"}]}
+    gateway.call = lambda op, handle=None, **args: {"ok": False, "error": {"code": "denied", "reason": "x"}}
+    assert gateway.refresh_handles() == [{"handle": "saved"}] and gateway.handle == "saved"
+    gateway.call = lambda op, handle=None, **args: {"ok": True, "result": {"grants": []}}
+    assert gateway.refresh_handles() == [] == gateway.state["handles"]
+
+
 def test_browser_warning_is_outside_review_text_and_uses_its_own_timer():
     page = person.PAGE
     assert page.index('id="notice"') < page.index('id="view"')

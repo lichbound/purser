@@ -275,11 +275,12 @@ class Gateway:
                         raise
 
     def refresh_handles(self) -> list:
-        """A device confirmed after pairing (D33-C1) got no handles then: ask for them now."""
-        if not self.state.get("handles"):
-            r = self.call("root.mine")
-            self.state["handles"] = r.get("result", {}).get("grants", []) if r.get("ok") else []
-        return self.state["handles"]
+        """This person's live roots now. The ones saved at pairing go stale: roots are approved, expire
+        and are revoked afterwards. If the gateway refuses to say, the last known ones stay."""
+        r = self.call("root.mine")
+        if r.get("ok"):
+            self.state["handles"] = r["result"]["grants"]
+        return self.state.setdefault("handles", [])
 
     @property
     def handle(self) -> str:
@@ -853,6 +854,22 @@ class Device:
         except Exception:
             return {"pending": None, "recoveries": devices.get("recoveries", [])}
 
+    def effect_approvals(self) -> list:
+        """Every effect waiting under any of this person's live roots; notes which root each is under."""
+        pending, under = [], {}
+        for handle in self.gateway.refresh_handles():
+            r = self.gateway.call("approval.pending", handle["handle"])
+            found = r.get("result", {}).get("pending", [])
+            under.update({p["approval"]: handle["handle"] for p in found})
+            pending.extend(found)
+        self.approval_handles = under
+        return pending
+
+    def approval_handle(self, approval: str) -> str:
+        if approval not in self.approval_handles:
+            self.effect_approvals()
+        return self.approval_handles.get(approval) or self.gateway.handle
+
     # Pages ask for these.
     def get(self, path, q):
         if path == "/notices":
@@ -864,13 +881,7 @@ class Device:
         if path == "/info":
             return 200, {"person": self.state.get("person", "you")}
         if path == "/pending":
-            handles = self.gateway.refresh_handles()
-            pending = []
-            for handle in handles:
-                r = self.gateway.call("approval.pending", handle["handle"])
-                found = r.get("result", {}).get("pending", [])
-                self.approval_handles.update({p["approval"]: handle["handle"] for p in found})
-                pending.extend(found)
+            pending = self.effect_approvals()
             hello = self.gateway.call("hello")
             if "root_requests" in hello.get("result", {}).get("features", []):
                 roots = self.gateway.call("root.pending")
@@ -898,7 +909,7 @@ class Device:
                 self.shown.pop(q["id"], None)
             root = q["id"].startswith("root-")
             account = q["id"].startswith("account-")
-            handle = None if root or account else self.approval_handles.get(q["id"]) or self.gateway.handle
+            handle = None if root or account else self.approval_handle(q["id"])
             r = (self.gateway.call("account.show", request=q["id"]) if account else
                  self.gateway.call("root.show", request=q["id"]) if root else
                  self.gateway.call("approval.show", handle, approval=q["id"]))

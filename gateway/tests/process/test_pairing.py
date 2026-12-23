@@ -114,6 +114,34 @@ def test_a_paired_device_approves_with_its_passkey(gateway):
     assert device.get("/pending", {})[1]["pending"] == []
 
 
+def test_a_device_paired_earlier_finds_work_under_a_newer_root(gateway):
+    # Its saved state names only the root that was live at pairing (W12(e)).
+    s, passkey = gateway, SoftPasskey()
+    device = paired_device(s, passkey)
+    newer = s.lab.issue_root("matt", ops={"send", "derive"}, objects=set(), recipients={BOSS, ACCT},
+                             expires_in=3600, pools={"policy:newer": 5})
+    assert [h["handle"] for h in device.state["handles"]] == [s.matt]
+    agent = ok(device.gateway.call("handle.derive", newer, **{"for": "worker"}, ops=["send"],
+                                   recipients=[ACCT], expires_in=600))["handle"]
+
+    def ask(subject):
+        f = s.p["worker"].frame("approval.request", agent)
+        f["args"] = {"op": "mail.send", "args": {"to": [BOSS], "subject": subject, "body": "x"}}
+        return ok(s.p["worker"].send_frame(f))["approval"]
+
+    first = ask("listed")
+    assert [p["approval"] for p in device.get("/pending", {})[1]["pending"]] == [first]
+    assert decide_on_device(device, passkey, first)["ok"]
+    second = ask("opened without the list")
+    assert decide_on_device(device, passkey, second)["ok"]
+    # The root from pairing ends: the device drops it, and still decides under the newer one.
+    ok(device.gateway.call("handle.revoke", s.matt))
+    third = ask("after the first root ended")
+    assert [p["approval"] for p in device.get("/pending", {})[1]["pending"]] == [third]
+    assert [h["handle"] for h in device.state["handles"]] == [newer] and device.gateway.handle == newer
+    assert decide_on_device(device, passkey, third)["ok"]
+
+
 def test_a_decline_is_signed_too(gateway):
     s, passkey = gateway, SoftPasskey()
     device = paired_device(s, passkey)

@@ -27,6 +27,7 @@ import json
 import os
 import platform as platform_mod
 import pwd
+import shlex
 import shutil
 import socket
 import subprocess
@@ -469,7 +470,8 @@ def next_steps(config: dict, answers: dict, state: Path) -> list[str]:
              f"purser-admin{flag} pair open {person}   then pair your first device: gateway/device/README.md"]
     mail = answers.get("mail_import")
     if mail:
-        steps.append(f"purser-admin{flag} account import-mail {mail['file']} --owner {mail['owner']}   "
+        steps.append(f"purser-admin{flag} account import-mail --owner {mail['owner']} "
+                     f"--from {shlex.quote(mail['file'])}   "
                      "then approve it on your device")
     steps.append(f"purser-admin{flag} check")
     return steps

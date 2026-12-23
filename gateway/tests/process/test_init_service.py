@@ -8,6 +8,7 @@ files) and through the started service's own `status` and `check`.
 
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -88,15 +89,29 @@ def test_init_writes_a_config_the_service_starts_in_signed_mode(tmp_path):
         s.stop()
 
 
-def test_init_asks_and_writes_what_the_answers_file_would(tmp_path):
+# What init finds is pinned, so each test means the same on a machine with a TPM and one without (W12(b)).
+PIN_TPM = textwrap.dedent("""
+    from dataclasses import replace
+    from purser import init
+    probe = init.probe
+    init.probe = lambda *a, **kw: replace(probe(*a, **kw), linux_tpm={tpm!r}, tpm2_stack={stack!r})
+""")
+
+
+@pytest.mark.parametrize("tpm, stack, chooses_file, shown", [
+    ("absent", None, "yes", "only the lab file backend"),
+    ("openable", True, "file", "the linux-tpm backend"),
+], ids=["no-tpm", "usable-tpm"])
+def test_init_asks_and_writes_what_the_answers_file_would(tmp_path, tpm, stack, chooses_file, shown):
     state = tmp_path / "service"
-    replies = ["yes", "no", "0", "derive,read,send", "1", "2", "matt", "matt@example.test", "", "none", ""]
-    code, result, out = run_init(tmp_path, state, "--platform", "linux", stdin="\n".join(replies) + "\n")
+    replies = [chooses_file, "no", "0", "derive,read,send", "1", "2", "matt", "matt@example.test", "", "none", ""]
+    code, result, out = run_init(tmp_path, state, "--platform", "linux", stdin="\n".join(replies) + "\n",
+                                 prelude=PIN_TPM.format(tpm=tpm, stack=stack))
     assert code == 0, out.stderr
     config = json.loads((state / "service.json").read_text())
     assert config == {"locker": "file", "remote_host": "127.0.0.1", "remote_port": 0,
                       "root_request_caps": {**CAPS, "max_seconds": 86400}}
-    assert "only the lab file backend" in out.stderr  # the prerequisites were shown before any question
+    assert shown in out.stderr  # the prerequisites were shown before any question
 
 
 def test_a_tpm_locker_on_plain_linux_is_refused(tmp_path):
@@ -162,7 +177,7 @@ AUDIT = textwrap.dedent("""
 
 @pytest.mark.parametrize("vulns", [(), ("init_reads_secret_files",)])
 def test_the_mail_configuration_is_checked_without_being_opened(tmp_path, vulns):
-    mail = tmp_path / "icloud.json"
+    mail = tmp_path / "my mail.json"  # a space: the printed command must quote it
     mail.write_text('{"password": "synthetic-init54"}')
     mail.chmod(0o600)
     state = tmp_path / "service"
@@ -175,7 +190,13 @@ def test_the_mail_configuration_is_checked_without_being_opened(tmp_path, vulns)
         assert opened
     else:
         assert not opened and code == 0
-        assert any(f"account import-mail {mail} --owner matt" in n for n in result["next"])
+        # The printed command is one the CLI takes: with no service running, it fails only at the socket.
+        [step] = [n for n in result["next"] if "import-mail" in n]
+        command = shlex.split(step.split("   ")[0])
+        assert command[0] == "purser-admin" and command[-4:] == ["--owner", "matt", "--from", str(mail)]
+        tried = subprocess.run([sys.executable, "-m", "purser.admin", *command[1:]], cwd=GATEWAY,
+                               capture_output=True, text=True, timeout=60)
+        assert tried.returncode == 1 and "usage:" not in tried.stderr, tried.stderr
 
 
 def test_a_mail_configuration_others_can_read_stops_init(tmp_path):

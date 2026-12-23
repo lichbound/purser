@@ -31,8 +31,10 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -186,6 +188,22 @@ class Golden:
         if problems:
             raise Stop("Before the install: " + "; ".join(problems) + ".", commands)
         self.save("preflight", portal=portal)
+
+    def mail_file(self):
+        """Before the real run changes anything: Purser refuses a mail configuration others can read, and
+        `mail` revokes the hermetic account first. Looks at the file's mode and owner; never opens it."""
+        path, name = self.mail_config, shlex.quote(str(self.mail_config))
+        try:
+            found = path.stat()
+        except OSError:
+            raise Stop(f"The mail configuration {path} isn't there, or this user can't look at it.") from None
+        if not stat.S_ISREG(found.st_mode):
+            raise Stop(f"The mail configuration {path} isn't a regular file.")
+        if found.st_uid != os.getuid():
+            raise Stop(f"The mail configuration {path} belongs to another user.", [f"ls -l {name}"])
+        if found.st_mode & 0o077:
+            raise Stop(f"Other users can open the mail configuration {path}, so Purser would refuse it.",
+                       [f"chmod 600 {name}"])
 
     def sink(self):
         """The hermetic mailbox, as a user service, so it outlives this command."""
@@ -518,6 +536,8 @@ class Golden:
     def go(self):
         if self.real and "hermetic:evidence" not in self.progress["done"]:
             raise Stop("Run the hermetic golden path first (without --real); the real run uses the same install.")
+        if self.real and not self.done("mail"):  # not in preflight: the hermetic run already did that stage
+            self.mail_file()
         for name, stage in self.stages():
             if name == "install" and self.installed():
                 continue

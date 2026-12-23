@@ -240,9 +240,6 @@ def installed(tmp_path, monkeypatch):
         approvals = []
 
         def phone(seconds):  # each pause: the person approves whatever waits
-            # The helper caches its root handles from pairing; the portal lists them fresh, including
-            # the root the person approved for Bosun, whose email approval waits under it.
-            person.device.gateway.state["handles"] = []
             for request in person.pending():
                 approvals.append(request)
                 assert person.decide(request)["ok"]
@@ -409,6 +406,37 @@ def test_the_real_mail_account_replaces_the_hermetic_one(tmp_path):
     imported = next(c for c in admin.calls if c[:2] == ("account", "import-mail"))
     assert str(secret) in imported and "icloud-mail" in imported
     assert g.progress["done"]["real:mail"]["account"] == "matt/icloud-mail"
+
+
+@pytest.mark.parametrize("wrong, problem", [
+    ("group", "Other users can open"), ("others", "Other users can open"),
+    ("missing", "isn't there"), ("directory", "isn't a regular file"), ("owner", "belongs to another user")])
+def test_a_mail_config_purser_would_refuse_stops_the_real_run_first(tmp_path, monkeypatch, wrong, problem):
+    secret = tmp_path / "my mail.json"
+    if wrong == "directory":
+        secret.mkdir(mode=0o700)
+    elif wrong != "missing":
+        secret.write_text("{}")
+        secret.chmod({"group": 0o640, "others": 0o604}.get(wrong, 0o600))
+    if wrong == "owner":
+        monkeypatch.setattr(golden.os, "getuid", lambda: secret.stat().st_uid + 1)
+    said = []
+    g = path(tmp_path, Runner(), real=True, mail_config=secret, say=said.append)
+    g.admin = Admin()
+    # As after the hermetic run, which already did the preflight stage.
+    g.progress["done"].update(preflight={"portal": None}, install={}, **{"hermetic:evidence": {}})
+    with pytest.raises(golden.Stop, match=problem) as stop:
+        g.go()
+    assert g.admin.calls == [] and said == []  # the hermetic mail account is still there
+    if wrong in ("group", "others"):
+        assert stop.value.commands == [f"chmod 600 '{secret}'"]
+
+
+def test_a_private_mail_config_is_never_opened(tmp_path):
+    secret = tmp_path / "icloud.json"
+    secret.write_text("{}")
+    secret.chmod(0o000)  # opening it would fail; looking at its mode doesn't
+    path(tmp_path, Runner(), real=True, mail_config=secret).mail_file()
 
 
 def test_an_invitation_for_another_gateway_is_refused(tmp_path):
