@@ -33,6 +33,7 @@ def bwrap_argv(
     fds: Mapping[str, int],
     ro_binds: Sequence[tuple[Path, str]] = (),
     env: Mapping[str, str] | None = None,
+    options: Sequence[str] = (),
 ) -> list[str]:
     argv = [
         bwrap_path(),
@@ -56,7 +57,7 @@ def bwrap_argv(
         argv += ["--setenv", name, value]
     for src, dest in ro_binds:
         argv += ["--ro-bind", str(src), dest]
-    return argv + ["--", *command]
+    return argv + [*options, "--", *command]
 
 
 def spawn_confined(
@@ -65,12 +66,17 @@ def spawn_confined(
     channels: Sequence[str] = (FD_ENV,),
     stderr: io.IOBase | int | None = subprocess.DEVNULL,
     env: Mapping[str, str] | None = None,
+    inherit: Mapping[str, socket.socket] | None = None,
+    options: Sequence[str] = (),
 ) -> tuple[subprocess.Popen, dict[str, socket.socket]]:
     """Start `command` in the sandbox with one socket per channel.
 
     Returns the process and our end of each channel, keyed by its
     environment variable name. stdout is discarded; stderr defaults to
-    discarded too, so the sandbox holds no readable host file.
+    discarded too, so the sandbox holds no readable host file. `inherit`
+    names sockets of ours it gets as well: a listener already bound, which
+    still takes connections from inside, where there is no network.
+    `options` are further bwrap options, for tests' vulnerable builds.
     """
     ours: dict[str, socket.socket] = {}
     theirs: dict[str, socket.socket] = {}
@@ -78,8 +84,9 @@ def spawn_confined(
         for channel in channels:
             ours[channel], theirs[channel] = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         fds = {channel: sock.fileno() for channel, sock in theirs.items()}
+        fds |= {name: sock.fileno() for name, sock in (inherit or {}).items()}
         proc = subprocess.Popen(
-            bwrap_argv(command, fds, ro_binds, env),
+            bwrap_argv(command, fds, ro_binds, env, options),
             pass_fds=tuple(fds.values()),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

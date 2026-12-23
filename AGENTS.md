@@ -48,6 +48,9 @@ gateway/
     display.py       the exact text a person approves
     remote.py        signed messages: remote requests, approvals, person actions
     webauthn.py      passkey assertion checks
+    portal.py        the portal's sessions, views and decisions
+    fronts.py        starts the two sandboxed listeners and checks all they send
+    portal_web.py, agent_front.py, in_sandbox.py   what runs in those sandboxes; imports no gateway code
     store.py, filestore.py, journal.py, receiver.py, wire.py, sandbox.py
   harness/         the lab: starts the broker process, sandboxed puppets, receiver, observer,
                    test web service. Never imports broker code

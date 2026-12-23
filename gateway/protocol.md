@@ -381,6 +381,24 @@ link-local or in Tailscale's `100.64.0.0/10`, before any TLS handshake or connec
 or up to 32 more networks (`"198.18.0.0/15"`), none wider than /8 (IPv4) or /16 (IPv6). They are counted in status
 `refused_sources` and not journaled.
 
+<a id="listeners"></a>**The listeners' sandboxes (D33-C6, D33-C7, step 65).** In a service, the agent listener and the portal's web server are
+separate processes, each in Bubblewrap with no network, given the bound port and one channel. Nothing changes on the
+wire. `status` gains `"listeners": {"agents": {"running", "restarts", "reason"}, "portal"?: {...}}`: `reason` is null
+while it runs, else why it doesn't. One that can't start leaves its port unanswered and fails `check`; it is tried
+again after 1 s, then at doubling waits up to 30 s. The channels carry the frames above. The gateway sends each its
+`cert`, `key` and `networks` first and takes `{"ready": {"namespaces", "root"}}`, then only:
+
+- **From both:** `{"refused_sources": N}`, a count that only rises.
+- **From the portal's web server:** `{"id", "op", "token", "item", "body"}`, all of them: `id` a number that only
+  rises, `op` one of the portal's paths, `token` the bearer token or `""` (at most 256 characters), `item` a view's
+  `?id=` or `""` (256), `body` the request's body as text (8 KiB). At most 64 in progress. Answered by
+  `{"id", "status", "body"}`. A renewed certificate is sent as `{"cert", "key"}`.
+- **From the agents' listener:** `{"open": true}` for a new connection. Answered by the same with a descriptor, the other
+  end of a socket the gateway serves as that connection, or by `{"open": false}` when every place is taken.
+
+Anything else ends that sandbox. Vulnerable controls (tests only): `front_unconfined`, `front_host_network`,
+`front_falls_back`, `portal_channel_any_op`, `agent_front_names_peer`.
+
 The service's `status` adds `limits`, `refused_connections`, `refused_sources` and `dropped_unsigned`. Local control-channel
 peers in a lab are not counted against connection limits.
 
@@ -988,7 +1006,7 @@ Pane vulnerable controls (tests only): `pane_no_token`, `pane_any_host`,
 the portal's names its host, expiry: warning within 30 and 14 days), signed or interim mode, lab push
 settings on a TPM service, the schema, the clock, the Locker, held effects, people without an active
 device, missing envelopes, unowned documents in signed mode, mapped directories that are gone, account
-health from the last check, the portal listener and notices. It never reads a credential, key, token or
+health from the last check, the agents' listener and the portal listener (each running in its sandbox) and notices. It never reads a credential, key, token or
 document. `purser-admin check [--json]` asks the service, or without one reads the state directory as it
 is (settings, file modes, certificates, the schema opened read-only, people and mounts), with the
 service's own checks marked skipped. It exits 1 if anything fails.
@@ -1115,7 +1133,7 @@ writes `purser-cert.service` (`Type=oneshot`, `ExecStart=/usr/bin/tailscale cert
 `[A-Za-z0-9._/@+-]` without `..`, HOST a dotted name, or nothing is written (exit 1).
 
 **Beside the portal (D33-C4, step 51)**, operator-socket operations:
-- `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
+- `view.portal` gives `{"portal": null}` without a portal, else `{"portal": {"origin", "port", "listener": {"running", "restarts", "reason"}, "sessions": [{"person", "device", "signed_in_for", "idle"}], "push": {"available", "sent", "failed", "dropped", "subscriptions": [{"device", "person", "host"}]}}}`. Never a session token or its hash, and never a push endpoint beyond its host.
 - `view.devices` gives `{"devices": [{"device", "person", "kind", "status", "added_by", "where"}]}`: every person's devices; `status` is `active`, `pending`, `expired` (pending past its time), `discarded`, `retired` or `revoked`; `where` is `portal` or `helper`. Never a key or a credential ID.
 - `portal.signout {"person"?}` gives `{"signed_out": n}` and journals `{"kind": "operator", "action": "portal.signout", "person", "ended"}`. Without a portal it fails.
 
@@ -1136,7 +1154,7 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
   and an optional port, with no path, query, user or trailing slash; otherwise the service
   refuses to start. `listen` defaults to `0.0.0.0` and `port` to the origin's port (443 if
   none); `port` 0 picks a free port. The relying party ID is the origin's host name. TLS 1.3
-  only. The certificate and key are reread when either file changes, so a renewed
+  only. The certificate and key are reread within about a second of either file changing, so a renewed
   `tailscale cert` needs no restart; a half-written renewal keeps the last good pair.
 - **Host and Origin:** every request's `Host` must equal the origin's host and port exactly
   (`403` otherwise). Every `POST` needs `Origin` equal to the configured origin and

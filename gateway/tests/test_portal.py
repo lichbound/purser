@@ -355,6 +355,14 @@ def test_unknown_vulnerability_is_refused(cert):
         Portal(o.broker, config, ["portal_typo"])
 
 
+def test_the_gateway_takes_no_ones_word_for_who_is_asking(make):
+    """Were a name to get past the channel's own check (tests/test_fronts.py), it would still count for nothing."""
+    h = make()
+    tab = h.signed_in()
+    assert h.portal.answer("/api/me", "", "", "", person="person")[0] == 401
+    assert h.portal.answer("/api/me", tab.token, "", "", person="person2")[1]["person"] == "person"
+
+
 @pytest.mark.parametrize("origin", [
     "http://portal.test", "https://portal.test/path", "https://192.168.1.2:8755", "https://Portal.test",
     "https://portal.test/", "https://u@portal.test", 7,
@@ -362,6 +370,30 @@ def test_unknown_vulnerability_is_refused(cert):
 def test_the_origin_must_be_an_https_name(origin):
     with pytest.raises(portal_mod.ConfigError):
         portal_mod.settings({"origin": origin, "cert": "c", "key": "k"})
+
+
+def test_a_certificate_read_while_it_is_being_renewed_isnt_used(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    cert_path, key_path = make_cert(tmp_path)
+    config = portal_mod.settings({"origin": ORIGIN, "cert": str(cert_path), "key": str(key_path),
+                                  "listen": "127.0.0.1", "port": 0})
+    p = Portal(Office().broker, config)
+    first = p.certificate()
+    os.utime(cert_path, (1, 1))
+    read = Path.read_text
+
+    def renewed_meanwhile(path, *a):
+        text = read(path, *a)
+        os.utime(key_path, ns=(1, key_path.stat().st_mtime_ns + 1))
+        return text
+    monkeypatch.setattr(Path, "read_text", renewed_meanwhile)
+    assert p.certificate() == first  # what was read may be halves of two
+    monkeypatch.undo()
+    assert p.certificate()[0] != first[0]
+    key_path.write_text("half")
+    assert p.certificate()[0][0] == 10**9  # and a bad file changes nothing
+    p.front.listener.close()
 
 
 def test_a_renewed_certificate_is_picked_up(tmp_path):
@@ -383,7 +415,14 @@ def test_a_renewed_certificate_is_picked_up(tmp_path):
         later = time.time() + 5
         for path in (cert_path, key_path):
             os.utime(path, (later, later))
-        assert Browser(p.port, new_cert).get("/").status == 200  # verified against the renewal
+        deadline = time.monotonic() + 10
+        while True:  # handed to the running web server within a second or so
+            try:
+                assert Browser(p.port, new_cert).get("/").status == 200  # verified against the renewal
+                break
+            except ssl.SSLError:
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
         with pytest.raises(ssl.SSLError):
             Browser(p.port, first).get("/")
     finally:

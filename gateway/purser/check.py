@@ -21,7 +21,7 @@ import stat
 import time
 from pathlib import Path
 
-from . import migrations
+from . import fronts, migrations
 
 CERT_SOON_DAYS = {"gateway": 30, "portal": 14}  # warn when a certificate ends sooner
 
@@ -238,9 +238,18 @@ def live(service) -> dict:
     items.append(_item("account health", "warn" if failing else "ok",
                        f"failing: {', '.join(failing)}" if failing else
                        (f"{len(tools)} accounts reachable" if service.health["checked"] else "not checked yet")))
+    where = {"agents": ("agents' listener", service.status()["remote"])}
+    if service.portal is not None:
+        where["portal"] = ("portal listener", f"{service.settings['portal']['origin']} on port {service.portal.port}")
+    for name, front in service.fronts.items():
+        front.wait_tried(fronts.READY_SECONDS)  # just started: give it the moment it takes
+        now = front.status()
+        restarts = f", restarted {now['restarts']} time{'s' * (now['restarts'] != 1)}" if now["restarts"] else ""
+        items.append(_item(where[name][0], "ok" if now["running"] else "fail",
+                           f"{where[name][1]}, in its own sandbox{restarts}" if now["running"] else
+                           f"off, so nothing answers at {where[name][1]}: {now['reason']}. Trying again by itself"))
     if service.portal is not None:
         n = service.notifier
-        items.append(_item("portal listener", "ok", f"{service.settings['portal']['origin']} on port {service.portal.port}"))
         items.append(_item("notices", "ok" if n.available else "warn",
                            f"sent {n.stats['sent']}, failed {n.stats['failed']}" if n.available
                            else "unavailable: the Locker can't provide the signing key"))

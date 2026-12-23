@@ -11,7 +11,8 @@ and survives restarts:
   operator socket. The directory is owner-only.
 - **The real clock** always. Remote agents connect over TLS 1.3 with
   signed sessions, on `remote_host:remote_port` (LAN, 0.0.0.0:8753 by
-  default, clear of the lab's 8742-8745). Local agents connect the same
+  default, clear of the lab's 8742-8745), through a listener in a sandbox
+  of its own (D33-C7, `purser/fronts.py`). Local agents connect the same
   way; no one hands the gateway a socket and a name.
 - **The operator socket** (`STATE/operator.sock`, owner-only, and only
   this user's processes, checked by the kernel's peer credentials) takes
@@ -21,7 +22,7 @@ and survives restarts:
   journaled. `purser.admin` is its command-line client.
 - **The portal** (D33, `purser/portal.py`), when `service.json` has a `portal`
   entry: a person's own view over HTTPS at a real host name, signed in with a
-  passkey bound to that origin.
+  passkey bound to that origin. Its web server is in another sandbox (D33-C6).
 - **One instance per state directory**, by an exclusive lock.
 - **Stops cleanly** on SIGTERM or SIGINT (systemd's stop). In-flight
   effects settle as usual; anything a stop interrupts is resolved by
@@ -56,7 +57,7 @@ from . import portal as portal_mod
 from . import push as push_mod
 from . import operator_views as views
 from . import snapshot as snapshot_mod
-from . import envelope_change, networks
+from . import envelope_change, fronts, networks
 from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
 from .broker_server import FIRST_LINK_SECONDS, BrokerServer, STATE_OPS
 from .clock import network_time
@@ -166,22 +167,24 @@ class Service:
         self.vulns = set(vulns)
         broker_vulns = [v for v in vulns
                         if v not in SERVICE_VULNERABILITIES | portal_mod.VULNERABILITIES | push_mod.VULNERABILITIES
+                        | fronts.VULNERABILITIES
                         | snapshot_mod.VULNERABILITIES]
         cert, key = make_certificate(state / "tls")
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.minimum_version = ssl.TLSVersion.TLSv1_3
-        tls.load_cert_chain(cert, key)
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)  # fail now, plainly, on a bad one
         self.fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
         smtp_path = Path(settings["smtp_config"]).expanduser() if settings["smtp_config"] else None
         smtp = load_config(smtp_path) if smtp_path and smtp_path.exists() else None
         backend = (FileBackend(state, vulns) if settings["locker"] == "file" else
                    LinuxTpmBackend(vulns=vulns) if settings["locker"] == "linux-tpm" else TpmBackend(state))
-        added = networks.extra(settings.get("networks"))
-        source_allowed = None if "any_network" in self.vulns else (lambda address: networks.allowed(address, added))
-        self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
-                                   settings["remote_host"], int(settings["remote_port"]),
-                                   self.fingerprint, True, float(settings["http_timeout"]),
-                                   FEATURES, smtp, locker_backend=backend, source_allowed=source_allowed)
+        added = None if "any_network" in self.vulns else settings.get("networks") or []
+        listener = socket.create_server((settings["remote_host"], int(settings["remote_port"])), backlog=64)
+        self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True,
+                                   certificate_sha256=self.fingerprint, real_clock=True,
+                                   http_timeout=float(settings["http_timeout"]),
+                                   advertise=FEATURES, smtp=smtp, locker_backend=backend, listener=listener)
+        front_vulns = [v for v in vulns if v in fronts.VULNERABILITIES]
+        self.agents = fronts.AgentFront(listener, cert.read_text(), key.read_text(), added, self.server.connect,
+                                        front_vulns)
         self.server.effect_seconds["mail.send"] = MAIL_EFFECT_SECONDS
         b = self.server.broker
         b.root_requests.caps = root_limits(settings.get("root_request_caps"))
@@ -206,7 +209,8 @@ class Service:
                          "error": None}
         self.health = {"every": float(settings["health_seconds"]), "checked": None, "tools": {}}
         self.operator = self._open_operator_socket()
-        self.portal = (portal_mod.Portal(b, settings["portal"], [v for v in vulns if v in portal_mod.VULNERABILITIES],
+        portal_vulns = [v for v in vulns if v in portal_mod.VULNERABILITIES | fronts.VULNERABILITIES]
+        self.portal = (portal_mod.Portal(b, settings["portal"], portal_vulns,
                                          pairing=lambda code: self.server.take_pairing(code, portal=True),
                                          open_pairing=lambda person, authority: self.server._open_pairing(
                                              person, authority, ENROLL_SECONDS),
@@ -214,8 +218,10 @@ class Service:
                                              "host": settings["remote_host"],
                                              "port": self.server.listener.getsockname()[1],
                                              "certificate_sha256": self.fingerprint},
-                                         source_allowed=source_allowed)
+                                         networks=added, operate=self.operate)
                        if settings.get("portal") else None)
+        # The two that face the network, each in its own sandbox (D33-C6, D33-C7).
+        self.fronts = {"agents": self.agents, **({"portal": self.portal.front} if self.portal else {})}
         self.notifier = None
         if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)
             self.server.portal_origin = settings["portal"]["origin"]
@@ -415,7 +421,8 @@ class Service:
                 "journal_entries": len(self.server.journal), **self._counts(),
                 "limits": dict(self.server.broker.limits),
                 "refused_connections": self.server.refused_connections,
-                "refused_sources": self.server.refused_sources + (self.portal.refused_sources if self.portal else 0),
+                "refused_sources": sum(f.refused_sources for f in self.fronts.values()),
+                "listeners": {name: f.status() for name, f in self.fronts.items()},
                 "dropped_unsigned": self.server.dropped_unsigned,
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
@@ -443,7 +450,7 @@ class Service:
                           **({"endpoint": endpoint} if "pane_shows_push_endpoints" in self.vulns else {})}
                          for did, peer, endpoint, _ in rows]
         return {"portal": {"origin": self.settings["portal"]["origin"], "port": self.portal.port,
-                           "sessions": sessions,
+                           "listener": self.portal.front.status(), "sessions": sessions,
                            "push": {"available": self.notifier.available, **self.notifier.stats,
                                     "subscriptions": subscriptions}}}
 
@@ -639,11 +646,15 @@ class Service:
             print(f"purser service: migrated state from schema {schema['from']} to {schema['to']} "
                   f"({', '.join(m['what'] for m in schema['applied'])}); copy saved at {schema['backup']}",
                   flush=True)
+        self.agents.start()
         if self.portal:
             self.portal.start()
             self.notifier.start(self.settings["portal"]["push_interval"])
             print(f"purser service: portal {self.settings['portal']['origin']} on port {self.portal.port}",
                   flush=True)
+        for front in self.fronts.values():  # usually well under a second; one that failed goes on trying
+            while not (self.signalled or front.wait_tried(0.1)):
+                pass
         print(f"purser service: state {self.state}; remote {self.status()['remote']}; "
               f"certificate {self.fingerprint}", flush=True)
         self.start_background()  # settling and health checks, from the first moment
@@ -656,6 +667,7 @@ class Service:
         if self.portal:
             self.notifier.stop()
             self.portal.stop()
+        self.agents.stop()
         try:
             self.operator.close()
             (self.state / "operator.sock").unlink(missing_ok=True)

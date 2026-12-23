@@ -301,11 +301,16 @@ async function renderAgents() {
 async function renderStatus() {
   const s = await get("/api/status");
   const chip = (label, value, tone) => h("span", { class: "chip" }, `${label} `, h("b", { class: tone || "" }, value));
+  const listeners = Object.entries(s.listeners || {});
+  const off = listeners.filter(([, l]) => !l.running).map(([name]) => name);
+  const restarts = listeners.reduce((n, [, l]) => n + l.restarts, 0);
   document.getElementById("status").replaceChildren(
     chip("up", ago(s.uptime)), chip("clock", s.clock.certain ? "certain" : "uncertain", s.clock.certain ? "ok" : "warn"),
     chip("mail", s.mail), chip("grants", s.grants), chip("held", s.effects_held, s.effects_held ? "held" : ""),
     chip("root authority", s.root_authority?.mode || "interim", s.root_authority?.mode === "signed" ? "ok" : "warn"),
     chip("locker", s.locker?.available ? s.locker.backend : (s.locker?.reason || "unavailable"), s.locker?.available ? "ok" : "bad"),
+    chip("listeners", off.length ? `${off.join(", ")} off` : restarts ? `on, ${restarts} restart${restarts === 1 ? "" : "s"}` : "on",
+      off.length ? "bad" : restarts ? "warn" : "ok"),
     chip("pending approvals", s.approvals_pending, s.approvals_pending ? "warn" : ""),
     chip("pin", s.certificate_sha256.slice(0, 12) + "…"));
   document.getElementById("foot").textContent =
@@ -359,6 +364,8 @@ async function renderPortal() {
   panel.replaceChildren(
     h("h2", {}, "Portal"),
     h("p", {}, "People sign in at ", link, " with their own passkeys. Operator controls are only here, never there."),
+    portal.listener.running ? "" : h("p", { class: "empty" },
+      `Its web server is off, so nothing answers there. Trying again by itself. ${portal.listener.reason}`),
     h("h2", {}, `Signed in (${portal.sessions.length})`),
     portal.sessions.length ? table(["Person", "Device", "Signed in for", "Idle", ""], portal.sessions.map((s) => [
       s.person, h("span", { class: "mono" }, s.device), ago(s.signed_in_for), ago(s.idle),

@@ -20,6 +20,9 @@ It was rehearsed on disposable state by `bosun golden --rehearse`
 5. **From a release before `v0.64.0`:** the gateway will take connections only from private networks and
    Tailscale. If an agent or phone reaches it from any other address, put that network in `networks` in
    `service.json` right after the upgrade, and restart ([step 63](../reports/gateway-63-private-networks.md)).
+6. **From a release before `v0.65.0`:** the gateway needs Bubblewrap to take connections at all. Check that
+   `bwrap --unshare-all --ro-bind / / true; echo $?` prints 0. If it doesn't, the upgrade finds a listener off and
+   puts the old release back ([step 65](../reports/gateway-65-confined-listeners.md)).
 
 ## Upgrade
 

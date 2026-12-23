@@ -307,9 +307,8 @@ class BrokerServer:
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
                  certificate_sha256: str | None = None, real_clock: bool = False,
                  http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES,
-                 smtp: dict | None = None, locker_backend=None, source_allowed=None):
+                 smtp: dict | None = None, locker_backend=None, listener: socket.socket | None = None):
         self.control = control
-        self.source_allowed = source_allowed  # address -> bool; None: any (the lab)
         self._control_send = threading.Lock()
         # Real mail goes to a mail server; otherwise to the lab's test receiver process.
         deadlines = "no_effect_deadline" not in vulns
@@ -342,7 +341,6 @@ class BrokerServer:
         self._peers_lock = threading.Lock()
         # Counted rather than journaled: an unauthenticated caller can't grow the journal.
         self.refused_connections = 0  # over the total limit (D32-C1)
-        self.refused_sources = 0  # not from a private network (D36(8))
         self.dropped_unsigned = 0  # past the sign-in deadline, or making room for a newer connection
         self.armed: dict[str, int] = {}
         self.pauses: list[threading.Event] = []
@@ -356,15 +354,18 @@ class BrokerServer:
         self.pairing: dict | None = None  # one open pairing window at a time
         self.portal_origin: str | None = None  # set by the service when it runs a portal (D33)
         self._pairing_lock = threading.Lock()
-        self.listener = None
+        # The service passes its bound port, which only `agent_front.py` takes connections from
+        # (D33-C7). Without one, `remote` makes the lab's own listener, accepted in this process.
+        self.listener = listener
         if real_clock:
             threading.Thread(target=self._clock_heartbeat, daemon=True).start()
-        if remote:
+        if remote and listener is None:
             self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.listener.bind((remote_host, remote_port))
             self.listener.listen(64)
             threading.Thread(target=self._accept_loop, daemon=True).start()
+        if remote:
             if "unsigned_forever" not in self.broker.vulns:
                 threading.Thread(target=self._sweep_unsigned, daemon=True).start()
 
@@ -593,19 +594,34 @@ class BrokerServer:
     def _accept_loop(self) -> None:
         while self.running:
             try:
-                conn, source = self.listener.accept()
+                conn, _ = self.listener.accept()
             except OSError:
                 return
-            if self.source_allowed is not None and not self.source_allowed(source[0]):
-                self.refused_sources += 1
-                conn.close()  # before any handshake, and before it can take a slot
-                continue
-            peer, drop = self._admit(conn)
-            if drop is not None:
-                self._close(drop)
-            if peer is not None:
-                # The TLS handshake happens on its own thread, so a slow client can't hold up accepts.
-                threading.Thread(target=self._open_remote_connection, args=(peer,), daemon=True).start()
+            self._take(conn)
+
+    def _take(self, conn: socket.socket) -> bool:
+        """Serve a new remote connection, or refuse it."""
+        peer, drop = self._admit(conn)
+        if drop is not None:
+            self._close(drop)
+        if peer is not None:
+            # The lab's TLS handshake happens on its own thread, so a slow client can't hold up accepts.
+            threading.Thread(target=self._open_remote_connection, args=(peer,), daemon=True).start()
+        return peer is not None
+
+    def connect(self, named: str | None = None) -> socket.socket | None:
+        """A remote connection for the agents' listener in its sandbox: its other end, or None if refused.
+
+        It is any stranger's connection until a request on it is signed. `named` is set only by
+        the build that believes the listener about who is calling.
+        """
+        ours, theirs = socket.socketpair()
+        if named is not None:
+            self._start_peer(Peer(named, ours))
+        elif not self._take(ours):
+            theirs.close()
+            return None
+        return theirs
 
     def _open_remote_connection(self, peer: Peer) -> None:
         try:
