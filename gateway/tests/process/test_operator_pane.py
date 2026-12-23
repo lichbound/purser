@@ -15,7 +15,7 @@ import time
 import pytest
 
 from harness.http_service import Service as WebService
-from test_service import GATEWAY, Running  # also puts the SDK on the path
+from test_service import GATEWAY, Running, purser_command  # also puts the SDK on the path
 from purser_client import Client, enroll  # noqa: E402
 
 TOKEN_VALUE = "Bearer sk_live_pane_0123456789"
@@ -101,9 +101,7 @@ def test_watch_prints_a_line_per_entry(busy):
 
 class Pane:
     def __init__(self, state, vulns=()):
-        cmd = [sys.executable, "-m", "purser.admin", "--state", str(state), "pane", "--port", "0"]
-        if vulns:
-            cmd += ["--vulns", ",".join(vulns)]
+        cmd = [*purser_command("purser.admin", vulns), "--state", str(state), "pane", "--port", "0"]
         self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         line = self.proc.stdout.readline()
         assert "/#token=" in line, (line, self.proc.stderr.read() if self.proc.poll() is not None else "")

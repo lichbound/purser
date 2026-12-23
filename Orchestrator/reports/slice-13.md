@@ -47,7 +47,8 @@ while a renewal is asked for.
 
 Full Bosun suite, run beside a clean copy of `main` on a cloud Linux machine: 413 passed here and
 408 on `main`, with the same 3 failures on both (`test_bosun_confine.py`'s fork-cap and restart
-tests, which depend on that machine's limits). The WSL checkpoint is still to run.
+tests, which depend on that machine's limits). The WSL checkpoint passed on
+2026-12-22, together with [gateway step 62](../../gateway/reports/gateway-62-review-findings.md#result): 416 Bosun tests.
 
 ## On the VM (Matt's hands)
 

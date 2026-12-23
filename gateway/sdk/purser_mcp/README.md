@@ -23,6 +23,8 @@ An enrolled client can request authority without an active effect grant:
 1. Call `request_access` with `person` and an explicit `scope`, for example
    `{"ops":["read"],"objects":["obj-notes"],"budget":0,"expires_in":3600}`.
    These are example bounds, not configured defaults. Service caps still apply.
+   For GitHub, Stripe or Gemini, ask for typed `operations` (with `http` in `ops`) and,
+   where money moves, `spend`; the tool's own description gives each one's limits and fields.
 2. The person reviews/signs the exact scope on their own device. The model has no
    signing or credential-management tool.
 3. Read `access_status` with the returned `request`. Pending, declined, expired,
@@ -62,11 +64,12 @@ No account management or credential value is exposed to the model.
 
 | Tool | What it does |
 |---|---|
-| `purser_authority` | What this task may do: operations, documents, recipients, endpoints, sends left, time left |
+| `purser_authority` | What this task may do: operations, documents, recipients, endpoints, typed operations and their limits, and the sends, reads, spend and time left |
 | `read_document` | Read a document (text, or its size if binary) |
 | `write_document` | Publish a new version, given the version read |
 | `send_mail` | Mail Purser composes from the fields; outside the grant it needs an approval |
 | `http_request` | Call an allowed endpoint; Purser adds the credential |
+| `call_operation` | A typed operation (`github.*`, `stripe.invoice_item.create`, `gemini.generate`) from its named fields; Purser checks them against the grant's limits and builds the request |
 | `request_approval` | Ask the person to approve one exact `send_mail`, `http_request` or `write_document` |
 | `approval_status` | The person's decision, optionally waiting up to 120 s |
 | `check_outcome` | What became of an effect, by its `operation_id` |

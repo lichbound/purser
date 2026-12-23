@@ -23,13 +23,17 @@ and the transaction that follows it, except at the named points below.
 Points, in order, where the harness can pause, crash, or race the broker:
 
     write.admitted  write.intent   write.published
-    send.admitted   send.intent    send.handed
+    send.admitted   send.intent    send.connected   send.uploaded   send.handed
 
 `*.intent` means the durable intent (and, for sends, the budget
 reservation) is committed. A send is checked once more after its intent
 and before handoff (note 40): a revocation that lands there cancels the
 send, and the live check is evidence that nothing went out, so the
-reservation is released. After a crash, `recover()` resolves anything
+reservation is released. `send.connected` follows opening the connection,
+and `send.uploaded` follows sending all of a mail but its end (mail through
+a mail server only). Neither holds the lock, and each is followed by the
+final check. A revocation at `send.uploaded` stops the mail but keeps its
+reservation: part of it did go out. After a crash, `recover()` resolves anything
 left between intent and outcome without ever inventing a success.
 
 `vulnerabilities` switches off one protection each. They exist only so the
@@ -116,6 +120,8 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "settle_twice",       # settling an outcome doesn't check the send is still in the state expected
     "reconcile_unauthorized",  # reconciliation resends an uncertain effect without live authority (D24)
     "check_before_connect",  # the final check precedes connecting, which runs under the lock
+    "upload_under_lock",  # a mail server slow to take a message holds the broker's lock (step 62)
+    "no_upload_recheck",  # authority isn't checked again between a message's upload and its end (step 62)
     "no_effect_deadline",  # HTTP and SMTP have a timeout per socket operation, not per phase
     "no_fsync",           # the file store renames without syncing: a power cut can undo a version
     "adapter_lab_sender",  # the mail adapter renders with the lab's sender, not the configured one
@@ -135,10 +141,14 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "unlimited_depth",              # delegation chains may grow without bound
     "unlimited_pending_approvals",  # a lineage may hold any number of pending approval requests
     "unlimited_connections",        # connections are accepted without a total or per-peer limit
+    "unsigned_forever",             # a remote connection may stay open without ever signing in (step 62)
+    "unsigned_keep_slots",          # a full gateway turns agents away, keeping unsigned connections (step 62)
+    "keep_all_replies",             # every reply is kept until its connection closes (step 62)
     "unmetered_reads",              # reads never spend a read budget
     "per_grant_reads",              # each delegate gets fresh copies of its parent's read budgets
     # Typed operations and spend pools (D32-C2, step 44)
     "typed_unchecked_limits",       # a typed call is built without checking its grant's limits
+    "typed_open_tools",             # a Gemini call may carry web tools and links Google fetches (step 62)
     "typed_widen_derive",           # a delegate's typed operation may be wider than its parent's
     "spend_unshared",               # each delegate gets fresh copies of its parent's spend pools
     "spend_unreserved",             # a typed call's money is never reserved against spend pools
@@ -152,7 +162,9 @@ def _weighted(entries):
 
 # D32-C1: admission limits. service.json `limits` may change any of them.
 DEFAULT_LIMITS = {"connections_per_peer": 16, "connections": 256, "pending_approvals": 10,
-                  "pending_root_requests": 5, "delegation_depth": 8}
+                  "pending_root_requests": 5, "delegation_depth": 8,
+                  # From accepting a remote connection to its first signed request.
+                  "sign_in_seconds": 10}
 
 
 def admission_limits(value) -> dict:
@@ -2551,7 +2563,8 @@ class Broker:
         if "typed_unchecked_limits" in self.vulns:
             limits = typed.unchecked(definition, limits, fields)
         try:
-            built = definition.build(fields, limits)
+            open_tools = op == "gemini.generate" and "typed_open_tools" in self.vulns
+            built = definition.build(fields, limits, **({"open_tools": True} if open_tools else {}))
         except typed.OpError as exc:
             code = "denied" if exc.reason in ("out_of_scope", "over_limit") else "malformed"
             self._deny(code, exc.reason, peer=peer, op="op.call", grant=grant.gid)
@@ -3199,22 +3212,51 @@ class Broker:
         # Final check at the handoff boundary, after preparing (which may have
         # waited on a renderer) and connecting. Nothing has been handed over
         # yet, so a denial here is evidence of no effect.
-        why = None
-        if "no_commit_recheck" not in self.vulns:
-            why = next((w for g in live if (w := self._lost_authority(g))), None)
-        if validate and "locker_skip_recheck" not in self.vulns:
-            why = why or validate()
-        if account_validate and "account_skip_recheck" not in self.vulns:
-            why = why or account_validate()
-        if why:
+        def lost() -> str | None:
+            why = None
+            if "no_commit_recheck" not in self.vulns:
+                why = next((w for g in live if (w := self._lost_authority(g))), None)
+            if validate and "locker_skip_recheck" not in self.vulns:
+                why = why or validate()
+            if account_validate and "account_skip_recheck" not in self.vulns:
+                why = why or account_validate()
+            return why
+
+        if why := lost():
             if connect is not None:
                 handoff.abort()
             self._resolve_send(did, charged, "cancelled", reason=why)
             self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
 
+        # A handoff with an `upload` phase (mail) sends all but the end of the
+        # message first, without the lock, so a slow server can't hold up a
+        # revocation. It isn't a message until its end is sent, under the lock
+        # and after a second final check.
+        upload = getattr(handoff, "upload", None)
+        if upload is not None and staged and "upload_under_lock" not in self.vulns:
+            try:
+                with self._unlocked():
+                    upload()
+            except Rejected:  # refused before any of the message was sent
+                self._resolve_send(did, charged, "failed")
+                return "failed"
+            except Exception:  # part of the message went out: never refund on a guess
+                self._resolve_send(did, charged, "uncertain")
+                return "uncertain"
+            upload = None
+            self._point("send.uploaded", attempt)
+            if "no_upload_recheck" not in self.vulns and (why := lost()):
+                # The server must drop an unfinished message, but that's its word,
+                # not ours: the effect is stopped, and its budget stays held.
+                handoff.abort()
+                self._resolve_send(did, charged, "uncertain", reason=why)
+                self._deny("denied", why, peer=peer, op="send", grant=grant.gid)
+
         try:
             if connect is not None and not staged:
                 connect()  # the `check_before_connect` control: under the lock, after the check
+            if upload is not None:
+                upload()  # the `upload_under_lock` control
             # Transmission happens under the lock, coupled to the final check;
             # waiting for the receiver's answer does not.
             answer = None

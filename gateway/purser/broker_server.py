@@ -50,7 +50,7 @@ from .filestore import FileStore
 from .journal import Journal
 from .receiver import LostAck, Rejected
 from .remote import PEER_NAME, signed_message, verify_signature
-from .wire import FrameError, loads_strict, recv_frame, send_frame
+from .wire import FrameError, encode_frame, loads_strict, recv_frame, send_frame
 
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to misread
 PAIR_SECONDS = 300
@@ -76,11 +76,16 @@ def _is_p256(spki: bytes) -> bool:
 
 
 POINTS = ("write.admitted", "write.intent", "write.published",
-          "send.admitted", "send.intent", "send.connected", "send.handed")
+          "send.admitted", "send.intent", "send.connected", "send.uploaded", "send.handed")
 
 VERSION = 1
 PEER_READ_TIMEOUT = 2.0  # once a frame has started, the rest must arrive within this
 MAX_MALFORMED = 3
+SWEEP_SECONDS = 0.25  # how often connections that haven't signed in are checked against their deadline
+# Replies kept per connection, so a repeated request ID gets its first answer (T2). The
+# newest is always kept, whatever its size; older ones go once either bound is passed.
+REPLY_COUNT = 64
+REPLY_BYTES = 512 * 1024
 
 ENVELOPE = {"v", "id", "op", "handle", "args"}
 ARGS = {
@@ -271,13 +276,23 @@ class RemoteAdapter:
 class Peer:
     name: str
     sock: socket.socket
-    replies: dict[str, dict] = field(default_factory=dict)
+    replies: dict[str, bytes] = field(default_factory=dict)  # request ID -> encoded reply, oldest first
+    reply_bytes: int = 0
     malformed: int = 0
+    opened: float = field(default_factory=time.monotonic)
     remote: bool = False
     challenge: bytes = b""
     last_seq: int = 0
     bound: str | None = None  # a remote connection speaks for one session only
     device: str | None = None  # the person's device whose session key signed, if any
+
+    def keep(self, rid: str, frame: bytes, bounded: bool = True) -> None:
+        self.replies[rid] = frame
+        self.reply_bytes += len(rid) + len(frame)
+        while bounded and len(self.replies) > 1 and (len(self.replies) > REPLY_COUNT
+                                                     or self.reply_bytes > REPLY_BYTES):
+            oldest = next(iter(self.replies))
+            self.reply_bytes -= len(oldest) + len(self.replies.pop(oldest))
 
 
 def gateway_store(root: Path, vulns=()) -> FileStore:
@@ -323,8 +338,9 @@ class BrokerServer:
             self.broker.on(point, lambda attempt, point=point: self._maybe_pause(point, attempt))
         self.peers: set[Peer] = set()
         self._peers_lock = threading.Lock()
-        self._opening = 0  # accepted, still in the TLS handshake
-        self.refused_connections = 0  # over the total limit (D32-C1), counted rather than journaled
+        # Counted rather than journaled: an unauthenticated caller can't grow the journal.
+        self.refused_connections = 0  # over the total limit (D32-C1)
+        self.dropped_unsigned = 0  # past the sign-in deadline, or making room for a newer connection
         self.armed: dict[str, int] = {}
         self.pauses: list[threading.Event] = []
         self._pause_lock = threading.Lock()
@@ -346,6 +362,8 @@ class BrokerServer:
             self.listener.bind((remote_host, remote_port))
             self.listener.listen(64)
             threading.Thread(target=self._accept_loop, daemon=True).start()
+            if "unsigned_forever" not in self.broker.vulns:
+                threading.Thread(target=self._sweep_unsigned, daemon=True).start()
 
     # ---- main loop: the control channel ----
 
@@ -525,11 +543,9 @@ class BrokerServer:
 
     # ---- peers (untrusted), one thread each ----
 
-    def _start_peer(self, peer: Peer, opening: bool = False) -> None:
+    def _start_peer(self, peer: Peer) -> None:
         with self._peers_lock:
             self.peers.add(peer)
-            if opening:
-                self._opening -= 1
         threading.Thread(target=self._serve_peer, args=(peer,), daemon=True).start()
 
     def _close(self, peer: Peer) -> None:
@@ -541,39 +557,71 @@ class BrokerServer:
             pass
         peer.sock.close()
 
+    def _admit(self, conn: socket.socket) -> tuple[Peer | None, Peer | None]:
+        """Take a new connection, and say which one makes room for it, if any.
+
+        At the total (D32-C1), the connection open longest without signing in is
+        dropped: strangers can fill the gateway, but they can't keep an agent out,
+        which signs in within moments. With every connection signed in, the new
+        one is refused.
+        """
+        try:
+            conn.settimeout(PEER_READ_TIMEOUT)
+            if self.tls is not None:  # the handshake itself comes later, on the connection's thread
+                conn = self.tls.wrap_socket(conn, server_side=True, do_handshake_on_connect=False)
+        except (OSError, ValueError):  # gone already
+            conn.close()
+            return None, None
+        peer, oldest = Peer("", conn, remote=True, challenge=secrets.token_bytes(32)), None
+        vulns = self.broker.vulns
+        with self._peers_lock:
+            if (len(self.peers) >= self.broker.limits["connections"]
+                    and "unlimited_connections" not in vulns):
+                oldest = min((p for p in self.peers if p.remote and p.bound is None),
+                             key=lambda p: p.opened, default=None)
+                if oldest is None or "unsigned_keep_slots" in vulns:
+                    self.refused_connections += 1
+                    return None, peer
+                self.peers.discard(oldest)
+                self.dropped_unsigned += 1
+            self.peers.add(peer)
+        return peer, oldest
+
     def _accept_loop(self) -> None:
         while self.running:
             try:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
-            # Over the total, close before any handshake. An unauthenticated caller
-            # is counted, not journaled, so it can't grow the journal (D32-C1).
-            with self._peers_lock:
-                full = len(self.peers) + self._opening >= self.broker.limits["connections"]
-                if not full or "unlimited_connections" in self.broker.vulns:
-                    self._opening += 1
-                    full = False
-            if full:
-                self.refused_connections += 1
-                conn.close()
-                continue
-            # The TLS handshake happens on its own thread, so a slow client can't hold up accepts.
-            threading.Thread(target=self._open_remote_connection, args=(conn,), daemon=True).start()
+            peer, drop = self._admit(conn)
+            if drop is not None:
+                self._close(drop)
+            if peer is not None:
+                # The TLS handshake happens on its own thread, so a slow client can't hold up accepts.
+                threading.Thread(target=self._open_remote_connection, args=(peer,), daemon=True).start()
 
-    def _open_remote_connection(self, conn: socket.socket) -> None:
+    def _open_remote_connection(self, peer: Peer) -> None:
         try:
             if self.tls is not None:
-                conn.settimeout(PEER_READ_TIMEOUT)
-                conn = self.tls.wrap_socket(conn, server_side=True)
-            peer = Peer("", conn, remote=True, challenge=secrets.token_bytes(32))
-            send_frame(conn, {"challenge": base64.b64encode(peer.challenge).decode()})
-        except (OSError, ssl.SSLError):
-            conn.close()
-            with self._peers_lock:
-                self._opening -= 1
+                peer.sock.do_handshake()
+            send_frame(peer.sock, {"challenge": base64.b64encode(peer.challenge).decode()})
+        except (OSError, ValueError, AttributeError):  # the last two: closed here meanwhile
+            self._close(peer)
             return
-        self._start_peer(peer, opening=True)
+        self._serve_peer(peer)
+
+    def _sweep_unsigned(self) -> None:
+        """Close remote connections that haven't signed in by the deadline, wherever they are:
+        in the handshake, silent after it, or sending a frame a byte at a time."""
+        while self.running:
+            time.sleep(SWEEP_SECONDS)
+            before = time.monotonic() - self.broker.limits["sign_in_seconds"]
+            with self._peers_lock:
+                late = [p for p in self.peers if p.remote and p.bound is None and p.opened < before]
+                self.peers.difference_update(late)
+                self.dropped_unsigned += len(late)
+            for peer in late:
+                self._close(peer)
 
     def _serve_peer(self, peer: Peer) -> None:
         try:
@@ -741,16 +789,21 @@ class BrokerServer:
                 raise Refused("bad_proof")
         if peer.bound is not None and peer.device != device:
             raise Refused("session_mismatch")  # one device per connection
-        if peer.bound is None and "unlimited_connections" not in self.broker.vulns:
-            with self._peers_lock:
+        if peer.bound is None:
+            with self._peers_lock:  # one step with the check, so a sweep can't close a signed-in peer
+                if peer not in self.peers:
+                    raise EOFError("closed before it signed in")
                 mine = sum(1 for p in self.peers if p.bound == name)
-            if mine >= self.broker.limits["connections_per_peer"]:  # D32-C1
+                over = (mine >= self.broker.limits["connections_per_peer"]  # D32-C1
+                        and "unlimited_connections" not in self.broker.vulns)
+                if not over:
+                    peer.bound, peer.device = name, device
+            if over:
                 with self.broker.lock, self.broker._tx():
                     self.broker.journal.record("deny", code="unavailable", reason="too_many_connections",
                                                peer=name, op="connect")
                 raise Refused("too_many_connections", "unavailable")
         peer.last_seq = max(peer.last_seq, seq)
-        peer.bound, peer.device = name, device
         try:
             inner = loads_strict(frame["req"])
         except FrameError:
@@ -790,13 +843,16 @@ class BrokerServer:
             peer.malformed += 1
             reply = {"v": VERSION, "re": msg.get("id") if isinstance(msg, dict) else None,
                      "ok": False, "error": {"code": "malformed", "reason": m.reason}}
+        except EOFError:
+            return False
         try:
-            send_frame(peer.sock, reply)
+            peer.sock.sendall(reply if isinstance(reply, bytes) else encode_frame(reply))
         except OSError:
             return False
         return peer.malformed < MAX_MALFORMED
 
-    def _request(self, peer: Peer, msg: dict, name: str | None = None) -> dict:
+    def _request(self, peer: Peer, msg: dict, name: str | None = None) -> dict | bytes:
+        """The reply: encoded, as it's kept for a repeat, or a refusal of the envelope itself."""
         name = name or peer.name
         if set(msg) - ENVELOPE:
             raise Malformed("unknown_field")
@@ -822,8 +878,9 @@ class BrokerServer:
                      "error": {"code": d.code, "reason": d.reason, "decision": d.decision}}
         except (TypeError, ValueError, KeyError, binascii.Error):
             raise Malformed("schema") from None
-        peer.replies[rid] = reply
-        return reply
+        frame = encode_frame(reply)
+        peer.keep(rid, frame, bounded="keep_all_replies" not in self.broker.vulns)
+        return frame
 
     def _person_act(self, peer: Peer, name: str, a: dict) -> dict:
         signature, passkey = _person_proof(a)

@@ -9,6 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
 from purser_mcp import PurserMCP  # noqa: E402
+from purser_mcp.server import ACCESS_TOOLS, OPERATIONS, TOOLS  # noqa: E402
+
+from purser import operations as typed  # noqa: E402  (what the MCP server's examples must match)
 
 
 class Untouchable:
@@ -71,3 +74,40 @@ def test_a_byte_order_mark_before_the_first_message_is_ignored():
     message = "\ufeff" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}) + "\n"
     server().serve(io.StringIO(message), out)
     assert json.loads(out.getvalue()) == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+# ---- typed operations: what the tools tell a model must be what the gateway takes (step 62) ----
+
+def test_every_operation_the_gateway_has_is_described_with_a_request_it_accepts():
+    assert set(OPERATIONS) == set(typed.DEFINITIONS)
+    for name, shown in OPERATIONS.items():
+        definition = typed.DEFINITIONS[name]
+        assert definition.origins == {shown["origin"]}, name
+        entry = typed.canonical_entry({"op": name, "origin": shown["origin"], "limits": shown["limits"]},
+                                      lambda op: typed.DEFINITIONS[op].origins)
+        built = definition.build(shown["fields"], entry["limits"])
+        assert built.method == "POST" and built.body, name
+
+
+def test_the_tools_name_every_operation_and_its_fields():
+    scope = next(t for t in ACCESS_TOOLS if t["name"] == "request_access")["inputSchema"]["properties"]["scope"]
+    asked = scope["properties"]["operations"]
+    assert asked["items"]["properties"]["op"]["enum"] == list(OPERATIONS)
+    assert set(asked["items"]["properties"]["origin"]["enum"]) == {o["origin"] for o in OPERATIONS.values()}
+    call = next(t for t in TOOLS if t["name"] == "call_operation")["description"]
+    for name, shown in OPERATIONS.items():
+        assert f"{name} {json.dumps(shown['limits'])}" in asked["description"]
+        assert f"{name} {json.dumps(shown['fields'])}" in call
+
+
+def test_authority_shows_everything_the_gateway_bounds():
+    described = {"ops": ["http"], "objects": [], "recipients": [], "endpoints": [], "accounts": [], "writes": [],
+                 "pins": {}, "max_recipients": None, "sends_left": 2, "reads_left": 7, "expires_in": 60.0,
+                 "operations": [{"op": "github.issue.create", "origin": "https://api.github.com",
+                                 "limits": {"repos": ["me/x"]}}], "spend_left": {"usd": 500}, "status": "active"}
+
+    class Described:
+        def describe(self):
+            return dict(described)
+    shown = json.loads(PurserMCP(Described(), "t").call_tool("purser_authority", {})["content"][0]["text"])
+    assert shown == described

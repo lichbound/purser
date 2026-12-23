@@ -31,9 +31,10 @@ fi
 mkdir -p "$DEST"
 if command -v rsync >/dev/null 2>&1; then
     rsync -a --delete --exclude .git --exclude .obsidian --exclude .runtime --exclude scratch \
-        --exclude __pycache__ --exclude .pytest_cache "$SRC"/ "$DEST"/
+        --exclude __pycache__ --exclude .pytest_cache --exclude /logs "$SRC"/ "$DEST"/  # keeps earlier logs
 else
-    rm -rf "$DEST" && mkdir -p "$DEST" && cp -a "$SRC"/. "$DEST"/ && rm -rf "$DEST/.git" "$DEST/.obsidian"
+    find "$DEST" -mindepth 1 -maxdepth 1 ! -name logs -exec rm -rf {} +
+    cp -a "$SRC"/. "$DEST"/ && rm -rf "$DEST/.git" "$DEST/.obsidian"
 fi
 LOGS="$DEST/logs/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$LOGS"

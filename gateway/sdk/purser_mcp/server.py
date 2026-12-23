@@ -60,6 +60,44 @@ _REPEAT = {"type": "integer", "minimum": 0, "description":
            "0 (default) for this effect; 1, 2, ... only to do an identical effect again on purpose"}
 _ADDRESSES = {"type": "array", "items": {"type": "string"}}
 
+# The gateway's typed operations (D32-C2), with an example of each one's limits (what a person
+# signs) and fields (what a call gives). The SDK imports nothing from the gateway, so a test
+# holds these against its definitions.
+OPERATIONS = {
+    "github.issue.create": {
+        "origin": "https://api.github.com", "limits": {"repos": ["owner/name"]},
+        "fields": {"repo": "owner/name", "title": "Title", "body": "optional"}},
+    "github.issue.comment": {
+        "origin": "https://api.github.com", "limits": {"repos": ["owner/name"]},
+        "fields": {"repo": "owner/name", "number": 12, "body": "Comment on an issue or pull request"}},
+    "github.pull.create": {
+        "origin": "https://api.github.com", "limits": {"repos": ["owner/name"], "bases": ["main"]},
+        "fields": {"repo": "owner/name", "head": "existing-branch", "base": "main", "title": "Title",
+                   "body": "optional", "draft": True}},
+    "stripe.invoice_item.create": {
+        "origin": "https://api.stripe.com",
+        "limits": {"customers": ["cus_123"], "currency": "usd", "amount_max": 5000},
+        "fields": {"customer": "cus_123", "amount": 1200, "description": "optional"}},
+    "gemini.generate": {
+        "origin": "https://generativelanguage.googleapis.com",
+        "limits": {"models": ["gemini-model-name"], "max_output_tokens": 1024},
+        "fields": {"model": "gemini-model-name", "contents": [{"role": "user", "parts": [{"text": "Hello"}]}],
+                   "systemInstruction": {"parts": [{"text": "optional"}]}, "max_output_tokens": 512,
+                   "temperature": 0.2}},
+}
+
+
+def _examples(part: str) -> str:
+    return "; ".join(f"{op} {json.dumps(o[part])}" for op, o in OPERATIONS.items())
+
+
+_TYPED = {"type": "array", "maxItems": 50, "description":
+          "Typed operations to ask for, with 'http' in ops; one entry per operation. Services that have one "
+          "(GitHub, Stripe, Gemini) refuse plain endpoints. Limits by operation: " + _examples("limits"),
+          "items": _schema({"op": {"type": "string", "enum": list(OPERATIONS)},
+                            "origin": {"type": "string", "enum": sorted({o["origin"] for o in OPERATIONS.values()})},
+                            "limits": {"type": "object"}}, ["op", "origin", "limits"])}
+
 _SCOPE = _schema({
     "ops": {"type": "array", "items": {"type": "string", "enum": ["read", "write", "send", "http", "derive"]}},
     "objects": _ADDRESSES, "endpoints": _ADDRESSES, "accounts": _ADDRESSES,
@@ -70,6 +108,11 @@ _SCOPE = _schema({
     "expires_in": {"type": "number", "exclusiveMinimum": 0, "maximum": 604800},
     "budget": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
     "max_recipients": {"type": ["integer", "null"], "minimum": 1, "maximum": 200},
+    "max_reads": {"type": "integer", "minimum": 0, "description":
+                  "Document reads in all, shared with every delegate. Omit for no limit."},
+    "operations": _TYPED,
+    "spend": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}, "description":
+              "Money the operations may commit in all, by currency, in minor units: {\"usd\": 5000} is $50."},
 }, ["ops", "expires_in", "budget"])
 
 ACCESS_TOOLS = [
@@ -89,7 +132,8 @@ ACCESS_TOOLS = [
 
 TOOLS = [
     {"name": "purser_authority", "description": "What this task may do: operations, documents, "
-     "recipients, accounts, web endpoints, sends left, and time left.", "inputSchema": _schema({})},
+     "recipients, accounts, web endpoints, typed operations and their limits, and the sends, reads, "
+     "spend (minor units) and time left.", "inputSchema": _schema({})},
     {"name": "read_document", "description": "Read a document by its object ID (latest, or a version).",
      "inputSchema": _schema({"object": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
                             ["object"])},
@@ -115,7 +159,8 @@ TOOLS = [
                              "repeat": _REPEAT}, ["method", "url"])},
     {"name": "call_operation", "description": "A typed operation the grant allows, such as "
      "stripe.invoice_item.create or gemini.generate. Give its named fields; Purser checks them against "
-     "the grant's limits and builds the request itself. purser_authority lists the operations and limits.",
+     "the grant's limits and builds the request itself. purser_authority lists the operations and limits. "
+     "Fields by operation: " + _examples("fields"),
      "inputSchema": _schema({"op": {"type": "string"}, "fields": {"type": "object"},
                              "origin": {"type": "string"}, "account": {"type": "string"},
                              "repeat": _REPEAT}, ["op", "fields"])},
@@ -193,8 +238,8 @@ class PurserMCP:
     def _authority(self, a):
         d = self.client.describe()
         shown = {k: d.get(k) for k in ("ops", "objects", "writes", "pins", "recipients",
-                                       "max_recipients", "endpoints", "sends_left", "expires_in",
-                                       "status", "accounts")}
+                                       "max_recipients", "endpoints", "operations", "sends_left",
+                                       "reads_left", "spend_left", "expires_in", "status", "accounts")}
         if "handles_in_output" in self.vulns:
             shown["handle"] = self.client.handle
         return shown

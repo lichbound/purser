@@ -69,7 +69,7 @@ Full gateway suite, run beside a clean copy of `main` on a cloud Linux machine (
 xdist): 1,439 passed here and 1,427 on `main`, with the same 153 failures and 22 errors on both. Those
 are process tests whose confined peers start `/usr/bin/python3`, which on that machine is a link into
 `/etc/alternatives`, outside the sandbox; none is in the files this step touches. The WSL checkpoint
-(`tools/checkpoint.sh`) is still to run.
+(`tools/checkpoint.sh all`) passed on 2026-12-22, together with [step 62](gateway-62-review-findings.md#result).
 
 ## Limits
 

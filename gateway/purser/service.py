@@ -88,7 +88,8 @@ TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance"
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
              "human.register", "human.revoke", "session.register", "shutdown", "operation.origin"}
 
-# Service-level vulnerable controls, for tests only (`--vulns`, as the lab's broker takes).
+# Service-level vulnerable controls, for tests only. The command line can't turn any on:
+# tests start the service through testsupport/lab_switches.py, which calls `main` with them.
 SERVICE_VULNERABILITIES = frozenset({
     "operator_test_ops",     # the operator socket accepts the lab's test-only operations
     "open_operator_socket",  # the operator socket is world-writable, and any user may speak on it
@@ -403,6 +404,7 @@ class Service:
                 "journal_entries": len(self.server.journal), **self._counts(),
                 "limits": dict(self.server.broker.limits),
                 "refused_connections": self.server.refused_connections,
+                "dropped_unsigned": self.server.dropped_unsigned,
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
                 **({"legacy_mail_ignored": self.server.broker.legacy_mail_ignored}
@@ -663,7 +665,7 @@ def lock_state(state: Path):
     return fd
 
 
-def main() -> None:
+def main(argv=None, vulns=()) -> None:
     ap = argparse.ArgumentParser(description="Run Purser as a standing service.")
     ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
     ap.add_argument("--remote-host", dest="remote_host")
@@ -675,13 +677,11 @@ def main() -> None:
                     help="how often to check the tools can be reached (default 300; 0: never)")
     ap.add_argument("--smtp-config", dest="smtp_config", type=str,
                     help="deliver mail through a real mail server (a JSON file, mode 600)")
-    ap.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     state = args.state.expanduser().absolute()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(state, 0o700)
     lock = lock_state(state)
-    vulns = [v for v in args.vulns.split(",") if v]
     try:
         Service(state, load_settings(state, args), vulns).run()
     finally:

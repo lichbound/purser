@@ -4,20 +4,31 @@
 
 A purser is a ship's officer who keeps the accounts and pays out only what's authorized. That's the job here.
 
-**Bosun** (D21) is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report (D22): two analyst agents, an assembler, and a sender, across two machines. [Note 64](archive/proposals/64-bosun-capabilities-and-purser-integration.md) records the original proposal; the shared [status register](STATUS.md) tracks current implementation and remaining integration.
+| If you want to | Go to |
+|---|---|
+| See why it exists and how it differs | [What Purser adds](#what-purser-adds), below |
+| Try it | [Run it](#run-it), then the [Mac demo](gateway/device/README.md) or [`bosun golden`](Orchestrator/README.md) |
+| Set up or upgrade a gateway | The [service README](gateway/service/README.md) and the [upgrade guide](gateway/service/UPGRADING.md) |
+| Give a model access through it | [The MCP server](gateway/sdk/purser_mcp/README.md) or the [Python SDK](gateway/sdk/README.md) |
+| Know what's proven, and what isn't | [SPEC.md §7](SPEC.md#7-evidence) and [§8](SPEC.md#8-known-limits) |
+| Work on it | [AGENTS.md](AGENTS.md), then the handoff below |
+
+**Bosun** is an agent orchestrator built on Purser as an ordinary, untrusted client, in [`Orchestrator/`](Orchestrator/README.md). Its first workload is a remote report: two analyst agents, an assembler, and a sender, across two machines.
 
 ## Continue here
 
-> **Handoff — replace this block each session; don't append.**
+> **Handoff — replace this block each session; don't append.** Details are in [STATUS.md](STATUS.md).
 >
-> - **Where things stand (2026-12-12):** gateway through [step 61](gateway/reports/gateway-61-envelope-change.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Releases `v0.58.0` to `v0.60.2` are tagged and on GitHub ([RELEASES.md](RELEASES.md); `v0.60.2` is `857e3a0`). The golden path ([D35(7)](docs/decisions.md#d35), [D34-C1](docs/decisions.md#d34-c1)) **passed end to end on a fresh Ubuntu 26.04 Hyper-V VM** on 2026-12-05 ([VM results](Orchestrator/reports/slice-12.md#vm-results-2026-12-05)). Ubuntu 26.04 is a target beside 24.04 ([D35-C6](docs/decisions.md#d35-c6)); WSL Ubuntu 24.04 stays the development and test environment.
-> - **Last session:** W12(a), changing the model after setup, under [D35-C7](docs/decisions.md#d35-c7) with the design Matt approved on 2026-12-12: `purser-admin envelope show|change` on the running service (step 61) and `python3 -m bosun.signed model NEW` (slice 13), which asks the person to approve a renewal naming the new model; the configuration takes it only once approved. Tested end to end here (model A to B, no hand edits) with each vulnerable build and planted bugs. Not released or run on the VM.
+> - **Where things stand (2026-12-22):** gateway through [step 62](gateway/reports/gateway-62-review-findings.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.60.2`; `v0.62.0` (steps 61 and 62, slice 13) is listed in [RELEASES.md](RELEASES.md) for Matt to tag. Step 62 and its CI workflow have not been pushed.
+> - **Last sessions:** [step 61](gateway/reports/gateway-61-envelope-change.md) and slice 13, W12(a): `purser-admin envelope show|change` on the running service and `python3 -m bosun.signed model NEW`, whose renewal the person approves. Then a review of the whole project and step 62: its five findings fixed, vulnerable controls out of the installed commands, a CI workflow, and SPEC §7 grouped by topic. Step 62 was written as step 61 and renumbered when it was rebased onto the other one.
+> - **On hold until Matt says go: the WSL test.** It was waiting for step 62. The record doesn't name it; the likely one is **W06**, the live upgrade in WSL, following [UPGRADING.md](gateway/service/UPGRADING.md) with `purser-admin check` before and after.
 > - **Next, in order:**
->   1. **On the VM (Matt's hands, or a session there):** after a release with steps 61 and slice 13, the W12(a) run in [slice 13](Orchestrator/reports/slice-13.md#on-the-vm-matts-hands); and `python3 -m pytest -rf tests/process/test_init_service.py` in `gateway/`, and `tests/test_bosun_worker_reconnect.py` in `Orchestrator/`, to name the second init failure and confirm the cryptography fix; then fix the init tests (W12(b)). W12(c)–(e) are small fixes.
->   2. **W11:** its closure evidence is met; ask Matt to close it.
->   3. **W10 on the phone:** decline, revocation, the operator pane and certificate renewal (the VM's portal can host them).
->   4. **W02** hardware checks, **W01/W09** reviews (steps 52–61 and slices 10–13 have no independent review), then **W06**, the live upgrade, following [UPGRADING.md](gateway/service/UPGRADING.md) with `purser-admin check` before and after.
-> - **Decisions:** [D35-C7](docs/decisions.md#d35-c7) (2026-12-11): W12(a) is a gateway operator command; Matt approved its design on 2026-12-12 (step 61, slice 13). Review I2 is [D33-C5](docs/decisions.md#d33-c5) (2026-11-26). Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
+>   1. **Matt:** confirm step 62's [two behaviours](gateway/reports/gateway-62-review-findings.md#for-matt), push, and look at the first CI run (W13).
+>   2. **W01:** an independent review of steps 52–62 and slices 10–13, best done before W06.
+>   3. **On the VM (Matt's hands, or a session there):** after a release with step 61 and slice 13, the W12(a) run in [slice 13](Orchestrator/reports/slice-13.md#on-the-vm-matts-hands); and `python3 -m pytest -rf tests/process/test_init_service.py` in `gateway/`, and `tests/test_bosun_worker_reconnect.py` in `Orchestrator/`, to name the second init failure and confirm the cryptography fix; then W12(b). W12(c)–(e) are small.
+>   4. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
+> - **Decisions:** [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
+> - **Waiting on Matt:** the two behaviours above, and whether the portal moves to its own process ([recommendation](gateway/reports/gateway-62-review-findings.md#for-matt)).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

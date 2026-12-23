@@ -1,0 +1,59 @@
+# The suites AGENTS.md describes, on a machine that isn't Matt's. A checkpoint before a
+# commit is still tools/checkpoint.sh; this shows whether what was pushed passes elsewhere.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gateway
+            dir: gateway
+            args: -m "not realtime"
+          # These wait on the wall clock, so nothing else runs beside them.
+          - name: gateway (real time)
+            dir: gateway
+            args: -m realtime -n 0
+          - name: bosun
+            dir: Orchestrator
+            args: -p bosun_file_profile
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install what the tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap git openssl python3-cryptography python3-pytest python3-pytest-xdist zbar-tools
+
+      # Ubuntu 24.04 stops unprivileged programs making the namespaces bubblewrap needs. This
+      # turns that off on the runner, which is thrown away after the job. The check matters:
+      # without a working sandbox some process tests would be left out rather than fail.
+      - name: Let the sandbox start, and check that it does
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-all --ro-bind / / true
+
+      - name: Run the tests
+        working-directory: ${{ matrix.dir }}
+        env:
+          PYTHONPATH: ../gateway/testsupport
+        run: /usr/bin/python3 -m pytest -q -rfs -n auto ${{ matrix.args }}

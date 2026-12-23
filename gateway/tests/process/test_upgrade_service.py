@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from test_service import GATEWAY
+from test_service import GATEWAY, purser_command
 
 PYTHON = sys.executable
 RELEASES = "| Tag | Storage schema | Wire protocol | What |\n|---|---|---|---|\n"
@@ -85,7 +85,7 @@ def template(tmp_path_factory):
     """Tags: v0.1.0 (13), v0.2.0 (13), v0.2.1 broken (13), v0.3.0 (14), v0.4.0 broken (15)."""
     repo = tmp_path_factory.mktemp("template") / "repo"
     (repo / "gateway").mkdir(parents=True)
-    for name in ("purser", "adapters", "sdk"):
+    for name in ("purser", "adapters", "sdk", "testsupport"):
         shutil.copytree(GATEWAY / name, repo / "gateway" / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     git(repo, "init", "-q")
@@ -148,13 +148,14 @@ class Box:
         subprocess.run([str(self.state.parent / "bin/systemctl"), "--user", verb, "purser"], env=self.env,
                        check=True, timeout=60)
 
-    def admin(self, *args):
-        return subprocess.run([PYTHON, "-m", "purser.admin", "--state", str(self.state), *args],
+    def admin(self, *args, vulns=()):
+        return subprocess.run([*purser_command("purser.admin", vulns, self.repo / "gateway"),
+                               "--state", str(self.state), *args],
                               cwd=self.repo / "gateway", env=self.env, capture_output=True, text=True,
                               timeout=300)
 
-    def upgrade(self, tag, *extra):
-        r = self.admin("upgrade", tag, "--no-fetch", "--json", *extra)
+    def upgrade(self, tag, *extra, vulns=()):
+        r = self.admin("upgrade", tag, "--no-fetch", "--json", *extra, vulns=vulns)
         return r, (json.loads(r.stdout) if r.stdout.strip() else None)
 
     def at(self):
@@ -202,7 +203,7 @@ def test_going_back_is_refused(box):
 
 def test_switch_going_back_installs_the_older_code(box):
     assert box.upgrade("v0.3.0")[0].returncode == 0
-    r, result = box.upgrade("v0.2.0", "--vulns", "upgrade_allows_downgrade")
+    r, result = box.upgrade("v0.2.0", vulns=["upgrade_allows_downgrade"])
     assert box.at() == "v0.3.0"  # the old code can't open schema 14, so it came back, stopped
     assert result["upgraded"] is None and result["schema"] == {"before": 14, "after": 14}
 
@@ -211,7 +212,7 @@ def test_switch_going_back_installs_the_older_code(box):
 def test_local_changes_stop_an_upgrade(box, vulns):
     p = box.repo / "gateway/purser/units.py"
     p.write_text(p.read_text() + "\n# a local edit\n")
-    r, _ = box.upgrade("v0.2.0", *(("--vulns", ",".join(vulns)) if vulns else ()))
+    r, _ = box.upgrade("v0.2.0", vulns=vulns)
     if vulns:  # the local edit now runs as if it were the release
         assert r.returncode == 0 and box.at() == "v0.2.0" and "a local edit" in p.read_text()
     else:
@@ -234,7 +235,7 @@ def test_only_an_annotated_listed_release(box, tag, reason):
 @pytest.mark.parametrize("vulns", [(), ("upgrade_skips_check",)], ids=["real", "upgrade_skips_check"])
 def test_a_failing_check_stops_an_upgrade(box, vulns):
     os.chmod(box.state, 0o755)  # check fails: the state directory must be owner-only
-    r, result = box.upgrade("v0.2.0", *(("--vulns", ",".join(vulns)) if vulns else ()))
+    r, result = box.upgrade("v0.2.0", vulns=vulns)
     os.chmod(box.state, 0o700)
     if vulns:
         assert result["upgraded"] == "v0.2.0"
@@ -269,7 +270,7 @@ def test_a_broken_release_without_a_schema_change_puts_the_old_code_back(box):
 @pytest.mark.parametrize("vulns", [(), ("upgrade_restores_itself",)], ids=["real", "upgrade_restores_itself"])
 def test_a_broken_release_that_moved_the_schema_waits_for_the_operator(box, vulns):
     assert box.upgrade("v0.3.0")[0].returncode == 0
-    r, result = box.upgrade("v0.4.0", *(("--vulns", ",".join(vulns)) if vulns else ()))
+    r, result = box.upgrade("v0.4.0", vulns=vulns)
     assert r.returncode == 1 and box.at() == "v0.3.0"
     if vulns:
         assert result["rolled_back"] == "restored" and box.schema() == 14
@@ -283,7 +284,7 @@ def test_a_broken_release_that_moved_the_schema_waits_for_the_operator(box, vuln
 
 @pytest.mark.parametrize("vulns", [(), ("upgrade_without_snapshot",)], ids=["real", "upgrade_without_snapshot"])
 def test_every_upgrade_takes_a_snapshot_first(box, vulns):
-    r, result = box.upgrade("v0.2.0", *(("--vulns", ",".join(vulns)) if vulns else ()))
+    r, result = box.upgrade("v0.2.0", vulns=vulns)
     assert r.returncode == 0, r.stderr
     taken = list(box.snapshots.glob("before-v0.2.0-*")) if box.snapshots.exists() else []
     assert (len(taken) == 1) != bool(vulns) and (result["snapshot"] is None) == bool(vulns)

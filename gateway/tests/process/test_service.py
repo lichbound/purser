@@ -35,6 +35,13 @@ TEST_ONLY = ["peer.attach", "receiver.attach", "adapter.attach", "clock.advance"
              "human.register", "human.revoke", "session.register", "shutdown", "operation.origin"]
 
 
+def purser_command(module: str, vulns=(), gateway: Path = GATEWAY) -> list[str]:
+    """The installed command, or, for a vulnerable build, the test-only launcher of the same one."""
+    if not vulns:
+        return [sys.executable, "-m", module]
+    return [sys.executable, str(gateway / "testsupport" / "lab_switches.py"), "--vulns", ",".join(vulns), module]
+
+
 class Running:
     """One service process on a state directory."""
 
@@ -49,11 +56,8 @@ class Running:
         values.setdefault("locker", "file")  # Explicit lab profile; services default to TPM.
         config.write_text(json.dumps(values))
         config.chmod(0o600)
-        cmd = [sys.executable, "-m", "purser.service", "--state", str(self.state),
-               "--remote-host", "127.0.0.1", "--remote-port", "0"]
-        if self.vulns:
-            cmd += ["--vulns", ",".join(self.vulns)]
-        cmd += self.args
+        cmd = [*purser_command("purser.service", self.vulns), "--state", str(self.state),
+               "--remote-host", "127.0.0.1", "--remote-port", "0", *self.args]
         self.proc = subprocess.Popen(cmd, cwd=GATEWAY, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True)
         self._wait_ready()
@@ -356,3 +360,17 @@ def test_the_service_migrates_an_older_state_and_says_so(tmp_path):
     finally:
         s.stop()
     assert "migrated state from schema 0" in s.startup_output + s.proc.stdout.read()
+
+
+@pytest.mark.parametrize("command", [
+    ["purser.service"], ["purser.admin", "init"], ["purser.admin", "upgrade", "v9.9.9"],
+    ["purser.admin", "restore", "somewhere"], ["purser.admin", "pane", "--port", "0"], ["purser.admin", "status"]],
+    ids=lambda c: "-".join(c[:2]))
+def test_an_installed_command_cant_turn_a_protection_off(tmp_path, command):
+    """The controls that make a broken build are for tests: no option reaches them (step 62)."""
+    module, *rest = command
+    for flag in (["--vulns", "no_commit_recheck"], ["--vulns=no_commit_recheck"]):
+        out = subprocess.run([sys.executable, "-m", module, "--state", str(tmp_path / "service"), *rest, *flag],
+                             cwd=GATEWAY, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        assert out.returncode == 2 and "unrecognized arguments: --vulns" in out.stderr
+        assert not (tmp_path / "service").exists()  # refused before anything was made

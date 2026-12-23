@@ -36,11 +36,15 @@ def loads_strict(text) -> object:
         raise FrameError("malformed frame") from exc
 
 
-def send_frame(sock: socket.socket, obj: dict) -> None:
+def encode_frame(obj: dict) -> bytes:
     body = json.dumps(obj, separators=(",", ":")).encode()
     if len(body) > MAX_FRAME:
         raise FrameError("frame too large")
-    sock.sendall(_HEADER.pack(len(body)) + body)
+    return _HEADER.pack(len(body)) + body
+
+
+def send_frame(sock: socket.socket, obj: dict) -> None:
+    sock.sendall(encode_frame(obj))
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:

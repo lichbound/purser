@@ -110,7 +110,7 @@ def test_capacity_still_bounds_new_effects(tmp_path):
 
 def test_the_defaults_and_their_configuration():
     assert DEFAULT_LIMITS == {"connections_per_peer": 16, "connections": 256, "pending_approvals": 10,
-                              "pending_root_requests": 5, "delegation_depth": 8}
+                              "pending_root_requests": 5, "delegation_depth": 8, "sign_in_seconds": 10}
     assert admission_limits({"delegation_depth": 4})["delegation_depth"] == 4
     for bad in ({"delegation_depth": 0}, {"surprise": 1}, {"connections": True}, ["x"]):
         with pytest.raises(ValueError):

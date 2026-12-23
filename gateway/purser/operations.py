@@ -25,6 +25,13 @@ from urllib.parse import urlencode
 
 from . import http_tool
 
+# What a Gemini call may carry. Everything else in Google's schema is refused, so a tool or
+# part Google adds later is refused too. The omitted ones make Google's servers, or the model
+# on them, reach somewhere else: urlContext, googleSearch, googleMaps, fileSearch, mcpServers,
+# codeExecution, computerUse; and fileData, whose fileUri may be any public URL.
+GEMINI_PARTS = frozenset({"text", "inlineData", "functionCall", "functionResponse", "thought", "thoughtSignature"})
+GEMINI_RESPONSE = frozenset({"id", "name", "response", "parts"})
+
 CURRENCY = re.compile(r"[a-z]{3}")
 CUSTOMER = re.compile(r"cus_[A-Za-z0-9]{1,64}")
 MODEL = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
@@ -123,8 +130,40 @@ class StripeInvoiceItem:
                 f"{limits['currency'].upper()} only, at most {limits['amount_max']} minor units each")
 
 
+def _gemini_parts(content, what) -> None:
+    """Refuse a content whose parts could make the provider fetch something (`fileData`)."""
+    if not isinstance(content, dict) or set(content) - {"role", "parts"}:
+        raise OpError(f"bad_{what}")
+    parts = content.get("parts", [])
+    if not isinstance(parts, list):
+        raise OpError(f"bad_{what}")
+    for part in parts:
+        if not isinstance(part, dict) or set(part) - GEMINI_PARTS:
+            raise OpError(f"bad_{what}")
+        if "functionResponse" in part:  # a tool's answer may nest media parts of its own
+            answer = part["functionResponse"]
+            if not isinstance(answer, dict) or set(answer) - GEMINI_RESPONSE:
+                raise OpError(f"bad_{what}")
+            nested = answer.get("parts", [])
+            if not isinstance(nested, list) or any(
+                    not isinstance(p, dict) or set(p) != {"inlineData"} for p in nested):
+                raise OpError(f"bad_{what}")
+
+
+def _gemini_tools(tools) -> None:
+    """Only functions the agent runs itself, never a tool Google's servers run."""
+    if not isinstance(tools, list) or any(
+            not isinstance(t, dict) or set(t) != {"functionDeclarations"}
+            or not isinstance(t["functionDeclarations"], list)
+            or any(not isinstance(f, dict) for f in t["functionDeclarations"]) for t in tools):
+        raise OpError("bad_tools")
+
+
 class GeminiGenerate:
-    """One generateContent call to a listed model, with the output length capped by the gateway."""
+    """One generateContent call to a listed model, with the output length capped by the gateway.
+
+    The call reaches the model and nothing else: no web tools, no links for Google to fetch.
+    """
 
     name = "gemini.generate"
     method, prefix = "POST", "/v1beta/models/"
@@ -143,7 +182,8 @@ class GeminiGenerate:
     def path_for(self, model: str) -> str:
         return f"{self.prefix}{model}:generateContent"
 
-    def build(self, fields, limits: dict) -> Built:
+    def build(self, fields, limits: dict, open_tools: bool = False) -> Built:
+        """`open_tools` is the `typed_open_tools` control: tools and file links pass unchecked."""
         allowed = {"model", "contents", "systemInstruction", "tools", "max_output_tokens", "temperature"}
         if not isinstance(fields, dict) or set(fields) - allowed or not {"model", "contents"} <= set(fields):
             raise OpError("bad_fields")
@@ -169,6 +209,12 @@ class GeminiGenerate:
                 if not isinstance(fields[key], dict if key == "systemInstruction" else list):
                     raise OpError(f"bad_{key}")
                 body[key] = fields[key]
+        if not open_tools:
+            for content in contents:
+                _gemini_parts(content, "contents")
+            if "systemInstruction" in fields:
+                _gemini_parts(fields["systemInstruction"], "systemInstruction")
+            _gemini_tools(fields.get("tools", []))
         raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
         if len(raw) > http_tool.MAX_BODY:
             raise OpError("too_large")
@@ -185,7 +231,8 @@ class GeminiGenerate:
 
     def display(self, origin: str, limits: dict) -> str:
         return (f"call Gemini at {origin}: models {', '.join(limits['models'])}, "
-                f"at most {limits['max_output_tokens']} output tokens per call")
+                f"at most {limits['max_output_tokens']} output tokens per call; "
+                "no web search, links or other tools run by Google")
 
 
 REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")

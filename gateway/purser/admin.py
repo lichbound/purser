@@ -183,7 +183,7 @@ def _bounds(args) -> dict:
 def _init(state: Path, args) -> int:
     """`init`: a guided first configuration; no service needed, and none may exist yet (D35(2))."""
     from . import init
-    vulns = [v for v in args.vulns.split(",") if v]
+    vulns = args.vulns
     unknown = set(vulns) - init.VULNERABILITIES
     if unknown:
         print(f"purser-admin: unknown init vulnerabilities {sorted(unknown)}", file=sys.stderr)
@@ -286,7 +286,7 @@ def _upgrade(state: Path, args) -> int:
     say = (lambda text: print(text, file=sys.stderr)) if args.json else print
     try:
         result = Upgrade(state, args.tag, fetch=not args.no_fetch, service=not args.no_service, say=say,
-                         vulns=[v for v in args.vulns.split(",") if v], ready_seconds=args.ready_seconds).run()
+                         vulns=args.vulns, ready_seconds=args.ready_seconds).run()
     except UpgradeError as exc:
         print(f"purser-admin: not upgraded: {exc}", file=sys.stderr)
         return 1
@@ -302,7 +302,7 @@ def _restore(state: Path, args) -> int:
     from .snapshot import SnapshotError, restore
     try:
         result = restore(state, args.dir.expanduser(), previous_lost=args.previous_lost,
-                         vulns=[v for v in args.vulns.split(",") if v])
+                         vulns=args.vulns)
     except SnapshotError as exc:
         print(f"purser-admin: not restored: {exc}", file=sys.stderr)
         return 1
@@ -322,7 +322,8 @@ def _restore(state: Path, args) -> int:
     return 0
 
 
-def main(argv=None) -> int:
+def main(argv=None, vulns=()) -> int:
+    """`vulns` are vulnerable controls, for tests only (testsupport/lab_switches.py): no argument sets them."""
     ap = argparse.ArgumentParser(prog="purser-admin", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
@@ -332,7 +333,6 @@ def main(argv=None) -> int:
     init = sub.add_parser("init")
     init.add_argument("--answers", type=Path, help="answers as JSON instead of questions")
     init.add_argument("--json", action="store_true", help="the result as JSON")
-    init.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     init.add_argument("--platform", choices=("wsl", "linux"), help=argparse.SUPPRESS)  # tests only
     docs = sub.add_parser("doc").add_subparsers(dest="sub", required=True)
     doc = docs.add_parser("add")
@@ -441,14 +441,12 @@ def main(argv=None) -> int:
     up.add_argument("--no-service", action="store_true",
                     help="don't run systemctl: you stop and start the service when asked")
     up.add_argument("--json", action="store_true")
-    up.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     up.add_argument("--ready-seconds", type=float, default=60.0, help=argparse.SUPPRESS)  # tests only
     rest = sub.add_parser("restore")
     rest.add_argument("dir", type=Path)
     rest.add_argument("--previous-lost", action="store_true",
                       help="the current state is gone or unreadable: restore without carrying its revocations")
     rest.add_argument("--json", action="store_true")
-    rest.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     pool = sub.add_parser("pool")
     pool.add_argument("name")
     w = sub.add_parser("watch")
@@ -458,8 +456,8 @@ def main(argv=None) -> int:
         sub.add_parser(name)
     pane = sub.add_parser("pane")
     pane.add_argument("--port", type=int, default=8760)
-    pane.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
     args = ap.parse_args(argv)
+    args.vulns = list(vulns)
     state = args.state.expanduser()
 
     if args.cmd == "init":
@@ -604,7 +602,7 @@ def main(argv=None) -> int:
             result = request(state, "view." + args.cmd)
         elif args.cmd == "pane":
             from .pane import serve
-            serve(state, args.port, [v for v in args.vulns.split(",") if v])
+            serve(state, args.port, args.vulns)
             return 0
         else:
             result = request(state, "pool", pool=args.name)

@@ -8,7 +8,11 @@ outcome follows the commit path's rules:
   TLS, login, a refused sender or recipient) is `Rejected`: nothing went out;
 - that setup runs without the broker's lock (`stage_mail` returns a handoff
   with a `connect` phase), and the final check comes after it;
-- the message is sent under the broker's lock, coupled to the final check;
+- then `upload` sends everything but the message's closing ".", also without
+  the lock: a server slow to answer DATA, or to read a large attachment, holds
+  up only this message. A message without its "." is never delivered (RFC 5321
+  section 4.1.1.10), so the final check is repeated after it, and only then is
+  the "." sent, under the broker's lock;
 - the server's reply to the message is awaited without the lock. 250 is
   accepted; a refusal is `Rejected`; no reply is `LostAck` (uncertain),
   because the server may have taken it.
@@ -76,13 +80,16 @@ def validate_config(cfg: dict) -> dict:
     return cfg
 
 
+END = b".\r\n"  # ends a message, and so submits it
+
+
 def _data(raw: bytes) -> bytes:
     """The message as SMTP carries it: CRLF line ends, leading dots doubled, then "."."""
     data = re.sub(rb"\r\n|\r|\n", b"\r\n", raw)
     data = re.sub(rb"(?m)^\.", b"..", data)
     if not data.endswith(b"\r\n"):
         data += b"\r\n"
-    return data + b".\r\n"
+    return data + END
 
 
 DEFAULT_TIMEOUT = 30.0
@@ -198,6 +205,7 @@ class SmtpReceiver:
     def deliver_mail(self, recipients: list[str], raw: bytes, idem: str):
         handoff = self.stage_mail(recipients, raw, idem)
         handoff.connect()
+        handoff.upload()
         return handoff()
 
     def stage_mail(self, recipients: list[str], raw: bytes, idem: str) -> "_Submission":
@@ -218,18 +226,21 @@ class _SMTP(smtplib.SMTP):
 
 class _Submission:
     """One message: `connect` logs in and gets the sender and recipients accepted
-    (nothing of the message is sent), then calling it starts DATA and sends it.
-    `abort` ends the session; a transaction without DATA delivers nothing.
+    (nothing of the message is sent); `upload` starts DATA and sends all of the
+    message but its closing "."; calling it sends that, which submits it.
+    `abort` ends the session. Without the ".", the server delivers nothing.
 
-    Each phase has a deadline. At it, the connection is shut (through a
-    duplicate of the socket, which STARTTLS doesn't replace), so a reply
-    arriving a byte at a time can't stretch the phase.
+    There are two deadlines: one for `connect`, one from `upload` to the
+    reply. At either, the connection is shut (through a duplicate of the
+    socket, which STARTTLS doesn't replace), so a server answering a byte at
+    a time can't stretch it.
     """
 
     def __init__(self, receiver: SmtpReceiver, recipients: list[str], raw: bytes):
         self.receiver, self.recipients, self.raw = receiver, recipients, raw
         self.server = None
         self.guard = None  # the duplicate socket the deadlines shut
+        self.deadline = None  # from the start of the upload to the server's reply
 
     def _deadline(self) -> Deadline:
         return Deadline(self.receiver.timeout, lambda: self.guard, active=self.receiver.deadlines)
@@ -240,7 +251,10 @@ class _Submission:
             self.guard = None
 
     def abort(self) -> None:
-        if self.server is not None:
+        if self.deadline is not None:  # inside DATA: a QUIT would be read as the message
+            self.deadline.cancel()
+            _close(self.server)
+        elif self.server is not None:
             _quit(self.server)
         self._end()
 
@@ -285,26 +299,29 @@ class _Submission:
             deadline.cancel()
         self.server = server
 
-    def __call__(self):
-        server = self.server
-        deadline = self._deadline()
+    def _fail(self, error):
+        self.abort()
+        raise error
 
-        def fail(error):
-            deadline.cancel()
-            _close(server)
-            self._end()
-            raise error
-
+    def upload(self) -> None:
+        self.deadline = self._deadline()
         try:
-            code, reply = server.docmd("DATA")
+            code, reply = self.server.docmd("DATA")
         except (smtplib.SMTPException, OSError) as e:
-            fail(Rejected(f"DATA failed: {e}"))
+            self._fail(Rejected(f"DATA failed: {e}"))
         if code != 354:
-            fail(Rejected(f"DATA refused: {code}"))
+            self._fail(Rejected(f"DATA refused: {code}"))
         try:
-            server.send(_data(self.raw))
+            self.server.send(_data(self.raw)[:-len(END)])
         except (smtplib.SMTPException, OSError) as e:
-            fail(LostAck(f"sending the message failed partway: {e}"))
+            self._fail(LostAck(f"sending the message failed partway: {e}"))
+
+    def __call__(self):
+        server, deadline = self.server, self.deadline
+        try:
+            server.send(END)
+        except (smtplib.SMTPException, OSError) as e:
+            self._fail(LostAck(f"ending the message failed: {e}"))
 
         def wait() -> None:
             try:

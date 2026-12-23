@@ -46,6 +46,16 @@ def closed_at_once(address) -> bool:
         sock.close()
 
 
+def still_open(sock) -> bool:
+    sock.settimeout(0.05)
+    try:
+        return sock.recv(1) != b""
+    except socket.timeout:
+        return True
+    except OSError:
+        return False
+
+
 @pytest.mark.parametrize("vulns", [(), ("unlimited_connections",)])
 def test_one_peer_cannot_hold_more_than_its_share(tmp_path, vulns):
     s = configured(tmp_path, vulns)
@@ -77,12 +87,14 @@ def test_the_total_is_bounded_before_any_handshake(tmp_path, vulns):
     held = []
     try:
         host, port = s.gateway.split(":")
-        for _ in range(LIMITS["connections"]):  # unauthenticated, mid-handshake
+        for _ in range(LIMITS["connections"] + 2):  # unauthenticated, mid-handshake
             held.append(socket.create_connection((host, int(port)), timeout=5))
         time.sleep(0.3)
-        assert closed_at_once(s.gateway) is not bool(vulns)
+        # Two over the total: the two oldest made room, before any handshake (step 62;
+        # test_unsigned_connections.py has the rest). Without the limit, all six stay.
+        assert [still_open(sock) for sock in held] == [bool(vulns)] * 2 + [True] * 4
         status = s.ok("status")
-        assert (status["refused_connections"] >= 1) is not bool(vulns)
+        assert status["dropped_unsigned"] == (0 if vulns else 2)
         assert not any(e.get("reason") == "too_many_connections" for e in s.journal())  # counted, not journaled
         for sock in held:
             sock.close()

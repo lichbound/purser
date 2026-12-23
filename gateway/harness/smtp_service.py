@@ -7,6 +7,8 @@ checks what the gateway really submitted. `mode` makes it misbehave:
 
     accept        normal
     refuse_rcpt   550 for every recipient (nothing is sent)
+    refuse_start  451 to DATA itself (nothing of the message is sent)
+    drop_upload   close partway through the message (uncertain)
     refuse_data   554 after the message (a definite refusal)
     drop_reply    take the message, then close without replying (uncertain)
     lose          close without replying, and keep nothing (uncertain; never arrived)
@@ -30,7 +32,12 @@ class SmtpService:
         self.cleartext_logins = 0
         self.reply_delay = 0.0  # seconds before each reply line: a slow server
         self.trickle_final = 0.0  # seconds per byte of the reply to the message
+        self.data_delay = 0.0  # seconds before the 354 answering DATA
+        self.read_delay = 0.0  # seconds after the 354 before reading any of the message
         self.messages: list[dict] = []
+        # What arrived of messages whose connection closed before the final ".". A mail
+        # server must drop these (RFC 5321 section 4.1.1.10), so they aren't in `messages`.
+        self.aborted: list[bytes] = []
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(cert, key)
         self.server = socket.socket()
@@ -105,11 +112,25 @@ class SmtpService:
                     rcpts.append(cmd.split(":", 1)[1].strip().strip("<>"))
                     say("250 ok")
                 elif verb == "DATA":
+                    time.sleep(self.data_delay)
+                    if self.mode == "refuse_start":
+                        say("451 not now")
+                        continue
                     say("354 end with .")
+                    if self.mode == "drop_upload":
+                        stream.readline()
+                        return
+                    time.sleep(self.read_delay)
                     body = []
-                    while (data := stream.readline()) not in (b".\r\n", b""):
-                        body.append(data[1:] if data.startswith(b"..") else data)
+                    try:
+                        while (data := stream.readline()) not in (b".\r\n", b""):
+                            body.append(data[1:] if data.startswith(b"..") else data)
+                    except OSError:  # reset, or TLS cut off without a goodbye
+                        data = b""
                     raw = b"".join(body)
+                    if not data:
+                        self.aborted.append(raw)
+                        return
                     if self.mode == "lose":
                         conn.close()
                         return

@@ -61,7 +61,7 @@ Response:
 {"v": 1, "re": "c-17", "ok": false, "error": {"code": "denied", "reason": "revoked", "decision": "d-0042"}}
 ```
 
-- `id` is chosen by the caller and unique per connection. Reusing an `id` on the same connection returns the original response, which supports the T2 retry rule.
+- `id` is chosen by the caller and unique per connection. Reusing an `id` on the same connection returns the original response, which supports the T2 retry rule. The gateway keeps a connection's last 64 responses, up to 512 KiB in all, and always the newest whatever its size (step 62). An `id` older than that is a new request, so an effect is made safe to repeat by its operation ID (`idem`), which is durable, not by its `id`.
 - `decision` names the broker's journal entry for that outcome, whether allowed or denied.
 - Unknown fields are rejected, not ignored, so a smuggled field can't change meaning across versions.
 
@@ -295,10 +295,21 @@ supplies no path, header or body. Each operation is a reviewed definition in
 | Operation | Limits on a grant | Fields | Request built |
 |---|---|---|---|
 | `stripe.invoice_item.create` | `customers` (1–50 `cus_…`), `currency` (3 lowercase letters), `amount_max` (1 to 10^12 minor units) | `customer`, `amount` (integer minor units); optional `currency` (must equal the limit's) and `description` (≤ 500 characters, no control characters except newline and tab) | `POST /v1/invoiceitems`, form-encoded `amount`, `currency`, `customer`[, `description`]; commits `amount` in `currency` |
-| `gemini.generate` | `models` (1–50 names), `max_output_tokens` (1–65,536) | `model`, `contents` (non-empty list of objects); optional `systemInstruction` (object), `tools` (list), `max_output_tokens` (≤ the limit, default the limit), `temperature` (0–2) | `POST /v1beta/models/{model}:generateContent`, JSON with `generationConfig` set by the gateway; commits no money |
+| `gemini.generate` | `models` (1–50 names), `max_output_tokens` (1–65,536) | `model`, `contents` (non-empty list, checked as below); optional `systemInstruction` (one such object), `tools` (function declarations only), `max_output_tokens` (≤ the limit, default the limit), `temperature` (0–2) | `POST /v1beta/models/{model}:generateContent`, JSON with `generationConfig` set by the gateway; commits no money |
 
 A field outside the grant is `denied/out_of_scope`, a value over a ceiling
 `denied/over_limit`, and anything else malformed `malformed/<reason>`.
+
+**What a Gemini call may carry (step 62).** The call reaches the model and nothing else.
+A content has only `role` and `parts`; a part only `text`, `inlineData`, `functionCall`,
+`functionResponse`, `thought` and `thoughtSignature`; a function response only `id`,
+`name`, `response` and `parts`, whose entries hold only `inlineData`. Each entry of `tools`
+is exactly `{"functionDeclarations": [...]}`. Everything else is refused, whether or not
+Google has it yet: `urlContext`, `googleSearch`, `mcpServers`, `codeExecution` and the
+other tools Google runs, and `fileData`, whose link may be any public address. The reasons
+are `bad_contents`, `bad_systemInstruction` and `bad_tools`. A signed root's text ends the
+operation's line with "no web search, links or other tools run by Google"; requests
+already waiting keep the text they were stored with.
 
 - **Grants.** `issue_root`, `handle.derive` and `agent.invite` take `operations`, a
   list of `{"op", "origin", "limits"}` with one entry per operation and origin, and
@@ -362,9 +373,10 @@ positive integer; labs use the same defaults.
 | `pending_approvals` | 10 open approval requests per root lineage | `unavailable/too_many_pending` on `approval.request`; a replayed ID still returns its request |
 | `pending_root_requests` | 5 undecided, unexpired `root.request`s per client | `unavailable/too_many_pending`; replays and other clients are unaffected |
 | `connections_per_peer` | 16 authenticated remote connections per peer | The connection's first signed request is refused `unavailable/too_many_connections` and journaled; three refusals close it |
-| `connections` | 256 remote connections, including ones mid-handshake | Closed before any TLS handshake; counted in status `refused_connections`, never journaled, so an unauthenticated caller can't grow the journal |
+| `connections` | 256 remote connections, including ones mid-handshake | The connection open longest without signing in is closed to make room, and counted in status `dropped_unsigned` (step 62). If every connection is signed in, the new one is closed before any TLS handshake and counted in `refused_connections`. Neither is journaled, so an unauthenticated caller can't grow the journal |
+| `sign_in_seconds` | 10 seconds from being accepted to the first accepted signed request (step 62) | Closed, whatever it has sent, and counted in `dropped_unsigned`. Pairing and enrollment frames don't extend it. Connect when ready to sign |
 
-The service's `status` adds `limits` and `refused_connections`. Local control-channel
+The service's `status` adds `limits`, `refused_connections` and `dropped_unsigned`. Local control-channel
 peers in a lab are not counted against connection limits.
 
 **Journal time.** Each entry recorded from step 43 on carries
@@ -702,6 +714,7 @@ A grant's `endpoints` are strings of the form `METHOD scheme://host[:port]/path`
 - **Reconciling** an uncertain request resends it with the same `Idempotency-Key`, and only using its original HTTP account marked `idempotent`. Elsewhere a resend could act twice, so it stays uncertain. **A resend needs live authority (D24):** every grant the original needed (for an approved request, the requester's too) must still be live, on a certain clock. Otherwise nothing is resent and the request stays uncertain with its reservation. **A resend also needs the current envelope (D31-C1, step 46):** for a request under a signed root, the endpoint must still lie inside the envelope of the person who signed the acting grant's root (for an approved request, the approver's), checked before connecting and again after. Otherwise nothing is contacted or sent, and the request stays uncertain with its reservation. **Nor after the account's idempotency window (D29):** an HTTP account may carry `window` seconds (Stripe: 86400). A resend happens only while the time since the original send, by the clock's larger estimate, is less than the window. The send time is recorded with the request before handoff; with no recorded time, nothing is resent. An uncertain request is settled at most once, even by concurrent reconcilers.
 - **Deadlines.** Setting up (connect, TLS) and sending plus the whole reply each have a deadline of the HTTP timeout; at it the gateway shuts the connection. Missing the first is `failed`, the second `uncertain`. Mail is the same with the mail server's timeout, setup including login, sender, and recipients.
 - **Connecting comes before the final check.** The gateway opens the connection (and TLS) without holding its lock, then runs the final check, then sends the request. Authority that ends while connecting stops the request, and a slow server doesn't hold up other requests. A connection that fails is `failed`: nothing was sent. Mail does the same: connecting, TLS, login, sender, and recipients come first; `DATA` and the message follow the final check.
+- **A mail is uploaded before its last check (step 62).** After the final check, the gateway sends `DATA` and all of the message but its closing `.`, again without its lock, so a server slow to take a large attachment holds up nothing else. A message without its `.` isn't submitted (RFC 5321 §4.1.1.10). The final check then runs again, and only then does the `.` go out. If authority ended meanwhile, the connection is closed, the agent gets the denial, and the send is recorded `uncertain` with that reason and keeps its reservation: the mail was stopped, but only the server could say it dropped the part it had. A server that refuses `DATA` is `failed`; a connection lost partway is `uncertain`. An HTTP request is still written under the lock, bounded by the HTTP timeout.
 - **Approvals.** `http.send` is approvable like the other effects. The request must hold `http`, and the approver's grant must cover the endpoint.
 
 ## The approval step
@@ -842,7 +855,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
 | `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |
 | `clock.read` | `{}` | `{"now", "measured", "certain"}` |
-| `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, `send.connected`, or `send.handed` |
+| `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, `send.connected`, `send.uploaded`, or `send.handed` |
 | `resume` | `{}` | Release the most recent pause |
 | `pool` | `{"pool"}` | `{"limit", "reserved", "spent"}` |
 | `journal` | `{}` | All journal entries |
@@ -936,7 +949,9 @@ are not widened; issue new roots/invites naming the imported account.
 
 `status` also gives `grants`, `roots`, `effects_held`, `approvals_pending`, and `denials`.
 
-Service vulnerable controls (`--vulns`, tests only): `operator_test_ops` (the socket accepts the test-only operations), `open_operator_socket` (mode 0666, and any user may speak), and `operator_reads_tokens` (the grants view includes tokens).
+**Vulnerable controls** are for tests. Since step 62 no installed command has an option for them: tests start the service or `purser-admin` with one through `gateway/testsupport/lab_switches.py`. (The lab's own broker process, above, still takes `--vulns`; it isn't what a service runs.)
+
+Service vulnerable controls: `operator_test_ops` (the socket accepts the test-only operations), `open_operator_socket` (mode 0666, and any user may speak), and `operator_reads_tokens` (the grants view includes tokens).
 
 **The operator pane** (`purser-admin pane [--port 8760]`) serves these views over HTTP on 127.0.0.1 only:
 - **Signing in:** the link printed at start is `http://localhost:PORT/#token=T`. The fragment is never sent to a server; the page keeps `T` in `sessionStorage` and sends `Authorization: Bearer T` with every `/api/...` request, or the answer is `401`. The page itself (`/`, `/app.js`, `/style.css`) holds no data and needs no token. **No cookie is used**, because cookies are scoped to a host name, not a port (step 32).
@@ -1060,7 +1075,7 @@ Vulnerable controls (tests only): broker `first_key_unconfirmed`, `first_key_any
   `handle.describe` and `grant_status` report the same. People, devices and agent sessions stay.
   The elapsed clock carries on from the snapshot under D7. Uncertain effects keep their budgets.
 - Vulnerable controls (tests only): `snapshot_unlocked` (service), `restore_unchecked_manifest`,
-  `restore_keeps_roots`, `restore_no_epoch`, `restore_forgets_revocations` (`restore --vulns`).
+  `restore_keeps_roots`, `restore_no_epoch`, `restore_forgets_revocations`.
 
 <a id="upgrade"></a>**Upgrades** (step 58, D35-C4). `purser-admin upgrade TAG [--no-fetch] [--no-service]
 [--json]` is a command-line tool; it uses the operator socket only for `status`, `check` and
@@ -1073,7 +1088,7 @@ TAG`, `systemctl --user start purser`, waits up to 60 s for `status` (stopping e
 --user is-active purser` fails), and runs `check`. `--json` gives `{"upgraded": TAG | null, "from"
 (the previous commit), "snapshot", "schema": {"before", "after"}}`, and on failure `"failed"`,
 `"rolled_back"` (`"code"`, or null when the schema moved) and `"restore"` (the command to run). Exit 0
-only when upgraded. Vulnerable controls (tests only, `--vulns`): `upgrade_skips_check`,
+only when upgraded. Vulnerable controls (tests only): `upgrade_skips_check`,
 `upgrade_without_snapshot`, `upgrade_dirty_tree`, `upgrade_allows_downgrade`, `upgrade_restores_itself`.
 
 **The certificate timer** (step 58): `python3 -m purser.units cert-timer --state DIR --dir UNITDIR`
@@ -1248,7 +1263,7 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
 - `status` gains `"portal": {"origin", "port", "sessions", "push": {"available", "sent", "failed",
   "dropped", "subscriptions"}}`, or `null` with no portal.
 
-Portal vulnerable controls (tests only, through the service's `--vulns`): `portal_any_host`,
+Portal vulnerable controls (tests only): `portal_any_host`,
 `portal_no_origin_check`, `portal_any_origin`, `portal_no_session`, `portal_other_persons_view`,
 `portal_reusable_challenge`, `portal_session_outlives_device`, `portal_shows_handles`,
 `portal_no_idle_timeout`, `enroll_unchecked_create`. Broker controls for step 48: `enroll_without_existing_device`, `pending_device_signs`, `enroll_code_reuse`; device helper: `enroll_code_in_query`. Push (step 49): `push_payload_details`, `push_to_revoked_device`, `push_any_endpoint`, `push_follows_redirects`, `push_repeat`, `push_marks_before_delivery` (step 52). Step 50: portal `portal_any_device_signs`, `portal_truncated_display`; broker `portal_stop_widens`.
@@ -1319,6 +1334,7 @@ scope, file-key custody and operator handling of old copies.
 | `write.published` | That, plus the version in the store, whose attribution names the decision |
 | `send.intent` | The send decision, the operation ID, and a reservation in every pool |
 | `send.connected` | That, plus an open connection to the service (HTTP, and mail through a mail server only); nothing of the effect has been sent. The final check comes after this point |
+| `send.uploaded` | The same, and the mail server holds all of the message but its closing `.` (mail through a mail server only). The final check is repeated after this point |
 | `send.handed` | That, plus whatever the receiver did |
 
 On startup, the broker resolves anything left between intent and outcome:

@@ -1112,8 +1112,7 @@ def main() -> None:
     p.add_argument("--gateway", required=True, help="host:port of the gateway")
     p.add_argument("--code", required=True, help="the one-time code the gateway showed")
     p.add_argument("--name", default="you", help="your name, for the passkey")
-    run = sub.add_parser("run")
-    run.add_argument("--vulns", default="", help=argparse.SUPPRESS)  # tests only
+    sub.add_parser("run")
     sub.add_parser("notify-test", help="submit a generic local notification; no gateway or saved identity")
     account = sub.add_parser("account")
     account.add_argument("action", choices=["add", "rotate", "adopt", "revoke"])
@@ -1179,7 +1178,7 @@ def main() -> None:
             return
         device.serve()
         print(f"Approvals page: {ORIGIN}  (Ctrl-C to stop)")
-        device.monitor = NoticeMonitor(device, vulns=filter(None, args.vulns.split(",")))
+        device.monitor = NoticeMonitor(device)
         device.monitor.start()
         webbrowser.open(ORIGIN)
         try:

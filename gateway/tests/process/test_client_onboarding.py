@@ -223,3 +223,34 @@ def test_fresh_invitation_itself_carries_no_operations(onboard, vulnerable):
     with Client.remote(ident) as c:
         assert bool(c.describe()["ops"]) is vulnerable
     assert s.api.log == []
+
+
+def test_a_model_can_ask_for_a_typed_operation_and_read_what_it_was_given(onboard):
+    """Step 62: every scope field the gateway takes, asked for through the tool, signed on the
+    device, then shown back. GitHub itself is never contacted: the call is refused first."""
+    s = onboard
+    config = json.loads((s.state / "service.json").read_text())
+    caps = config["root_request_caps"]
+    caps["spend"] = {"usd": 1000}
+    for envelope in caps.get("envelopes", {}).values():
+        envelope["endpoints"] = envelope.get("endpoints", []) + ["POST https://api.github.com/repos/me/"]
+    s.args = ["--remote-port", s.gateway.split(":")[1]]  # the enrolled agent keeps its address
+    s.stop()
+    (s.state / "service.json").write_text(json.dumps(config))
+    s.start()
+    typed = {"op": "github.issue.create", "origin": "https://api.github.com", "limits": {"repos": ["me/notes"]}}
+    s.scope = {"ops": ["http", "read"], "budget": 2, "expires_in": 300, "operations": [typed],
+               "spend": {"usd": 500}, "max_reads": 7}
+    mc = s.start_mcp()
+    tools = {t["name"]: t for t in mc.rpc("tools/list")["result"]["tools"]}
+    offered = tools["request_access"]["inputSchema"]["properties"]["scope"]["properties"]
+    assert set(s.scope) <= set(offered)
+    rid = request(s, mc)
+    shown = s.device.gateway.call("root.show", request=rid)["result"]["display"]
+    assert "operation: open GitHub issues at https://api.github.com in me/notes" in shown
+    assert decide_on_device(s.device, s.passkey, rid)["ok"]
+    assert mc.tool("adopt_access", request=rid)[0]["adopted"]
+    held = mc.tool("purser_authority")[0]
+    assert held["operations"] == [typed] and held["spend_left"] == {"usd": 500} and held["reads_left"] == 7
+    out, err = mc.tool("call_operation", op="github.issue.create", fields={"repo": "me/other", "title": "x"})
+    assert err and out["reason"] == "out_of_scope"

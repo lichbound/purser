@@ -47,8 +47,8 @@ def run_init(tmp_path, state, *args, vulns=(), stdin=None, umask=None, prelude="
     if not bin_dir.exists():
         fake_tools(tmp_path)
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-    argv = ["--state", str(state), "init", "--json", *args] + (["--vulns", ",".join(vulns)] if vulns else [])
-    code = prelude + f"\nimport sys\nfrom purser.admin import main\nsys.exit(main({argv!r}))\n"
+    argv = ["--state", str(state), "init", "--json", *args]
+    code = prelude + f"\nimport sys\nfrom purser.admin import main\nsys.exit(main({argv!r}, vulns={list(vulns)!r}))\n"
     out = subprocess.run([sys.executable, "-c", code], cwd=GATEWAY, env=env, input=stdin, capture_output=True,
                          text=True, timeout=60, preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
     result = json.loads(out.stdout) if out.stdout.strip().startswith("{") else None
