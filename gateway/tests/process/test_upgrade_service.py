@@ -288,3 +288,15 @@ def test_every_upgrade_takes_a_snapshot_first(box, vulns):
     assert r.returncode == 0, r.stderr
     taken = list(box.snapshots.glob("before-v0.2.0-*")) if box.snapshots.exists() else []
     assert (len(taken) == 1) != bool(vulns) and (result["snapshot"] is None) == bool(vulns)
+
+
+def test_a_fetch_that_fails_says_why(template, tmp_path):
+    """A tag made here that differs from origin's stops the fetch; the message names the tag."""
+    from purser.upgrade import Upgrade, UpgradeError
+    repo = tmp_path / "repo"
+    git(tmp_path, "clone", "-q", str(template), str(repo))
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.test", "tag", "-f", "-a", "v0.2.0", "-m", "local",
+        "v0.2.0^{}")
+    with pytest.raises(UpgradeError) as exc:
+        Upgrade(tmp_path / "service", "v0.2.0", repo=repo, say=lambda *a: None).preflight()
+    assert "v0.2.0" in str(exc.value) and "would clobber existing tag" in str(exc.value)

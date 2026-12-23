@@ -89,6 +89,19 @@ def test_init_writes_a_config_the_service_starts_in_signed_mode(tmp_path):
         s.stop()
 
 
+@pytest.mark.parametrize("version, expected", [("255", "present"), ("256", "service"), ("259", "service")])
+def test_the_probe_knows_when_systemd_opens_the_tpm_itself(tmp_path, monkeypatch, version, expected):
+    """Before systemd 256 the user needs /dev/tpmrm0; from then on systemd's own service opens it (D35-C6)."""
+    from purser import init
+    monkeypatch.setattr(init, "Path", lambda p: tmp_path if p == "/dev/tpmrm0" else Path(p))
+    monkeypatch.setattr(init.os, "access", lambda *a: False)
+    replies = {"systemd-creds": f"systemd {version} ({version}.1)\n", "systemd-analyze": "yes\n"}
+    monkeypatch.setattr(init, "run_read_only", lambda ran, argv, vulns=():
+                        subprocess.CompletedProcess(argv, 0, replies[argv[0]], "") if argv[0] in replies else None)
+    found = init.probe("linux")
+    assert (found.linux_tpm, found.tpm2_stack) == (expected, True)
+
+
 # What init finds is pinned, so each test means the same on a machine with a TPM and one without (W12(b)).
 PIN_TPM = textwrap.dedent("""
     from dataclasses import replace
@@ -214,7 +227,8 @@ def test_a_mail_configuration_others_can_read_stops_init(tmp_path):
 
 def test_a_config_the_service_would_refuse_writes_nothing(tmp_path):
     state = tmp_path / "service"
-    bad = {"origin": "https://Portal.ts.net:8755", "cert": "/nonexistent/c.pem", "key": "/nonexistent/k.pem"}
+    bad = {"origin": "https://Portal.ts.net:8755", "cert": "/nonexistent/c.pem", "key": "/nonexistent/k.pem",
+           "port": 0}  # any free port: a gateway on this machine may hold 8755
     code, result, _ = run_init(tmp_path, state, "--answers", str(answers(tmp_path, portal=bad)))
     assert code == 1 and "would refuse" in result["error"]
     assert not (state / "service.json").exists()

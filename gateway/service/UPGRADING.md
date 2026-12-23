@@ -30,7 +30,8 @@ purser-admin upgrade v0.59.1
 It fetches tags, runs `check`, takes a snapshot to `~/.purser/snapshots/before-TAG-TIME`, stops the
 service, checks out the tag, starts it, and runs `check` again. Afterwards:
 
-- `purser-admin status`: the new schema, and the clock certain;
+- `purser-admin status`: the new schema, and the clock certain (if the machine has restarted, first run
+  `purser-admin clock confirm`, from the release after `v0.62.0`);
 - `purser-admin check`: everything ok, or a warning you understand;
 - a phone approval or one agent request: the portal and agents still work. **Your grants, people,
   devices, sessions and accounts are unchanged by an upgrade.**

@@ -83,7 +83,7 @@ OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", 
                 "view.journal", "view.grants", "view.effects", "view.approvals", "view.agents",
                 "view.portal", "view.devices", "portal.signout", "check",
                 "person.add", "person.pending", "person.confirm", "person.decline", "snapshot",
-                "envelope.show", "envelope.change"}
+                "envelope.show", "envelope.change", "clock.confirm"}
 VIEWS = {"view.grants", "view.effects", "view.approvals", "view.agents", "view.accounts"}
 TEST_ONLY = {"peer.attach", "receiver.attach", "adapter.attach", "clock.advance", "clock.certain",
              "pause.arm", "resume", "journal", "journal.room", "issue_root", "revoke_grant",
@@ -319,6 +319,13 @@ class Service:
                 return envelope_change.show(b.root_requests.caps, args.get("person"))
         if op == "envelope.change":  # W12(a), D35-C7: change a person's envelope while running
             return envelope_change.change(self, args)
+        if op == "clock.confirm":  # D7: the operator says the machine's time is right after a reboot
+            with b.lock:
+                if b.clock.certain:
+                    return {"confirmed": False, "certain": True}  # nothing to confirm
+                b.clock.certain = True
+                b.journal.record("operator", action=op)
+            return {"confirmed": True, "certain": True}
         if op == "check":  # read-only: is this service set up right? (purser/check.py)
             from . import check
             return check.live(self)

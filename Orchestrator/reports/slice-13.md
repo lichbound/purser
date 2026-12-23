@@ -4,8 +4,8 @@
 change; the gateway half is [step 61](../../gateway/reports/gateway-61-envelope-change.md). Bosun
 still imports no Purser code. No live service, identity, credential or system setting was touched.
 
-**Status:** built and tested here against a real signed-mode service and a stand-in Gemini. Not yet
-run on the VM (see "On the VM" below).
+**Status:** built and tested here against a real signed-mode service and a stand-in Gemini. Run on
+the VM on 2026-12-23: the change worked both ways ([VM results](#vm-results-2026-12-23)).
 
 ## Why
 
@@ -59,6 +59,27 @@ The test for W12(a) on the golden-path VM, after the change is released:
 3. Run the next report; approve the renewal on the phone; the report's calls go to NEW.
 
 No restart and no edit to `service.json` or `~/.bosun`.
+
+## VM results (2026-12-23)
+
+Written up from the report of the session that ran it on Matt's PC; the evidence is kept there. The golden-path VM
+(Ubuntu 26.04.1) was first upgraded from `v0.60.1` to `v0.62.0` with `purser-admin upgrade` (schema 13 before and after).
+
+| Change | Next report | Result |
+| --- | --- | --- |
+| `gemini-3.5-flash-lite` to `gemini-3.5-flash` | `golden-real-000004` | Call 1: HTTP 200 in 11 s. Call 2: **uncertain** 30.7 s after its intent, matching the default `http_timeout` of 30 s. The report can't finish |
+| back to `gemini-3.5-flash-lite` | `golden-real-000005` | Completed: 4 calls, all HTTP 200, and one email accepted (SMTP 250) after approval |
+
+- **W12(a) is met.** Each change took the two commands and Matt's approval on the phone; the configuration kept the old
+  model until then. Neither needed a restart, or a hand edit of `service.json` or Bosun's model settings.
+- **The uncertain call was handled as designed:** Bosun didn't retry it, and its reservation is still held.
+- **Two hand edits had other causes:** confirming the clock after the VM restarted ([since fixed](../../gateway/reports/followup-2026-12-23-clock.md)),
+  and setting the stuck run aside, as on 2026-12-05.
+- Afterwards `check` warns, correctly, that the superseded root names an endpoint the envelope no longer holds. A root
+  request expired after about 5 minutes, and Bosun asked again by itself.
+
+**Open, not decided or built:** a longer or per-operation HTTP limit for model calls, and a Bosun command to abandon a
+stuck run.
 
 ## Limits
 

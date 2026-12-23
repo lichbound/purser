@@ -26,6 +26,10 @@ from . import migrations
 CERT_SOON_DAYS = {"gateway": 30, "portal": 14}  # warn when a certificate ends sooner
 
 
+CLOCK_PAUSED = ("uncertain: this machine restarted, so grants and approvals are paused until you run "
+                "`purser-admin clock confirm` (D7)")
+
+
 def _item(check: str, status: str, detail: str) -> dict:
     return {"check": check, "status": status, "detail": detail}
 
@@ -214,7 +218,7 @@ def live(service) -> dict:
     items.append(_item("schema", "ok" if schema == migrations.LATEST else "fail", f"{schema}"))
     with b.lock:
         items.append(_item("clock", "ok" if b.clock.certain else "warn",
-                           "certain" if b.clock.certain else "uncertain: deadline-bound work is paused (D7)"))
+                           "certain" if b.clock.certain else CLOCK_PAUSED))
         locker = b.locker.status()
         items.append(_item("locker", "ok" if locker["available"] else "fail",
                            locker["backend"] if locker["available"] else f"unavailable: {locker['reason']}"))

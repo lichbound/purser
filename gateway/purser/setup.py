@@ -3,7 +3,7 @@
 One command, run as the person hosting the gateway:
 
 1. **System changes, on one yes.** It looks at the machine (read-only, as `init` does), lists every
-   system change it needs with its exact commands, and asks once. A yes runs those commands and
+   system change it needs (`show` prints the exact commands), and asks once. A yes runs those commands and
    no others; anything else runs nothing and leaves the list for the operator to run by hand.
 2. **Three questions:** the person's name, whom their agents may email, and whether the
    recommended settings are right. Any setting can be changed there first. No cap is chosen silently.
@@ -42,6 +42,7 @@ VULNERABILITIES = frozenset({
     "setup_file_without_tpm",     # without a TPM it quietly uses the lab file backend
     "setup_adopts_existing",      # a gateway it didn't start is taken over
     "setup_keeps_mail_file",      # the mail password's temporary file is left behind
+    "clock_confirmed_without_yes",  # after a reboot the machine's time is confirmed whatever the answer
 })
 
 RELEASES = {"24.04": "noble", "26.04": "resolute"}
@@ -321,12 +322,19 @@ class Setup:
             self.say("Setup needs to make these changes to this machine:\n")
             for n, c in enumerate(changes, 1):
                 self.say(f"  {n}. {c.why}.")
-                for command in c.commands:
-                    self.say(f"       {shlex.join(command)}")
             self.say("\nEverything else stays in your own account: Purser's service, its settings and its command.")
-            if not init._yes(self.ask("Make these changes? (yes/no)", "no")) \
-                    and "setup_changes_without_yes" not in self.vulns:
-                raise SetupError("Nothing was changed. Run the commands above yourself if you'd rather. " + AGAIN)
+            if any(c.restart for c in changes):
+                self.say("Afterwards this machine needs one restart, and then you run setup again.")
+            while (answer := self.ask("Make these changes? Type yes, no, or show to see the exact commands", "no")
+                   .strip().lower()) == "show":
+                for n, c in enumerate(changes, 1):
+                    self.say(f"\n  {n}. {c.why}.")
+                    for command in c.commands:
+                        self.say(f"       {shlex.join(command)}")
+                if any("MACHINE-NAME" in command for c in changes for command in c.commands):
+                    self.say("\n  MACHINE-NAME becomes this machine's Tailscale name, known once it is connected.")
+            if not init._yes(answer) and "setup_changes_without_yes" not in self.vulns:
+                raise SetupError("Nothing was changed. " + AGAIN)
             for change in changes:
                 self.approved.update(tuple(command) for command in change.commands)
                 for command in change.commands:
@@ -407,7 +415,7 @@ class Setup:
                 "portal": portal, **self.lab.get("answers", {})}
 
     def locker(self, host: init.Host) -> str:
-        if "setup_file_without_tpm" in self.vulns and not host.tpm_helper and host.linux_tpm != "openable":
+        if "setup_file_without_tpm" in self.vulns and not host.tpm_helper and host.linux_tpm not in init.TPM_USABLE:
             return "file"
         return self.lab.get("locker") or ("tpm" if host.platform == "wsl" else "linux-tpm")
 
@@ -483,6 +491,12 @@ class Setup:
             units.write_file(unit_dir / name, text)
         self.systemctl("daemon-reload")
         self.systemctl("enable", "--now", "purser-cert.timer")
+
+    def clock(self) -> None:
+        """The machine restarted since Purser first ran: approvals wait for a look at its time (D7)."""
+        from .admin import confirm_clock
+        if not confirm_clock(self.state, self.ask, self.say, self.vulns):
+            raise SetupError("Correct the machine's time (see `timedatectl`). " + AGAIN)
 
     # ---- 4. the first phone ----
 
@@ -576,6 +590,7 @@ class Setup:
         host = self.machine()
         self.configure(host)
         self.start()
+        self.clock()
         person = self.kept()["person"]
         self.phone(person)
         self.folder(person)

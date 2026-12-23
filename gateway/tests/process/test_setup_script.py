@@ -45,8 +45,29 @@ def test_the_newest_release_is_fetched_once_and_setup_starts(tmp_path, repo):
     assert out.returncode == 1 and out.stderr  # setup itself ran, and stopped: no one said yes here
     release(repo, "v0.70.0", [("v0.70.0", 13)])
     home, out = run(tmp_path, GATEWAY / "service/setup.sh", PURSER_REPO=str(repo))
-    assert "Fetching" not in out.stdout  # going on, not upgrading
-    assert git(home / "purser", "describe", "--exact-match", "--tags") == "v0.64.0"
+    assert "Fetching" not in out.stdout and "Purser v0.70.0" in out.stdout  # not set up yet: the newest code
+
+    # Once Purser has settings, only `purser-admin upgrade` moves it.
+    (home / ".purser/service").mkdir(parents=True)
+    (home / ".purser/service/service.json").write_text("{}")
+    release(repo, "v0.71.0", [("v0.71.0", 13)])
+    for env in ({}, {"PURSER_VERSION": "v0.71.0"}):
+        _, out = run(tmp_path, GATEWAY / "service/setup.sh", PURSER_REPO=str(repo), **env)
+        assert "Purser v0.70.0" in out.stdout
+
+
+def test_a_branch_moves_with_a_new_push_but_never_over_local_changes(tmp_path, repo):
+    git(repo, "checkout", "-q", "-b", "trial")
+    home, _ = run(tmp_path, GATEWAY / "service/setup.sh", PURSER_REPO=str(repo), PURSER_VERSION="trial")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "a fix")
+    run(tmp_path, GATEWAY / "service/setup.sh", PURSER_REPO=str(repo), PURSER_VERSION="trial")
+    assert git(home / "purser", "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+    before = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "another")
+    (home / "purser/RELEASES.md").write_text("mine")
+    _, out = run(tmp_path, GATEWAY / "service/setup.sh", PURSER_REPO=str(repo), PURSER_VERSION="trial")
+    assert "local changes" in out.stdout and git(home / "purser", "rev-parse", "HEAD") == before
+    assert (home / "purser/RELEASES.md").read_text() == "mine"
 
 
 def test_a_folder_that_is_not_a_release_is_left_alone(tmp_path, repo):

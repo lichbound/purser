@@ -141,7 +141,7 @@ class Upgrade:
             raise UpgradeError("bad_tag", "a release tag looks like v0.58.0")
         if self.fetch:
             self.say("Fetching release tags from origin...")
-            git("fetch", "--tags", "--quiet", "origin", repo=self.repo)
+            git("fetch", "--tags", "origin", repo=self.repo)  # not --quiet, which hides why it refused a tag
         if git("cat-file", "-t", f"refs/tags/{self.tag}", repo=self.repo, check=False) != "tag":
             raise UpgradeError("unknown_tag", f"{self.tag} isn't an annotated tag here")
         if git("status", "--porcelain", "--untracked-files=no", repo=self.repo) and \

@@ -72,7 +72,7 @@ PINNED = textwrap.dedent("""
     def probe(self):
         up = done("up")
         return init.Host(platform="linux", user="matt", systemd=True, linger=done("linger"), tpm_helper=False,
-                         linux_tpm="absent" if done("no-tpm") else
+                         linux_tpm="absent" if done("no-tpm") else "service" if done("systemd-256") else
                          "openable" if done("group") and done("restarted") else "present",
                          tpm2_stack=done("packages"), bwrap="ok" if done("packages") else "missing",
                          tailscale={"state": "Running" if up else "NeedsLogin",
@@ -216,7 +216,10 @@ def sign_in(machine, run, answer="y"):
 def test_a_fresh_machine_becomes_a_checked_gateway(machine):
     # One yes makes every change, and nothing ran before it.
     run = machine.setup()
+    plain = run.answer("Make these changes?", "show")  # what, in words; the commands only when asked for
+    assert "sudo" not in plain and "MACHINE-NAME" not in plain and "needs one restart" in plain
     shown = run.until("Make these changes?")
+    assert "becomes this machine's Tailscale name" in shown
     assert machine.log() == [] and not machine.state.exists()
     listed = [line.strip() for line in shown.splitlines() if line.strip().startswith(("sudo ", "tailscale "))]
     run.answer("", "yes")
@@ -275,6 +278,14 @@ def test_a_fresh_machine_becomes_a_checked_gateway(machine):
     assert (machine.state / "service.json").read_bytes() == config and machine.changes() == before
 
 
+def test_where_systemd_opens_the_tpm_there_is_no_group_and_no_restart(machine):
+    machine.mark("systemd-256")
+    run = machine.setup()
+    assert "restart" not in run.answer("Make these changes?", "yes")
+    questions(run)  # in the same run
+    assert not any("usermod" in c for c in machine.changes())
+
+
 def approve(tab, passkey, approval):
     begin = tab.post("/api/decide/begin", {"id": approval, "approve": True}).json()
     a = passkey.assert_(unb64url(begin["challenge"]))
@@ -305,6 +316,7 @@ def test_a_failed_change_stops_setup_and_only_what_is_left_is_asked_again(machin
     assert code == 1 and "HTTPS Certificates" in text and "enable-linger" not in " ".join(machine.changes())
     (machine.dir / "broken-certificate").unlink()
     run = machine.setup()
+    run.answer("Make these changes?", "show")
     shown = run.answer("Make these changes?", "yes")
     assert "tailscale cert" in shown and "enable-linger" in shown
     assert "apt-get" not in shown and "tailscale up" not in shown

@@ -104,6 +104,8 @@ def test_prerequisites_name_their_fixes():
     openable = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="openable")))
     assert openable["locker"]["status"] == "ok" and "linux-tpm" in openable["locker"]["detail"]
     # Ubuntu 26.04 out of the box: the device opens, but systemd lacks a TPM library (D35-C6).
+    service = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="service")))
+    assert service["locker"]["status"] == "ok" and "fix" not in service["locker"]
     partial = by_name(init.prerequisites(host(platform="linux", tpm_helper=False, linux_tpm="openable",
                                               tpm2_stack=False)))
     assert partial["locker"]["status"] == "warn" and "libtss2-rc0t64" in partial["locker"]["fix"]

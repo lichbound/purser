@@ -27,6 +27,7 @@ import json
 import os
 import platform as platform_mod
 import pwd
+import re
 import shlex
 import shutil
 import socket
@@ -37,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import check as check_mod
+from .locker import LinuxTpmBackend
 
 VULNERABILITIES = frozenset({
     "init_overwrites_state",    # an existing service.json or database is replaced
@@ -47,7 +49,9 @@ VULNERABILITIES = frozenset({
 })
 
 # The only commands `init` runs. Each only reads.
-READ_ONLY = (("loginctl", "show-user"), ("tailscale", "status", "--json"), ("systemd-analyze", "has-tpm2"))
+READ_ONLY = (("loginctl", "show-user"), ("tailscale", "status", "--json"), ("systemd-analyze", "has-tpm2"),
+             ("systemd-creds", "--version"))
+TPM_USABLE = ("openable", "service")
 MIN_PYTHON = (3, 10)
 MIN_CRYPTOGRAPHY = (41,)
 SUGGESTED = {"ops": ["derive", "read", "write", "send"], "max_seconds": 7 * 86400, "budgets": {"send": 50}}
@@ -79,7 +83,8 @@ class Host:
     systemd: bool
     linger: bool | None            # None: couldn't tell
     tpm_helper: bool               # WSL: Purser's Windows TPM helper and cmd.exe are there
-    linux_tpm: str                 # "absent", "present" (not openable by this user) or "openable"
+    linux_tpm: str                 # "absent", "present" (not openable by this user), "openable", or
+                                   # "service": systemd 256+ opens it for any user (D35-C6)
     tailscale: dict | None         # {"state", "name"} or None when not installed
     bwrap: str                     # "ok", "missing" or "fails: ..."
     python: tuple = field(default_factory=lambda: sys.version_info[:3])
@@ -139,6 +144,10 @@ def probe(platform: str | None = None, vulns=()) -> Host:
         # systemd needs every TPM library too (Ubuntu 26.04 left out libtss2-rc): "partial" isn't enough.
         out = run_read_only(ran, ["systemd-analyze", "has-tpm2"], vulns)
         tpm2_stack = None if out is None else out.returncode == 0
+        out = run_read_only(ran, ["systemd-creds", "--version"], vulns)
+        found = re.match(r"systemd (\d+)\b", out.stdout) if out is not None and out.returncode == 0 else None
+        if found and int(found.group(1)) >= LinuxTpmBackend.USER_SCOPED_FROM:
+            linux_tpm = "service"
     tailscale = None
     out = run_read_only(ran, ["tailscale", "status", "--json"], vulns)
     if out is not None:
@@ -198,11 +207,14 @@ def prerequisites(host: Host) -> list[dict]:
                            else "the Windows TPM helper wasn't found; only the lab file backend is available",
                            None if host.tpm_helper else "build it: see gateway/locker/README.md"))
     else:
-        if host.linux_tpm == "openable" and host.tpm2_stack is False:
-            items.append(_item("locker", "warn", "/dev/tpmrm0 opens, but systemd can't use the TPM yet "
+        if host.linux_tpm in TPM_USABLE and host.tpm2_stack is False:
+            items.append(_item("locker", "warn", "there is a TPM, but systemd can't use the TPM yet "
                                "(`systemd-analyze has-tpm2` isn't yes); only the lab file backend is available",
                                "sudo apt-get install -y libtss2-rc0t64  (libtss2-rc0 on Ubuntu 24.04), "
                                "then check `systemd-analyze has-tpm2`"))
+        elif host.linux_tpm == "service":
+            items.append(_item("locker", "ok", "systemd uses the TPM for this user: the linux-tpm backend "
+                               "(systemd-creds); the first start proves it"))
         elif host.linux_tpm == "openable":
             items.append(_item("locker", "ok", "/dev/tpmrm0 is there and openable: the linux-tpm backend "
                                "(systemd-creds); the first start proves it"))
@@ -255,8 +267,9 @@ def check_answers(answers: dict, host: Host) -> list[str]:
             raise InitError("the tpm backend needs WSL and Purser's Windows TPM helper; on plain Linux use "
                             "\"linux-tpm\", or \"file\" for a lab")
     elif locker == "linux-tpm":
-        if host.linux_tpm != "openable":
-            raise InitError("the linux-tpm backend needs /dev/tpmrm0 openable by this user (the tss group); "
+        if host.linux_tpm not in TPM_USABLE:
+            raise InitError("the linux-tpm backend needs a TPM, and before systemd 256 /dev/tpmrm0 openable by this "
+                            "user (the tss group); "
                             "use \"file\" for a lab")
         if host.tpm2_stack is False:
             raise InitError("the linux-tpm backend needs systemd to use the TPM (`systemd-analyze has-tpm2`); "
@@ -365,7 +378,7 @@ def interview(host: Host, ask, say=print, home: Path | None = None) -> dict:
     answers: dict = {}
     if host.tpm_helper:
         answers["locker"] = ask("Locker backend: tpm (this PC's TPM) or file (lab only)", "tpm").strip()
-    elif host.linux_tpm == "openable":
+    elif host.linux_tpm in TPM_USABLE:
         answers["locker"] = ask("Locker backend: linux-tpm (this machine's TPM, through systemd-creds) "
                                 "or file (lab only)", "linux-tpm").strip()
     else:

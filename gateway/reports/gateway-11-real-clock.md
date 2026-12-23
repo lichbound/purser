@@ -29,7 +29,7 @@ Three sources feed them:
 | The gateway restarts, same boot | Counter, including the downtime | Counter, including the downtime | Yes |
 | The wall clock runs ahead of the counter by more than 5 s (a paused virtual machine, or someone setting the clock forward) | Counter plus the difference | Counter | Yes |
 | The wall clock is set back | Counter (ignored) | Counter | Yes |
-| **A reboot** | The last saved value, plus the wall-clock gap (never negative) | The last saved value | **No**, until the operator confirms with `clock.certain` |
+| **A reboot** | The last saved value, plus the wall-clock gap (never negative) | The last saved value | **No**, until the operator confirms with `clock.certain` (a service had no such command until [2026-12-23](followup-2026-12-23-clock.md)) |
 
 While the clock is uncertain:
 - grants report `clock_uncertain` and refuse effects;

@@ -858,7 +858,7 @@ Requests are `{"id", "op", "args"}`; replies are `{"re", "ok", "result" | "error
 | `http.credential` | `{"origin", "header", "value", "idempotent"?, "window"?}` | Store the credential the gateway adds to requests for `origin` (`scheme://host[:port]`). `idempotent` says the origin honors `Idempotency-Key`, so an uncertain request may be resent; `window` (positive seconds, only with `idempotent`) says for how long after the first send (D29) |
 | `revoke_grant` | `{"handle"}` | Trusted revocation |
 | `clock.advance` | `{"seconds"}` | Elapsed virtual time, measured. Refused on a real clock |
-| `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. On a real clock, this is how the operator confirms the time after a reboot |
+| `clock.certain` | `{"certain"}` | Mark the clock trustworthy or not. A service refuses it; its operator uses `clock.confirm` |
 | `clock.read` | `{}` | `{"now", "measured", "certain"}` |
 | `pause.arm` | `{"point"}` | Pause the next request reaching that point: `write.admitted`, `write.intent`, `write.published`, `send.admitted`, `send.intent`, `send.connected`, `send.uploaded`, or `send.handed` |
 | `resume` | `{}` | Release the most recent pause |
@@ -909,6 +909,7 @@ The operator speaks on `DIR/operator.sock`, a Unix stream socket with mode 0600 
 | `object.list` | `{}` | Objects with owners and shares, never content (D31) |
 | `http.credential` | as on the control channel | Journaled with the origin, header, `idempotent`, and `window`, never the value |
 | `pair.open`, `session.revoke`, `reconcile`, `pool`, `clock.read`, `recovered`, `remote.port` | as on the control channel | |
+| `clock.confirm` | `{}` | `{"confirmed", "certain": true}`. After a reboot, the operator says the machine's time is right (D7). It can only confirm: `confirmed` is false when there was nothing to confirm. Journaled as `operator` when it did |
 | `root.issue` | as `issue_root` | `{"grant": id}`. **Interim only before configured signed-root cutover**; refused afterward. The handle never leaves the gateway |
 | `root.list` | `{}` | `{"roots": [{"grant", "holder", "ops", "expires_in", "status", "pools", "accounts"}]}` |
 | `root.invite` | `{"grant", "name", "ops", "expires_in", ...}` as `agent.invite` | The invitation, with `certificate_sha256` and `gateway_port`. The agent enrolls with its own key; the grant's holder is the inviter of record. Refused after signed-root cutover |
@@ -997,7 +998,7 @@ needs no service and refuses a state directory that has `service.json` or `broke
 JSON with exactly these keys:
 
 - `locker` (required): `"tpm"` (WSL with Purser's Windows TPM helper only), `"linux-tpm"` (step 59:
-  `/dev/tpmrm0` openable by this user; step 60: and `systemd-analyze has-tpm2` not saying no) or `"file"` (lab);
+  a TPM, and before systemd 256 `/dev/tpmrm0` openable by this user; step 60: and `systemd-analyze has-tpm2` not saying no) or `"file"` (lab);
 - `root_request_caps` (required): as in `service.json`, checked by the service's own rule; never defaulted;
 - `remote_host`: `"0.0.0.0"` (default) or `"127.0.0.1"`; `remote_port`: default 8753;
 - `portal`: `{"origin", "cert", "key"}` or `{"lab": NAME}` (a `.test` name; a self-signed certificate is made
@@ -1009,21 +1010,22 @@ It writes `service.json` (`locker`, `remote_host`, `remote_port`, `root_request_
 only if the offline `check` of a staged copy has no failure. `--json` prints `{"written", "config",
 "prerequisites", "checks", "notes", "fixes", "next"}`, or on refusal `{"error", "prerequisites", "fixes"}`
 with exit 1. `prerequisites` and `checks` items are `{"check", "status", "detail", "fix"?}`; `fixes` are
-commands for the operator to run, never run by `init`. The only commands `init` runs are `loginctl show-user`
-and `tailscale status --json`.
+commands for the operator to run, never run by `init`. The only commands `init` runs are `loginctl show-user`,
+`tailscale status --json`, `systemd-analyze has-tpm2` and `systemd-creds --version`.
 
 Init vulnerable controls (tests only): `init_overwrites_state`, `init_loose_modes`, `init_runs_fix_commands`,
 `init_reads_secret_files`, `init_skips_validation`.
 
 <a id="purser-admin-setup"></a>**`purser-admin setup`** (step 64, D36) is an interactive command-line tool, started by `gateway/service/setup.sh`. It lists
-the system changes the machine needs, runs exactly those on one `yes`, asks three questions, writes `service.json` through `init`'s
+the system changes the machine needs (`show` prints the exact commands), runs exactly those on one `yes`, asks about the time if the
+machine restarted since Purser first ran (`clock.confirm`), asks three questions, writes `service.json` through `init`'s
 own checks, installs and starts the user unit, runs `person add`, offers `mount add` and `account import-mail`, and ends with
 `check`. It keeps its answers in `STATE/setup.json` (0600: `person`, `recipients`, `settings`, `confirmed`; no secret), and refuses a
 state directory holding `service.json` or `broker.db` without that file. Exit 0 means a finished setup whose `check` has no failure;
 1 means it stopped and can be run again.
 
 Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file_without_tpm`, `setup_adopts_existing`,
-`setup_keeps_mail_file`. Service control for step 63: `any_network`.
+`setup_keeps_mail_file`, `clock_confirmed_without_yes` (also `purser-admin clock confirm`). Service control for step 63: `any_network`.
 
 <a id="person-add"></a>**A person's first key, in the portal** (step 55, D35(3)), operator-socket operations:
 - `person.add {"person"}` opens a **portal-only** pairing window for a person who has never had an
@@ -1297,7 +1299,7 @@ The clock keeps two counts (D7):
 On a real clock:
 
 - **Within one boot**, the kernel's boot-time counter (which counts suspend) measures time, including while the gateway is stopped. If the wall clock moves more than 5 seconds further than the counter between readings, as when a virtual machine is paused, the difference counts toward `now` only. A wall clock moving backwards is ignored.
-- **Across a reboot** (a different boot ID), the counter starts over, so only the wall clock knows the gap, and anyone with the machine can set it. The gap counts toward `now` (never negative) and not toward `measured`. The clock is **uncertain** until the operator confirms it with `clock.certain`. Meanwhile deadline-bound work reports `clock_uncertain`, and no recovery completes.
+- **Across a reboot** (a different boot ID), the counter starts over, so only the wall clock knows the gap, and anyone with the machine can set it. The gap counts toward `now` (never negative) and not toward `measured`. The clock is **uncertain** until the operator confirms it with `purser-admin clock confirm` (`clock.confirm`; `clock.certain` in the lab). Meanwhile deadline-bound work reports `clock_uncertain`, and no recovery completes.
 - The gateway saves the clock when it opens its database and every 2 seconds after.
 
 ## Persistence

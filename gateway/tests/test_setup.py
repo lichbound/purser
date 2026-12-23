@@ -76,6 +76,18 @@ def test_a_user_already_in_the_tpm_group_is_not_added_again(tmp_path):
     assert setup.plan(linux(linux_tpm="present"), "26.04", tmp_path, tss=True) == []
 
 
+def test_systemd_256_needs_no_group_and_no_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(setup, "manager_has_group", lambda: False)  # it doesn't matter there
+    ready = linux(linux_tpm="service")
+    assert setup.plan(ready, "26.04", tmp_path, tss=False) == []
+    s = Setup(tmp_path, terminal([]), None, say=lambda *a: None)
+    s.ready(ready)
+    assert s.locker(ready) == "linux-tpm"
+    # The library systemd needs is still installed.
+    assert commands(setup.plan(linux(linux_tpm="service", tpm2_stack=False), "26.04", tmp_path, tss=False))[-1] \
+        == "sudo apt-get install -y libtss2-rc0t64"
+
+
 def test_ubuntu_24s_sandbox_limit_is_lifted_for_bubblewrap_alone(tmp_path, monkeypatch):
     limit = tmp_path / "limit"
     limit.write_text("1\n")
@@ -261,7 +273,7 @@ def test_a_service_that_cannot_open_the_tpm_is_not_called_ready(tmp_path, monkey
 def test_a_failing_check_is_not_a_finished_setup(tmp_path, monkeypatch):
     s, said, _ = started(tmp_path, monkeypatch)
     s.keep(person="matt", settings=setup.RECOMMENDED)
-    for step in ("machine", "configure", "start", "phone", "folder", "mail"):
+    for step in ("machine", "configure", "start", "clock", "phone", "folder", "mail"):
         setattr(s, step, lambda *a: None)
     report = {"service": "running", "checks": [{"check": "portal key", "status": "fail", "detail": "no match"}],
               "summary": {"ok": 0, "warn": 0, "fail": 1}}

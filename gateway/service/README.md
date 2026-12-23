@@ -9,13 +9,24 @@ curl -fsSLo purser-setup.sh https://raw.githubusercontent.com/lichbound/purser/m
 sh purser-setup.sh
 ```
 
-This works from release `v0.64.0` on. It lists every system change it needs and asks once, asks three
-questions, and ends with your phone signed in. You need the Tailscale app on the phone, and MagicDNS and HTTPS
+This works from release `v0.64.0` on. It lists every system change it needs (type `show` for the exact commands) and asks once, asks three
+questions, and ends with your phone signed in. On Ubuntu 24.04 it needs one restart partway. You need the Tailscale app on the phone, and MagicDNS and HTTPS
 Certificates turned on in [Tailscale's DNS settings](https://console.tailscale.com/admin/dns). If it stops, run it
 again: it keeps your answers.
 
 Agents and phones can reach the gateway only from private networks and Tailscale. For a VPN with other addresses, add
 its range to `service.json`, such as `"networks": ["198.18.0.0/15"]`, and restart the service.
+
+## After the machine restarts
+
+Purser starts again by itself, but pauses grants and approvals: only the machine's own clock knows how long it was
+off, and a wrong one could keep a grant alive too long (D7). Agents see `clock_uncertain`. Run:
+
+```bash
+purser-admin clock confirm
+```
+
+It shows the machine's time and goes on when you say it is right. `purser-admin check` warns while this is waiting.
 
 ## By hand
 
@@ -26,8 +37,8 @@ picks up the new one without a restart. For the timer to work, this user must be
 `tailscale cert` (once: `sudo tailscale set --operator=$USER`). `purser-admin check` warns when the
 portal's certificate ends within 14 days, and fails once it has ended.
 
-On plain Linux with a TPM, `init` offers the `linux-tpm` Locker (step 59): the service's user needs
-`/dev/tpmrm0` (`sudo usermod -aG tss $USER`, then log in again), and systemd must be able to use the TPM
+On plain Linux with a TPM, `init` offers the `linux-tpm` Locker (step 59): before systemd 256 (Ubuntu 24.04) the service's
+user needs `/dev/tpmrm0` (`sudo usermod -aG tss $USER`, then log in again), and systemd must be able to use the TPM
 (`systemd-analyze has-tpm2` says `yes`; on Ubuntu 26.04, `sudo apt-get install -y libtss2-rc0t64`).
 On systemd 256 and later (Ubuntu 26.04) the data key is a user credential, sealed with the host key and
 the TPM together (step 60). See

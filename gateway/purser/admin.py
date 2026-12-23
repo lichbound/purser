@@ -16,6 +16,8 @@ never printed; handles never leave the gateway.
     status                                 what's running, the pin, the clock
     check [--json]                         is it set up right? works with or without a running
                                            service; read-only; exits 1 if anything fails
+    clock confirm                          after the machine restarts: shows its time, and on your yes
+                                           lets grants and approvals go on (D7)
     doc add OBJECT FILE [--name NAME] [--owner PERSON]
                                            add a document (version 1) owned by a person (D31)
     doc own --owner PERSON [OBJECT ...]    give unowned documents an owner (all unowned if none named)
@@ -228,6 +230,39 @@ def _init(state: Path, args) -> int:
     return 0
 
 
+def confirm_clock(state: Path, ask, say, vulns=()) -> bool:
+    """After a reboot only the wall clock knows how long the machine was off, so a person looks at it
+    before grants and approvals go on (D7). True: the clock is certain now."""
+    if request(state, "status")["clock"]["certain"]:
+        return True
+    say("This machine restarted, so Purser paused grants and approvals: only the machine's own clock knows how long "
+        "it was off, and a wrong one could keep a grant alive too long.")
+    say(f"\nIt says it is now  {time.strftime('%A %d %B %Y, %H:%M %Z')}\n")
+    if ask("Is that right? (yes/no)", "no").strip().lower() not in ("y", "yes") \
+            and "clock_confirmed_without_yes" not in vulns:
+        return False
+    request(state, "clock.confirm")
+    say("Confirmed. Grants that ran out while it was off have ended; the others work again.")
+    return True
+
+
+def _clock_confirm(state: Path, vulns=()) -> int:
+    def ask(prompt, default):
+        try:
+            return input(f"{prompt} [{default}]: ") or default
+        except EOFError:
+            return default
+
+    if request(state, "status")["clock"]["certain"]:
+        print("The clock is already certain; there is nothing to confirm.")
+        return 0
+    if confirm_clock(state, ask, print, vulns):
+        return 0
+    print("Not confirmed; everything stays paused. Correct the machine's time (see `timedatectl`), then run this "
+          "again.", file=sys.stderr)
+    return 1
+
+
 def _person_add(state: Path, args) -> int:
     result = enroll_person(state, args.person, sys.stderr if args.json else sys.stdout, args.poll)
     if args.json:
@@ -409,6 +444,7 @@ def main(argv=None, vulns=()) -> int:
     person_decline = person.add_parser("decline")
     person_decline.add_argument("person")
     person_decline.add_argument("device")
+    sub.add_parser("clock").add_subparsers(dest="sub", required=True).add_parser("confirm")
     envelope = sub.add_parser("envelope").add_subparsers(dest="sub", required=True)
     envelope.add_parser("show").add_argument("person", nargs="?")
     env_change = envelope.add_parser("change")
@@ -563,6 +599,8 @@ def main(argv=None, vulns=()) -> int:
             else:
                 result = request(state, "account.policy", name=args.name,
                                  policy=json.loads(args.policy.read_text()), budget=args.budget)
+        elif args.cmd == "clock":
+            return _clock_confirm(state, args.vulns)
         elif args.cmd == "pair":
             result = request(state, "pair.open", peer=args.person)
         elif args.cmd == "person" and args.sub == "add":

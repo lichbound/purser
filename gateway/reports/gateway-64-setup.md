@@ -3,6 +3,7 @@
 2026-12-23. Decisions 1 to 3 of [D36](../../docs/decisions.md#d36), and with [step 63](gateway-63-private-networks.md)
 the first of its five slices. No schema change and no change for agents. No real system setting, service or
 credential was touched: the system tools in the tests are stand-ins. **It has not been run on a real machine yet.**
+Changed the same day after a first look on a VM: [no restart on systemd 256+, a plainer list](followup-2026-12-23-clock.md#setup-from-the-first-look-on-a-real-vm).
 
 ## Why
 
