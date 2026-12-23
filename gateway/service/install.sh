@@ -3,6 +3,9 @@
 #
 #     sh gateway/service/install.sh
 #
+# For a new gateway on Ubuntu, `gateway/service/setup.sh` does more with fewer questions (D36, step 64):
+# this one is the manual path, which prints system commands instead of running them.
+#
 # It writes ~/.config/systemd/user/purser.service and a `purser-admin` command in
 # ~/.local/bin. If ~/.purser/service has no service.json yet, it runs `purser-admin init`
 # (D35, step 54), which checks the machine, asks a few questions, and writes a validated
@@ -37,33 +40,7 @@ BIN_DIR="$HOME/.local/bin"
 mkdir -p "$UNIT_DIR" "$BIN_DIR"
 mkdir -p "$HOME/.purser/service" && chmod 700 "$HOME/.purser" "$HOME/.purser/service"
 
-cat > "$UNIT_DIR/purser.service" <<UNIT
-[Unit]
-Description=Purser authority gateway
-ConditionPathExists=$GATEWAY/purser/service.py
-After=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=$GATEWAY
-ExecStart=/usr/bin/python3 -m purser.service --state %h/.purser/service
-Environment=PYTHONUNBUFFERED=1
-UMask=0077
-NoNewPrivileges=yes
-Restart=on-failure
-RestartSec=5
-KillSignal=SIGTERM
-TimeoutStopSec=45
-
-[Install]
-WantedBy=default.target
-UNIT
-
-cat > "$BIN_DIR/purser-admin" <<ADMIN
-#!/bin/sh
-cd "$GATEWAY" && exec /usr/bin/python3 -m purser.admin "\$@"
-ADMIN
-chmod 755 "$BIN_DIR/purser-admin"
+(cd "$GATEWAY" && /usr/bin/python3 -m purser.units service --dir "$UNIT_DIR" --bin "$BIN_DIR") || exit 1
 
 systemctl --user daemon-reload
 

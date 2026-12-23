@@ -8,7 +8,8 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 |---|---|
 | See why it exists and how it differs | [What Purser adds](#what-purser-adds), below |
 | Try it | [Run it](#run-it), then the [Mac demo](gateway/device/README.md) or [`bosun golden`](Orchestrator/README.md) |
-| Set up or upgrade a gateway | The [service README](gateway/service/README.md) and the [upgrade guide](gateway/service/UPGRADING.md) |
+| Set up a new gateway | [One command](gateway/service/README.md#a-new-gateway), from `v0.64.0` |
+| Run or upgrade a gateway | The [service README](gateway/service/README.md) and the [upgrade guide](gateway/service/UPGRADING.md) |
 | Give a model access through it | [The MCP server](gateway/sdk/purser_mcp/README.md) or the [Python SDK](gateway/sdk/README.md) |
 | Know what's proven, and what isn't | [SPEC.md §7](SPEC.md#7-evidence) and [§8](SPEC.md#8-known-limits) |
 | Work on it | [AGENTS.md](AGENTS.md), then the handoff below |
@@ -19,16 +20,17 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.** Details are in [STATUS.md](STATUS.md).
 >
-> - **Where things stand (2026-12-23):** gateway through [step 62](gateway/reports/gateway-62-review-findings.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.60.2`; `v0.62.0` (steps 61 and 62, slice 13, the small W12 fixes) is listed in [RELEASES.md](RELEASES.md) and ready for Matt to tag. `main` was pushed on 2026-12-23 with Matt's go-ahead.
-> - **Last sessions:** [step 61](gateway/reports/gateway-61-envelope-change.md) and slice 13, W12(a): `purser-admin envelope show|change` on the running service and `python3 -m bosun.signed model NEW`, whose renewal the person approves. Then a review of the whole project and step 62: its five findings fixed, vulnerable controls out of the installed commands, a CI workflow, and SPEC §7 grouped by topic. Then the [small W12 fixes](gateway/reports/followup-2026-12-23.md), (c)–(e) and part of (b).
+> - **Where things stand (2026-12-23):** gateway through [step 64](gateway/reports/gateway-64-setup.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.62.0`. Steps 63 and 64 (`v0.64.0` in [RELEASES.md](RELEASES.md)) are committed on a branch, waiting for Matt's go-ahead to push and then a tag.
+> - **Last session:** [D36](docs/decisions.md#d36), simple setup and access for end users, and its first slice: private networks only ([step 63](gateway/reports/gateway-63-private-networks.md)) and `purser-admin setup` ([step 64](gateway/reports/gateway-64-setup.md)).
+> - **Before it:** [step 61](gateway/reports/gateway-61-envelope-change.md) and slice 13, W12(a): `purser-admin envelope show|change` on the running service and `python3 -m bosun.signed model NEW`, whose renewal the person approves. Then a review of the whole project and step 62: its five findings fixed, vulnerable controls out of the installed commands, a CI workflow, and SPEC §7 grouped by topic. Then the [small W12 fixes](gateway/reports/followup-2026-12-23.md), (c)–(e) and part of (b).
 > - **On hold until Matt says go: the WSL test.** It was waiting for step 62. The record doesn't name it; the likely one is **W06**, the live upgrade in WSL, following [UPGRADING.md](gateway/service/UPGRADING.md) with `purser-admin check` before and after.
 > - **Next, in order:**
->   1. **Matt:** once the first CI run on `main` passes (W13), tag `v0.62.0` and push the tag.
->   2. **W01:** an independent review of steps 52–62 and slices 10–13, best done before W06.
+>   1. **D36 (W14):** push and tag `v0.64.0`, run `setup.sh` on a fresh Ubuntu VM, then slice 2: people and agents in the portal.
+>   2. **W01:** an independent review of steps 52–64 and slices 10–13, best done before W06.
 >   3. **On the VM (Matt's hands, or a session there):** after a release with step 61 and slice 13, the W12(a) run in [slice 13](Orchestrator/reports/slice-13.md#on-the-vm-matts-hands); and `python3 -m pytest -rf tests/process/test_init_service.py` in `gateway/`, and `tests/test_bosun_worker_reconnect.py` in `Orchestrator/`, to name the second init failure and confirm the cryptography fix (the rest of W12(b)).
 >   4. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
 > - **Decisions:** [D32-C4](docs/decisions.md#d32-c4): step 62's two connection behaviours confirmed. [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
-> - **Waiting on Matt:** the tag, and whether the portal moves to its own process ([recommendation](gateway/reports/gateway-62-review-findings.md#for-matt)).
+> - **Waiting on Matt:** the push and the `v0.64.0` tag, and whether the portal moves to its own process ([recommendation](gateway/reports/gateway-62-review-findings.md#for-matt)).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

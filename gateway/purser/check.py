@@ -134,6 +134,9 @@ def _config_items(state: Path, settings: dict) -> list[dict]:
     items.append(_item("root authority", "ok" if caps else "warn",
                        "person-signed roots (caps configured)" if caps
                        else "interim: operator-issued roots; configure root_request_caps to cut over (D28-C1)"))
+    added = settings.get("networks") or []
+    items.append(_item("networks", "ok", "private networks and Tailscale only"
+                       + (f", and {', '.join(added)} from service.json" if added else "")))
     portal = settings.get("portal")
     if portal is None:
         items.append(_item("portal", "ok", "not configured"))

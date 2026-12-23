@@ -16,6 +16,7 @@ They are separate numbers: no client should infer one from the other.
 | v0.60.1 | 13 | 1 | No gateway change: `bosun golden` writes `init`'s answers as plain JSON, and accepts Ubuntu 26.04 |
 | v0.60.2 | 13 | 1 | No gateway change: `bosun golden` names each mode's reports apart, and its real evidence counts this run's Gemini calls and requires one |
 | v0.62.0 | 13 | 1 | `purser-admin envelope show` and `change` on a running service (step 61), and Bosun's `model` command (slice 13). Five review findings (step 62): Gemini calls without Google's web tools or links, mail uploaded without the lock, a sign-in deadline (`limits.sign_in_seconds`) with room made for agents, bounded replies, typed operations through MCP; no installed command takes a vulnerable control. Small fixes after the VM run: `init` prints an `import-mail` command that works, the device helper lists work under newly approved roots, and `bosun golden` checks the mail configuration's mode before its real run |
+| v0.64.0 | 13 | 1 | One-command setup: `gateway/service/setup.sh` and `purser-admin setup` (step 64), and private networks only for agents and the portal, with `networks` in `service.json` for a VPN that uses other addresses (step 63). **Before upgrading:** anything that reaches the gateway from a public address stops working until its network is listed |
 
 ## Compatibility (closes X07)
 

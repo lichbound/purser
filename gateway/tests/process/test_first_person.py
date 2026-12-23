@@ -99,6 +99,7 @@ def test_person_add_enrolls_a_first_key_only_on_the_operators_yes(home):
     run = PersonAdd(s)
     code = run.opened()
     assert run.link == f"{ORIGIN}/#enroll={code}"
+    assert any("for 15 minutes" in line for line in run.said)  # D36(3)
     assert "\n".join(run.qr) == terminal(qr_matrix(run.link))  # the terminal QR is the link's
     p = phone()
     r = s.portal.enroll(p, code, label="Matt's iPhone")
@@ -114,6 +115,13 @@ def test_person_add_enrolls_a_first_key_only_on_the_operators_yes(home):
     assert tab.sign_in(p).status == 200 and tab.get("/api/me").json()["device"] == added["device"]
     [entry] = [e for e in journal(s) if e["kind"] == "person_key" and e.get("confirmed_by") == "operator"]
     assert entry["device"] == added["device"] and entry["fingerprint"] == shows(p)
+
+
+def test_only_the_portal_link_lasts_longer(home):
+    s = home.start()
+    assert s.ok("person.add", person="matt")["expires_in"] == 900
+    for asked in ({}, {"seconds": 900}):  # the helper's code enrolls at once: still short
+        assert s.ok("pair.open", peer="matt", **asked)["expires_in"] == 300
 
 
 def test_no_means_the_key_never_becomes_active_and_person_add_can_run_again(home):

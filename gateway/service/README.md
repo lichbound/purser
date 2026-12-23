@@ -1,5 +1,24 @@
 # Running Purser as a service
 
+## A new gateway
+
+On Ubuntu 24.04 or 26.04 with a TPM (a virtual one works), as your own user:
+
+```bash
+curl -fsSLo purser-setup.sh https://raw.githubusercontent.com/lichbound/purser/main/gateway/service/setup.sh
+sh purser-setup.sh
+```
+
+This works from release `v0.64.0` on. It lists every system change it needs and asks once, asks three
+questions, and ends with your phone signed in. You need the Tailscale app on the phone, and MagicDNS and HTTPS
+Certificates turned on in [Tailscale's DNS settings](https://console.tailscale.com/admin/dns). If it stops, run it
+again: it keeps your answers.
+
+Agents and phones can reach the gateway only from private networks and Tailscale. For a VPN with other addresses, add
+its range to `service.json`, such as `"networks": ["198.18.0.0/15"]`, and restart the service.
+
+## By hand
+
 `install.sh` installs the gateway as a systemd user service in WSL or Linux (D28). On a new machine it
 runs `purser-admin init` first (D35(2)). When a portal is configured it also writes
 `purser-cert.timer`, which renews the portal's certificate daily with `tailscale cert`; the portal

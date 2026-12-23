@@ -54,6 +54,7 @@ from .wire import FrameError, encode_frame, loads_strict, recv_frame, send_frame
 
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to misread
 PAIR_SECONDS = 300
+FIRST_LINK_SECONDS = 900  # `person add`'s portal link: a first key there still waits for the operator (D36(3))
 PAIR_ATTEMPTS = 5
 CLOCK_SAVE_SECONDS = 2.0
 
@@ -306,8 +307,9 @@ class BrokerServer:
                  remote_host: str = "127.0.0.1", remote_port: int = 0,
                  certificate_sha256: str | None = None, real_clock: bool = False,
                  http_timeout: float = 5.0, advertise: tuple[str, ...] = FEATURES,
-                 smtp: dict | None = None, locker_backend=None):
+                 smtp: dict | None = None, locker_backend=None, source_allowed=None):
         self.control = control
+        self.source_allowed = source_allowed  # address -> bool; None: any (the lab)
         self._control_send = threading.Lock()
         # Real mail goes to a mail server; otherwise to the lab's test receiver process.
         deadlines = "no_effect_deadline" not in vulns
@@ -340,6 +342,7 @@ class BrokerServer:
         self._peers_lock = threading.Lock()
         # Counted rather than journaled: an unauthenticated caller can't grow the journal.
         self.refused_connections = 0  # over the total limit (D32-C1)
+        self.refused_sources = 0  # not from a private network (D36(8))
         self.dropped_unsigned = 0  # past the sign-in deadline, or making room for a newer connection
         self.armed: dict[str, int] = {}
         self.pauses: list[threading.Event] = []
@@ -590,9 +593,13 @@ class BrokerServer:
     def _accept_loop(self) -> None:
         while self.running:
             try:
-                conn, _ = self.listener.accept()
+                conn, source = self.listener.accept()
             except OSError:
                 return
+            if self.source_allowed is not None and not self.source_allowed(source[0]):
+                self.refused_sources += 1
+                conn.close()  # before any handshake, and before it can take a slot
+                continue
             peer, drop = self._admit(conn)
             if drop is not None:
                 self._close(drop)
@@ -653,12 +660,14 @@ class BrokerServer:
                       portal_only: bool = False) -> dict:
         """One pairing window at a time; a new one replaces the old code.
 
-        The operator's windows last at most PAIR_SECONDS; one a person's own device
+        The operator's windows last at most PAIR_SECONDS, or FIRST_LINK_SECONDS for a
+        `portal_only` link; one a person's own device
         opened, at most ENROLL_SECONDS (D33-C1), since what it adds still waits for
         that person's confirmation. `portal_only` (`person add`, D35(3)): only the
         portal's enroll page may use the code, where a first key waits for the
         operator's yes; the helper's pairing frame can't."""
-        longest = ENROLL_SECONDS if authority and "device" in authority else PAIR_SECONDS
+        longest = (ENROLL_SECONDS if authority and "device" in authority else
+                   FIRST_LINK_SECONDS if portal_only else PAIR_SECONDS)
         seconds = min(float(seconds), longest)  # shorter, never longer
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(10))
         with self._pairing_lock:

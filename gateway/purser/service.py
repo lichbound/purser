@@ -56,9 +56,9 @@ from . import portal as portal_mod
 from . import push as push_mod
 from . import operator_views as views
 from . import snapshot as snapshot_mod
-from . import envelope_change
+from . import envelope_change, networks
 from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
-from .broker_server import PAIR_SECONDS, BrokerServer, STATE_OPS
+from .broker_server import FIRST_LINK_SECONDS, BrokerServer, STATE_OPS
 from .remote import PEER_NAME
 from .smtp import MAIL_EFFECT_SECONDS, load_config
 from .locker import FileBackend, LinuxTpmBackend, TpmBackend, Locked
@@ -69,7 +69,8 @@ DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "ack_timeout": 5.0, "smtp_config": None,
             "settle_seconds": 60, "health_seconds": 300, "locker": "tpm",
             "root_request_caps": None, "limits": None,  # loops: 0 disables; limits: D32-C1 defaults
-            "portal": None}  # D33: the person's HTTPS portal; None: off
+            "portal": None,  # D33: the person's HTTPS portal; None: off
+            "networks": None}  # D36(8): networks to accept beyond private ones and Tailscale's
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
 
@@ -102,6 +103,7 @@ SERVICE_VULNERABILITIES = frozenset({
     "pane_shows_session_tokens",  # the portal view includes each session's token hash (D33-C4)
     "pane_shows_push_endpoints",  # the notices view includes each subscription's full endpoint
     "pane_shows_device_keys",  # the devices view includes keys and credential IDs
+    "any_network",  # both listeners take a connection from any address (D36(8))
 }) | envelope_change.VULNERABILITIES
 
 
@@ -151,6 +153,7 @@ def load_settings(state: Path, args) -> dict:
     settings["root_request_caps"] = root_limits(settings["root_request_caps"])
     settings["limits"] = admission_limits(settings["limits"])
     settings["portal"] = portal_mod.settings(settings["portal"])
+    networks.extra(settings["networks"])
     return settings
 
 
@@ -170,10 +173,12 @@ class Service:
         smtp = load_config(smtp_path) if smtp_path and smtp_path.exists() else None
         backend = (FileBackend(state, vulns) if settings["locker"] == "file" else
                    LinuxTpmBackend(vulns=vulns) if settings["locker"] == "linux-tpm" else TpmBackend(state))
+        added = networks.extra(settings.get("networks"))
+        source_allowed = None if "any_network" in self.vulns else (lambda address: networks.allowed(address, added))
         self.server = BrokerServer(None, state, broker_vulns, settings["ack_timeout"], True, tls,
                                    settings["remote_host"], int(settings["remote_port"]),
                                    self.fingerprint, True, float(settings["http_timeout"]),
-                                   FEATURES, smtp, locker_backend=backend)
+                                   FEATURES, smtp, locker_backend=backend, source_allowed=source_allowed)
         self.server.effect_seconds["mail.send"] = MAIL_EFFECT_SECONDS
         b = self.server.broker
         b.root_requests.caps = root_limits(settings.get("root_request_caps"))
@@ -205,7 +210,8 @@ class Service:
                                          agent_gateway=lambda: {
                                              "host": settings["remote_host"],
                                              "port": self.server.listener.getsockname()[1],
-                                             "certificate_sha256": self.fingerprint})
+                                             "certificate_sha256": self.fingerprint},
+                                         source_allowed=source_allowed)
                        if settings.get("portal") else None)
         self.notifier = None
         if self.portal:  # the signed `pair` action names it, for the QR code (D33-C1)
@@ -404,6 +410,7 @@ class Service:
                 "journal_entries": len(self.server.journal), **self._counts(),
                 "limits": dict(self.server.broker.limits),
                 "refused_connections": self.server.refused_connections,
+                "refused_sources": self.server.refused_sources + (self.portal.refused_sources if self.portal else 0),
                 "dropped_unsigned": self.server.dropped_unsigned,
                 "schema": self.server.broker.schema["to"],
                 "locker": self.server.broker.locker.status(),
@@ -474,7 +481,7 @@ class Service:
             raise Refused("no_portal")  # the helper's `pair open` is the way without one
         if b.person_enrolled(person):  # never starts a recovery: that is `pair open`, on purpose
             raise Refused("already_enrolled")
-        window = self.server._open_pairing(person, None, PAIR_SECONDS, portal_only=True)
+        window = self.server._open_pairing(person, None, FIRST_LINK_SECONDS, portal_only=True)
         with b.lock:
             b.journal.record("operator", action=op, person=person)
         return {"person": person, "code": window["code"], "expires_in": window["expires_in"],

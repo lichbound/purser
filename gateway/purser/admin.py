@@ -9,6 +9,10 @@ never printed; handles never leave the gateway.
     init [--answers FILE] [--json]         a new service's first configuration: checks the machine,
                                            asks, validates, writes service.json; prints any system
                                            commands for you to run and never runs them (D35)
+    setup                                  a new gateway from start to finish: lists the system changes
+                                           it needs and makes them on one yes, asks three questions,
+                                           starts the service, signs in your phone and checks the
+                                           result; stop at any point and run it again (D36)
     status                                 what's running, the pin, the clock
     check [--json]                         is it set up right? works with or without a running
                                            service; read-only; exits 1 if anything fails
@@ -225,21 +229,27 @@ def _init(state: Path, args) -> int:
 
 
 def _person_add(state: Path, args) -> int:
+    result = enroll_person(state, args.person, sys.stderr if args.json else sys.stdout, args.poll)
+    if args.json:
+        print(json.dumps(result))
+    return 0 if result["status"] == "active" else 1
+
+
+def enroll_person(state: Path, person: str, out, poll: float = 1.0) -> dict:
     """Open a portal-only window, show its link, wait for the first key, and confirm it only
     on the operator's yes to the fingerprint the phone shows (D20, D35(3))."""
     from .qr import qr_matrix, terminal
-    out = sys.stderr if args.json else sys.stdout
 
     def say(text=""):
         print(text, file=out, flush=True)
 
-    before = {k["device"] for k in request(state, "person.pending", person=args.person)["pending"]}
-    opened = request(state, "person.add", person=args.person)
+    before = {k["device"] for k in request(state, "person.pending", person=person)["pending"]}
+    opened = request(state, "person.add", person=person)
     if not opened.get("portal"):
         raise AdminError("person.add: the service gave no portal origin")
     link = f"{opened['portal']}/#enroll={opened['code']}"
-    say(f"Open this on {args.person}'s phone (or scan it). It works once, for "
-        f"{opened['expires_in']:.0f} seconds:\n")
+    say(f"Open this on {person}'s phone (or scan it). It works once, for "
+        f"{opened['expires_in'] / 60:.0f} minutes:\n")
     say(f"  {link}\n")
     try:
         say(terminal(qr_matrix(link)))
@@ -249,17 +259,14 @@ def _person_add(state: Path, args) -> int:
     deadline = time.monotonic() + opened["expires_in"] + 5
     found = []
     while time.monotonic() < deadline:
-        found = [k for k in request(state, "person.pending", person=args.person)["pending"]
+        found = [k for k in request(state, "person.pending", person=person)["pending"]
                  if k["device"] not in before]  # only a key made with this run's link
         if found:
             break
-        time.sleep(args.poll)
+        time.sleep(poll)
     if not found:
-        result = {"person": args.person, "status": "no_key", "detail": "the link expired unused"}
         say("No passkey arrived; the link has expired. Run person add again.")
-        if args.json:
-            print(json.dumps(result))
-        return 1
+        return {"person": person, "status": "no_key", "detail": "the link expired unused"}
     key = found[0]
     named = f' (it calls itself "{key["label"]}")' if key.get("label") else ""
     say(f"\nA passkey arrived as {key['device']}{named}.")
@@ -267,18 +274,13 @@ def _person_add(state: Path, args) -> int:
     print("Same on the phone? [y/N] ", end="", file=out, flush=True)
     answer = sys.stdin.readline().strip().lower()
     if answer not in ("y", "yes"):
-        request(state, "person.decline", person=args.person, device=key["device"])
-        result = {"person": args.person, "device": key["device"], "status": "not_confirmed"}
+        request(state, "person.decline", person=person, device=key["device"])
         say("Not confirmed: that key is discarded and never becomes active.")
-        if args.json:
-            print(json.dumps(result))
-        return 1
-    result = request(state, "person.confirm", person=args.person, device=key["device"],
+        return {"person": person, "device": key["device"], "status": "not_confirmed"}
+    result = request(state, "person.confirm", person=person, device=key["device"],
                      fingerprint=key["fingerprint"])
-    say(f"Confirmed: {args.person} can sign in at {opened['portal']} with that passkey.")
-    if args.json:
-        print(json.dumps(result))
-    return 0
+    say(f"Confirmed: {person} can sign in at {opened['portal']} with that passkey.")
+    return result
 
 
 def _upgrade(state: Path, args) -> int:
@@ -329,6 +331,7 @@ def main(argv=None, vulns=()) -> int:
     ap.add_argument("--state", type=Path, default=Path.home() / ".purser" / "service")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
+    sub.add_parser("setup")
     sub.add_parser("check").add_argument("--json", action="store_true", help="the report as JSON")
     init = sub.add_parser("init")
     init.add_argument("--answers", type=Path, help="answers as JSON instead of questions")
@@ -462,6 +465,10 @@ def main(argv=None, vulns=()) -> int:
 
     if args.cmd == "init":
         return _init(state, args)
+
+    if args.cmd == "setup":
+        from .setup import main as setup
+        return setup(state, vulns)
 
     if args.cmd == "restore":
         return _restore(state, args)

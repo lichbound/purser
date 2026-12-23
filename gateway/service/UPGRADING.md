@@ -17,6 +17,9 @@ It was rehearsed on disposable state by `bosun golden --rehearse`
    carry on, and nothing that was uncertain is redone. Still, a quiet moment is kinder: wait until
    Bosun's report has finished (`bosun.schedule` prints `complete`) and nothing is waiting for your
    approval.
+5. **From a release before `v0.64.0`:** the gateway will take connections only from private networks and
+   Tailscale. If an agent or phone reaches it from any other address, put that network in `networks` in
+   `service.json` right after the upgrade, and restart ([step 63](../reports/gateway-63-private-networks.md)).
 
 ## Upgrade
 

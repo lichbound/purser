@@ -205,7 +205,7 @@ class Portal:
     """The portal's HTTPS listener and its sessions, inside the service."""
 
     def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None, open_pairing=None,
-                 agent_gateway=None):
+                 agent_gateway=None, source_allowed=None):
         unknown = set(vulns) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
@@ -213,6 +213,8 @@ class Portal:
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
         self.open_pairing = open_pairing  # (person, authority) -> a new window's code (the service's)
         self.agent_gateway = agent_gateway  # () -> the agent listener's host, port and pin (step 56)
+        self.source_allowed = source_allowed  # address -> bool; None: any (D36(8))
+        self.refused_sources = 0
         self.notifier = None  # the push sender, when the service runs one (D33-C2)
         self.actions: dict[str, dict] = {}  # nonce -> the action a session began, and for whom
         self._lock = threading.Lock()
@@ -679,6 +681,10 @@ class _Server(http.server.ThreadingHTTPServer):
         super().__init__(address, _handler(portal))
 
     def process_request(self, request, client_address):
+        if self.portal.source_allowed is not None and not self.portal.source_allowed(client_address[0]):
+            self.portal.refused_sources += 1
+            self.shutdown_request(request)  # not a private network: before any handshake
+            return
         if not self.slots.acquire(blocking=False):  # over the limit: close before any handshake
             self.shutdown_request(request)
             return

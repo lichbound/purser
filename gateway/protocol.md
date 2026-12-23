@@ -376,7 +376,12 @@ positive integer; labs use the same defaults.
 | `connections` | 256 remote connections, including ones mid-handshake | The connection open longest without signing in is closed to make room, and counted in status `dropped_unsigned` (step 62). If every connection is signed in, the new one is closed before any TLS handshake and counted in `refused_connections`. Neither is journaled, so an unauthenticated caller can't grow the journal |
 | `sign_in_seconds` | 10 seconds from being accepted to the first accepted signed request (step 62) | Closed, whatever it has sent, and counted in `dropped_unsigned`. Pairing and enrollment frames don't extend it. Connect when ready to sign |
 
-The service's `status` adds `limits`, `refused_connections` and `dropped_unsigned`. Local control-channel
+**Private networks (D36(8), step 63).** The agent listener and the portal close a connection whose source isn't loopback, private,
+link-local or in Tailscale's `100.64.0.0/10`, before any TLS handshake or connection slot. `service.json` takes `networks`, null
+or up to 32 more networks (`"198.18.0.0/15"`), none wider than /8 (IPv4) or /16 (IPv6). They are counted in status
+`refused_sources` and not journaled.
+
+The service's `status` adds `limits`, `refused_connections`, `refused_sources` and `dropped_unsigned`. Local control-channel
 peers in a lab are not counted against connection limits.
 
 **Journal time.** Each entry recorded from step 43 on carries
@@ -1010,9 +1015,19 @@ and `tailscale status --json`.
 Init vulnerable controls (tests only): `init_overwrites_state`, `init_loose_modes`, `init_runs_fix_commands`,
 `init_reads_secret_files`, `init_skips_validation`.
 
+<a id="purser-admin-setup"></a>**`purser-admin setup`** (step 64, D36) is an interactive command-line tool, started by `gateway/service/setup.sh`. It lists
+the system changes the machine needs, runs exactly those on one `yes`, asks three questions, writes `service.json` through `init`'s
+own checks, installs and starts the user unit, runs `person add`, offers `mount add` and `account import-mail`, and ends with
+`check`. It keeps its answers in `STATE/setup.json` (0600: `person`, `recipients`, `settings`, `confirmed`; no secret), and refuses a
+state directory holding `service.json` or `broker.db` without that file. Exit 0 means a finished setup whose `check` has no failure;
+1 means it stopped and can be run again.
+
+Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file_without_tpm`, `setup_adopts_existing`,
+`setup_keeps_mail_file`. Service control for step 63: `any_network`.
+
 <a id="person-add"></a>**A person's first key, in the portal** (step 55, D35(3)), operator-socket operations:
 - `person.add {"person"}` opens a **portal-only** pairing window for a person who has never had an
-  active key, and gives `{"person", "code", "expires_in", "portal"}` (300 s). Refused: `already_enrolled`
+  active key, and gives `{"person", "code", "expires_in", "portal"}` (900 s since step 64; the helper's `pair.open` stays at 300). Refused: `already_enrolled`
   (a new key for them is recovery: `pair.open`, which starts one; `person.add` never does), `no_portal`.
   Only the portal's enroll page can use the code: the helper's pairing frame gets `wrong_code`, counted
   as one. Journals `{"kind": "operator", "action": "person.add", "person"}`, never the code.

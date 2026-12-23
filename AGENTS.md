@@ -54,7 +54,7 @@ gateway/
   adapters/        untrusted tool renderers, run sandboxed
   sdk/             purser_client, the agent-side SDK (D27); purser_mcp, an MCP server on it (D29);
                    examples/expense_filer.py; speaks only the wire protocol
-  service/         install.sh: the gateway as a systemd user service (D28); purser/service.py
+  service/         setup.sh: a new gateway from one command (D36); install.sh: the gateway as a systemd user service (D28); purser/service.py
                    and purser/admin.py are the service and its operator CLI; purser/pane.py,
                    operator_views.py, health.py, and pane_assets/ are the operator pane
   device/          the person's device helper, a remote agent CLI, the Mac demo
