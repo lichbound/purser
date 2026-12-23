@@ -16,6 +16,8 @@ Recommended, in order:
 2. **Keep W01 before W06.** The review puts the live rollout first and independent review second. The handoff has them the other way round, which is safer: the cutover to signed roots is durable.
 3. **Two small gaps to consider,** neither in the register: [held effects show no age](#held-effects), and [the signed text omits what an approval costs](#approval-text).
 
+**Matt's answer, 2026-12-23:** item 1 accepted as recommended ([D33-C6](../decisions.md#d33-c6)). Items 2 and 3 are not answered.
+
 ## The claims, checked
 
 | Claim | Finding | Where |
