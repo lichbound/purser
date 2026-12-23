@@ -16,8 +16,8 @@ never printed; handles never leave the gateway.
     status                                 what's running, the pin, the clock
     check [--json]                         is it set up right? works with or without a running
                                            service; read-only; exits 1 if anything fails
-    clock confirm                          after the machine restarts: shows its time, and on your yes
-                                           lets grants and approvals go on (D7)
+    clock confirm                          after the machine restarts, if it has no network time: shows
+                                           its time, and on your yes lets grants and approvals go on (D7)
     doc add OBJECT FILE [--name NAME] [--owner PERSON]
                                            add a document (version 1) owned by a person (D31)
     doc own --owner PERSON [OBJECT ...]    give unowned documents an owner (all unowned if none named)
@@ -236,12 +236,13 @@ def confirm_clock(state: Path, ask, say, vulns=()) -> bool:
     if request(state, "status")["clock"]["certain"]:
         return True
     say("This machine restarted, so Purser paused grants and approvals: only the machine's own clock knows how long "
-        "it was off, and a wrong one could keep a grant alive too long.")
+        "it was off, and a wrong one could keep a grant alive too long. It goes on by itself once network time "
+        "agrees, which hasn't happened yet.")
     say(f"\nIt says it is now  {time.strftime('%A %d %B %Y, %H:%M %Z')}\n")
     if ask("Is that right? (yes/no)", "no").strip().lower() not in ("y", "yes") \
             and "clock_confirmed_without_yes" not in vulns:
         return False
-    request(state, "clock.confirm")
+    request(state, "clock.confirm")  # harmless if network time was first
     say("Confirmed. Grants that ran out while it was off have ended; the others work again.")
     return True
 

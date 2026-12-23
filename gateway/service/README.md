@@ -19,8 +19,10 @@ its range to `service.json`, such as `"networks": ["198.18.0.0/15"]`, and restar
 
 ## After the machine restarts
 
-Purser starts again by itself, but pauses grants and approvals: only the machine's own clock knows how long it was
-off, and a wrong one could keep a grant alive too long (D7). Agents see `clock_uncertain`. Run:
+Purser starts again by itself. It pauses grants and approvals until Ubuntu says the machine's time agrees with network
+time, usually within a minute, and then goes on (D7): only the machine's own clock knows how long it was off, and a wrong
+one could keep a grant alive too long. Until then agents see `clock_uncertain`. If the machine has no network time
+(`timedatectl` shows `System clock synchronized: no`), run:
 
 ```bash
 purser-admin clock confirm

@@ -19,12 +19,27 @@ the clock: elapsed time never resets when the broker restarts.
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+
+
+def network_time() -> bool:
+    """Whether the system says its wall clock is synchronized with network time (NTP).
+
+    The kernel starts every boot unsynchronized, so a yes is from this boot. Anything but a
+    plain yes, or no answer, is a no.
+    """
+    try:
+        out = subprocess.run(["timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return out.returncode == 0 and out.stdout.strip() == "yes"
 
 
 class VirtualClock:
@@ -103,7 +118,8 @@ class ElapsedClock:
     Across a reboot the counter starts over, so the gap is known only from
     the wall clock, which anyone with the machine can set. The gap counts
     toward deadlines, never toward waits, and the clock is uncertain until
-    the operator confirms it (D7): deadline-bound work pauses meanwhile.
+    it is confirmed (D7), by the operator or by the service once network time
+    agrees (`network_time`): deadline-bound work pauses meanwhile.
     """
 
     def __init__(self, boottime: Callable[[], float] = _boottime,

@@ -26,8 +26,8 @@ from . import migrations
 CERT_SOON_DAYS = {"gateway": 30, "portal": 14}  # warn when a certificate ends sooner
 
 
-CLOCK_PAUSED = ("uncertain: this machine restarted, so grants and approvals are paused until you run "
-                "`purser-admin clock confirm` (D7)")
+CLOCK_PAUSED = ("uncertain: this machine restarted, so grants and approvals are paused until its time agrees "
+                "with network time (`timedatectl`), or you run `purser-admin clock confirm` (D7)")
 
 
 def _item(check: str, status: str, detail: str) -> dict:

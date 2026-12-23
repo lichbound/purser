@@ -11,6 +11,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +31,23 @@ def reboot(state, off_for=0.0):
     db.close()
 
 
+def says(directory, answer):
+    """A `timedatectl` first on PATH that gives this answer about network time."""
+    directory.mkdir(exist_ok=True)
+    tool = directory / "timedatectl"
+    new = directory / "new"
+    new.write_text(f"#!/bin/sh\n{answer}\n")
+    new.chmod(0o755)
+    new.rename(tool)
+
+
+def eventually(what, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
 def confirm(state, answer, vulns=()):
     return subprocess.run([*purser_command("purser.admin", vulns), "--state", str(state), "clock", "confirm"],
                           cwd=GATEWAY, input=answer, capture_output=True, text=True, timeout=30)
@@ -40,8 +58,10 @@ def certain(s):
 
 
 @pytest.fixture
-def paused(service, tmp_path):  # noqa: F811
-    """A service with a working agent, after a reboot."""
+def paused(service, tmp_path, monkeypatch):  # noqa: F811
+    """A service with a working agent, after a reboot, on a machine whose time isn't synchronized."""
+    says(tmp_path / "bin", "echo no")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     s = service()
     s.ok("store.create", object="note", data=base64.b64encode(b"hello").decode())
     s.root = s.ok("root.issue", holder="matt", ops=["read", "derive"], objects=["note"], expires_in=3600)["grant"]
@@ -107,10 +127,51 @@ def test_the_socket_can_only_confirm(paused):
     assert certain(paused)
 
 
+# ---- network time ----
+
+def test_it_goes_on_by_itself_once_network_time_agrees(paused, tmp_path):
+    time.sleep(3)  # looked at least twice, and network time didn't agree
+    assert not certain(paused) and grant(paused) == "clock_uncertain"
+    says(tmp_path / "bin", "echo yes")
+    eventually(lambda: certain(paused))
+    assert read(paused) == b"hello"
+    [entry] = [e for e in paused.journal() if e["kind"] == "clock_confirmed"]
+    assert entry["by"] == "network time"
+
+
+def test_time_off_counts_when_network_time_confirms_it(paused, tmp_path):
+    paused.stop()
+    reboot(paused.state, off_for=7200)
+    says(tmp_path / "bin", "echo yes")
+    paused.start()
+    eventually(lambda: certain(paused))
+    assert grant(paused) == "expired"
+
+
+@pytest.mark.parametrize("answer", ["echo no", "echo", "echo yes; exit 1", "exit 1", "echo yes, probably"])
+def test_anything_but_a_plain_yes_is_a_no(tmp_path, monkeypatch, answer):
+    from purser.clock import network_time
+    says(tmp_path / "bin", answer)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert not network_time()
+    says(tmp_path / "bin", "echo yes")
+    assert network_time()
+    (tmp_path / "bin" / "timedatectl").unlink()
+    assert not network_time()
+
+
+def test_vulnerable_service_goes_on_without_network_time(paused):
+    paused.stop()
+    paused.vulns = ["clock_ignores_network"]
+    paused.start()
+    eventually(lambda: certain(paused))
+
+
 # ---- setup, when the machine restarts after Purser first ran ----
 
 def restarted(machine):  # noqa: F811
     """Setup reached the phone, then the machine restarted."""
+    says(Path(machine.env["PATH"].split(":")[0]), "echo no")
     machine.finished()
     run = machine.setup()
     questions(run)
@@ -132,6 +193,14 @@ def test_setup_asks_about_the_time_and_goes_on(machine):  # noqa: F811
     run = machine.setup()
     run.answer("Is that right?", "yes")
     sign_in(machine, run)
+    assert machine.op("status")["clock"]["certain"]
+
+
+def test_setup_asks_nothing_when_network_time_agrees(machine):  # noqa: F811
+    restarted(machine)
+    says(Path(machine.env["PATH"].split(":")[0]), "sleep 1; echo yes")  # setup gives it a moment
+    run = machine.setup()
+    assert "Is that right?" not in run.until("Waiting for the passkey")
     assert machine.op("status")["clock"]["certain"]
 
 

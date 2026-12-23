@@ -59,6 +59,7 @@ from . import snapshot as snapshot_mod
 from . import envelope_change, networks
 from .broker import ENROLL_SECONDS, FEATURES, INVITE_TTL, Denied, admission_limits
 from .broker_server import FIRST_LINK_SECONDS, BrokerServer, STATE_OPS
+from .clock import network_time
 from .remote import PEER_NAME
 from .smtp import MAIL_EFFECT_SECONDS, load_config
 from .locker import FileBackend, LinuxTpmBackend, TpmBackend, Locked
@@ -73,6 +74,7 @@ DEFAULTS = {"remote_host": "0.0.0.0", "remote_port": 8753, "http_timeout": 30.0,
             "networks": None}  # D36(8): networks to accept beyond private ones and Tailscale's
 CONFIG_KEYS = set(DEFAULTS)
 CERT_DAYS = 825
+CLOCK_LOOK_SECONDS = (2.0, 60.0)  # after a reboot: how often to look for network time, at first and after 2 minutes
 
 # What the operator may do. Everything else the lab's control channel accepts is refused.
 OPERATOR_OPS = {"status", "store.create", "store.bind_name", "http.credential", "pair.open",
@@ -103,6 +105,7 @@ SERVICE_VULNERABILITIES = frozenset({
     "pane_shows_session_tokens",  # the portal view includes each session's token hash (D33-C4)
     "pane_shows_push_endpoints",  # the notices view includes each subscription's full endpoint
     "pane_shows_device_keys",  # the devices view includes keys and credential IDs
+    "clock_ignores_network",  # after a reboot the clock is confirmed whether or not network time agrees
     "any_network",  # both listeners take a connection from any address (D36(8))
 }) | envelope_change.VULNERABILITIES
 
@@ -320,12 +323,7 @@ class Service:
         if op == "envelope.change":  # W12(a), D35-C7: change a person's envelope while running
             return envelope_change.change(self, args)
         if op == "clock.confirm":  # D7: the operator says the machine's time is right after a reboot
-            with b.lock:
-                if b.clock.certain:
-                    return {"confirmed": False, "certain": True}  # nothing to confirm
-                b.clock.certain = True
-                b.journal.record("operator", action=op)
-            return {"confirmed": True, "certain": True}
+            return {"confirmed": self._confirm_clock("operator", action=op), "certain": True}
         if op == "check":  # read-only: is this service set up right? (purser/check.py)
             from . import check
             return check.live(self)
@@ -598,7 +596,28 @@ class Service:
             if self.stopping.wait(seconds):
                 return
 
+    def _confirm_clock(self, kind: str, **entry) -> bool:
+        """The clock is right again after a reboot. False: it already was."""
+        b = self.server.broker
+        with b.lock:
+            if b.clock.certain:
+                return False
+            b.clock.certain = True
+            b.journal.record(kind, **entry)
+        return True
+
+    def _watch_clock(self) -> None:
+        """After a reboot, go on by itself once the machine's time agrees with the network's (D7-C2)."""
+        while not self.server.broker.clock.certain:
+            if network_time() or "clock_ignores_network" in self.vulns:
+                self._confirm_clock("clock_confirmed", by="network time")
+                return
+            often, seldom = CLOCK_LOOK_SECONDS
+            if self.stopping.wait(often if time.time() - self.started < 120 else seldom):
+                return
+
     def start_background(self) -> None:
+        threading.Thread(target=self._watch_clock, daemon=True).start()
         for seconds, work in ((self.settling["every"], self.settle), (self.health["every"], self.check_health)):
             if seconds > 0:
                 threading.Thread(target=self._every, args=(seconds, work), daemon=True).start()

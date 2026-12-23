@@ -1025,7 +1025,7 @@ state directory holding `service.json` or `broker.db` without that file. Exit 0 
 1 means it stopped and can be run again.
 
 Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file_without_tpm`, `setup_adopts_existing`,
-`setup_keeps_mail_file`, `clock_confirmed_without_yes` (also `purser-admin clock confirm`). Service control for step 63: `any_network`.
+`setup_keeps_mail_file`, `clock_confirmed_without_yes` (also `purser-admin clock confirm`). Service controls: `any_network` (step 63), `clock_ignores_network` (D7-C2).
 
 <a id="person-add"></a>**A person's first key, in the portal** (step 55, D35(3)), operator-socket operations:
 - `person.add {"person"}` opens a **portal-only** pairing window for a person who has never had an
@@ -1299,7 +1299,7 @@ The clock keeps two counts (D7):
 On a real clock:
 
 - **Within one boot**, the kernel's boot-time counter (which counts suspend) measures time, including while the gateway is stopped. If the wall clock moves more than 5 seconds further than the counter between readings, as when a virtual machine is paused, the difference counts toward `now` only. A wall clock moving backwards is ignored.
-- **Across a reboot** (a different boot ID), the counter starts over, so only the wall clock knows the gap, and anyone with the machine can set it. The gap counts toward `now` (never negative) and not toward `measured`. The clock is **uncertain** until the operator confirms it with `purser-admin clock confirm` (`clock.confirm`; `clock.certain` in the lab). Meanwhile deadline-bound work reports `clock_uncertain`, and no recovery completes.
+- **Across a reboot** (a different boot ID), the counter starts over, so only the wall clock knows the gap, and anyone with the machine can set it. The gap counts toward `now` (never negative) and not toward `measured`. The clock is **uncertain** until it is confirmed: by the service itself once the system reports its time synchronized with network time (`timedatectl`'s `NTPSynchronized`; looked at every 2 seconds for 2 minutes after the service starts, then every minute; journaled as `clock_confirmed`), or by the operator with `purser-admin clock confirm` (`clock.confirm`; `clock.certain` in the lab). Meanwhile deadline-bound work reports `clock_uncertain`, and no recovery completes.
 - The gateway saves the clock when it opens its database and every 2 seconds after.
 
 ## Persistence

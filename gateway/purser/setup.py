@@ -495,6 +495,9 @@ class Setup:
     def clock(self) -> None:
         """The machine restarted since Purser first ran: approvals wait for a look at its time (D7)."""
         from .admin import confirm_clock
+        deadline = time.monotonic() + self.lab.get("clock_seconds", 5.0)  # network time usually settles it
+        while not self.request("status")["clock"]["certain"] and time.monotonic() < deadline:
+            time.sleep(0.3)
         if not confirm_clock(self.state, self.ask, self.say, self.vulns):
             raise SetupError("Correct the machine's time (see `timedatectl`). " + AGAIN)
 
