@@ -37,6 +37,10 @@ a recovery past its wait enrolls at once.
 
 **Getting started** (step 55): `/api/start` is the person's own checklist.
 
+**Connecting an agent** (D36(5), step 66): `/api/connect` is what a new agent's first access may be
+picked from. The pick is part of the signed `invite_agent`, grants nothing, and is compared with
+the request the agent then makes.
+
 **Notices** (D33-C2, step 49): a signed-in device may subscribe to Web Push
 (`purser/push.py`); the service then tells it, in fixed generic words, that
 something waits. The service worker at `/sw.js` holds no session.
@@ -111,8 +115,16 @@ VULNERABILITIES = frozenset({
     "portal_pair_unsigned",  # "Add a device" opens a pairing window on a session alone, unsigned (D35, step 55)
 })
 ACTIONS = {"revoke_root", "revoke_device", "revoke_share", "cancel_recovery", "confirm_device", "revoke_all_roots",
-           "pair", "invite_agent"}
+           "pair", "invite_agent", "remove_agent"}
 DISPLAY_SHORT = 300  # what the truncating vulnerable build shows
+
+
+def connection_string(invitation: dict) -> str:
+    """The invitation as one string to paste on the agent's computer (D36(5), step 66), which the
+    SDK's `connect.parse` reads. The code in it works once, for the invitation's time."""
+    kept = ("invite", "peer", "person", "code", "address", "certificate_sha256", "access")
+    value = {k: invitation[k] for k in kept if k in invitation}
+    return "purser1." + _b64url(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
 
 
 class ConfigError(ValueError):
@@ -194,7 +206,7 @@ class Portal:
     """
 
     def __init__(self, broker, config: dict, vulns=(), now=time.monotonic, pairing=None, open_pairing=None,
-                 agent_gateway=None, networks=None, operate=None):
+                 agent_gateway=None, agent_removed=None, networks=None, operate=None):
         unknown = set(vulns) - VULNERABILITIES - fronts.VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown portal vulnerabilities: {sorted(unknown)}")
@@ -202,6 +214,7 @@ class Portal:
         self.pairing = pairing  # uses up a pairing code: its window, or raises (the service's)
         self.open_pairing = open_pairing  # (person, authority) -> a new window's code (the service's)
         self.agent_gateway = agent_gateway  # () -> the agent listener's host, port and pin (step 56)
+        self.agent_removed = agent_removed  # (name) -> closes a removed agent's connections (step 66)
         self.notifier = None  # the push sender, when the service runs one (D33-C2)
         self.actions: dict[str, dict] = {}  # nonce -> the action a session began, and for whom
         self._lock = threading.Lock()
@@ -445,7 +458,7 @@ class Portal:
                     "credential_id": self.b.device_credential(device) if device else None,
                     **({"restore": notice} if notice else {})}
         if path == "/api/pending":
-            return {"pending": [{k: v for k, v in p.items() if k != "handle"}
+            return {"pending": [{**{k: v for k, v in p.items() if k != "handle"}, **self._first_access(peer, p)}
                                 for p in self._pending(peer).values()]}
         if path == "/api/approval":
             return self._approval(peer, item)
@@ -465,6 +478,8 @@ class Portal:
             return self.getting_started(peer, device)
         if path == "/api/agents":
             return b.agents_mine(peer)
+        if path == "/api/connect":  # what a new agent's first access may be picked from (step 66)
+            return b.root_requests.first_access_choices(peer)
         return b.device_list(peer, device)  # /api/devices
 
     def getting_started(self, peer: str, device: str | None) -> dict:
@@ -528,6 +543,16 @@ class Portal:
             out[p["request"]] = {**p, "approval": p["request"], "kind": "account"}
         return out
 
+    def _first_access(self, peer: str, item: dict) -> dict:
+        """For a new agent's request: whether it asks for what the person picked (step 66)."""
+        if item["kind"] != "root":
+            return {}
+        try:
+            found = self.b.root_requests.first_access(peer, item["request"])
+        except Denied:  # it ended since it was listed
+            return {}
+        return {} if found is None else {"first_access": found}
+
     def _approval(self, peer: str, aid: str):
         item = self._pending(peer).get(aid)
         if item is None:
@@ -546,7 +571,7 @@ class Portal:
             text = text[:DISPLAY_SHORT] + "..."
         return {"approval": aid, "kind": item["kind"], "op": item.get("op"),
                 "requested_by": item.get("requested_by"), "expires_in": item.get("expires_in"),
-                "status": shown.get("status"), "display": text}
+                **self._first_access(peer, item), "status": shown.get("status"), "display": text}
 
     # ---- deciding and acting (D33-C3) ----
 
@@ -668,6 +693,8 @@ class Portal:
                          **self._paired(entry["peer"], result["authority"])}
         if result["action"] == "invite_agent":  # shown once, to the device that signed (step 56)
             return 200, {**result, "invitation": self._invitation(result["invitation"])}
+        if result["action"] == "remove_agent" and self.agent_removed:
+            self.agent_removed(result["target"])
         return 200, {k: v for k, v in result.items() if k != "authority"}
 
     def _invitation(self, invitation: dict) -> dict:
@@ -681,8 +708,9 @@ class Portal:
         if host in ("", "0.0.0.0", "::"):
             host = urlparse(self.config["origin"]).hostname
         address = f"[{host}]:{gw['port']}" if ":" in host else f"{host}:{gw['port']}"
-        return {**invitation, "address": address, "gateway_port": gw["port"],
+        full = {**invitation, "address": address, "gateway_port": gw["port"],
                 "certificate_sha256": gw["certificate_sha256"]}
+        return {**full, "connection": connection_string(full)}
 
     def _paired(self, peer: str, authority: dict) -> dict:
         """A window for the person's next device: its link and QR code, and the code for the helper.

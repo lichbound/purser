@@ -802,11 +802,16 @@ A holder of `derive` can bring in an agent that runs on another machine without 
 
    The gateway checks, in order:
    - the frame's shape and a 32-byte key (`malformed`/`schema`);
-   - the code (`unknown_invite`), still open (`invite_closed` once redeemed or withdrawn);
+   - the code (`unknown_invite`), still open (`invite_closed` once redeemed or withdrawn, except for the repeat below);
    - the clock is certain, and the invitation hasn't expired (`invite_expired`);
    - the name is still free (`name_taken`);
    - the inviting grant is still live (`revoked`, `expired`);
    - and still covers the bounds.
+
+   **A repeat** (step 66): the reply can be lost. While the invitation's time and the inviting grant last, the same code with
+   the same `session_key` gets the same answer again, as long as that key's session is still there. It makes nothing new and is
+   journaled as `invite_repeated`. Any other key gets `invite_closed`, and so does an agent removed since. An agent must save its
+   key before it sends the code to use this. Vulnerable control: `enroll_retry_any_key`.
 
    It then registers the session key under the name and creates the agent's grant as a child of the inviter's. It returns `{"enrolled": peer, "handle", ...bounds}`. From then on the agent signs requests as any remote session does.
 
@@ -831,7 +836,8 @@ purser-person-v1
 | `cancel_recovery` | a recovery ID | Cancels it and closes its pairing window if one is open |
 | `share_object` | canonical share JSON (D31) | Shares a document; returns `{"share"}`. See document owners and shares |
 | `revoke_share` | a share ID | Revokes it and everything relying on it |
-| `invite_agent` | the new agent's peer name | Connects an agent (D35-C2, step 56). The name must match the peer-name grammar (`malformed`/`schema`) and be free: no known peer and no pending invitation holds it (`denied`/`name_taken`), checked at the challenge and again at signing. Signing makes, in one transaction, a root of the person's own with `ops: ["derive"]` and nothing else (no objects, recipients, endpoints, accounts or writes, a pool of 0) that ends 600 s later, and under it a single-use invitation for 600 s with zero operations, its grant ending with that root. Returns `{"invitation": {"invite", "code", "peer", "expires_in", "root", "certificate_sha256"}}` to the signer only; the code is stored as a hash. The agent enrolls with `agent.enroll` as for any invitation, then asks for its scope with `root.request`. Revoking the root (`revoke_root`) closes an unused invitation (`revoked` at enrollment). Journaled as `agent_root`, `invite` and `person_action`. Vulnerable controls: `invite_agent_authority` (the invitation carries `derive`), `invite_root_lingers` (the root lasts 7 days) |
+| `invite_agent` | the new agent's peer name | Connects an agent (D35-C2, step 56). The name must match the peer-name grammar (`malformed`/`schema`) and be free: no known peer and no pending invitation holds it (`denied`/`name_taken`), checked at the challenge and again at signing. Signing makes, in one transaction, a root of the person's own with `ops: ["derive"]` and nothing else (no objects, recipients, endpoints, accounts or writes, a pool of 0) that ends 600 s later, and under it a single-use invitation for 600 s with zero operations, its grant ending with that root. Returns `{"invitation": {"invite", "code", "peer", "expires_in", "root", "certificate_sha256"}}` to the signer only; the code is stored as a hash. The agent enrolls with `agent.enroll` as for any invitation, then asks for its scope with `root.request`. Revoking the root (`revoke_root`) closes an unused invitation (`revoked` at enrollment). Journaled as `agent_root`, `invite` and `person_action`. Vulnerable controls: `invite_agent_authority` (the invitation carries `derive`), `invite_root_lingers` (the root lasts 7 days). **With a first access** (D36(5), step 66) the target is the JSON object `{"agent": NAME, "access": SCOPE}`, `SCOPE` as in `root.request`; the challenge returns its canonical form, which is what is signed. The scope is held to everything a request from the person would be (caps, envelope, ownership), at the challenge and again at signing, and summed up in the display. It grants nothing: it is kept with the invitation and returned in it as `access`, for the agent to ask for. Every invitation also names its `person` |
+| `remove_agent` | the agent's peer name | Removes an agent this person admitted (D36(7), step 66): one with a session now, whose key redeemed an invitation under a root this person holds (`denied`/`unknown_agent` otherwise, at the challenge and again at signing). In one transaction its session is deleted, every live root this person signed for it is revoked, so is every other grant it holds under this person's roots, and its waiting requests to this person become `withdrawn`. Its open connections are then closed. What another person signed for it is left to them, unusable without a session. Held effects stay held. The name is free again; a new agent of that name gets nothing of the old one's. Returns `{"ended": [grant, ...]}`; journaled as `revoke` for each and `person_action`. Vulnerable controls: `remove_any_agent`, `remove_keeps_session`, `remove_keeps_grants` |
 
 **Pending devices (D33-C1).** A device added under a person's own device's window is `pending`: it signs nothing, can't sign in to the portal, and its session key doesn't speak for the person. `device.list` shows it with `"fingerprint"` (the first 16 hex digits of SHA-256 of its key, upper case, in groups of four) and `"label"`; after 600 s it shows as `expired`. At every start the gateway marks any still-pending device `discarded` and journals `{"kind": "person_key", "event": "discarded"}`. Adding one journals `event: "pending"` with its fingerprint.
 
@@ -1046,17 +1052,19 @@ Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file
 `setup_keeps_mail_file`, `clock_confirmed_without_yes` (also `purser-admin clock confirm`). Service controls: `any_network` (step 63), `clock_ignores_network` (D7-C2).
 
 <a id="person-add"></a>**A person's first key, in the portal** (step 55, D35(3)), operator-socket operations:
-- `person.add {"person"}` opens a **portal-only** pairing window for a person who has never had an
+- `person.add {"person", "recipients"?}` opens a **portal-only** pairing window for a person who has never had an
   active key, and gives `{"person", "code", "expires_in", "portal"}` (900 s since step 64; the helper's `pair.open` stays at 300). Refused: `already_enrolled`
   (a new key for them is recovery: `pair.open`, which starts one; `person.add` never does), `no_portal`.
   Only the portal's enroll page can use the code: the helper's pairing frame gets `wrong_code`, counted
-  as one. Journals `{"kind": "operator", "action": "person.add", "person"}`, never the code.
+  as one. With `recipients` (D36(4), step 66) it first gives the person an envelope of those addresses and no endpoints,
+  checked, saved and journaled as `envelope.change` is, so a link never exists without the limits. The same list again changes
+  nothing; a different one for someone who has an envelope is refused. Journals `{"kind": "operator", "action": "person.add", "person"}`, never the code.
 - A key the portal's enroll page makes under any operator first-key window (this one or `pair.open`'s)
   is `pending`, with `confirm_by: "operator"` in the enroll answer, until the operator confirms it.
   It lapses after 600 s and is discarded at a restart, like any pending device. A device that was
   only ever pending or discarded doesn't make its person "enrolled": a first key never confirmed is
   no key, and the next attempt is still a first key.
-- `person.pending {"person"}` gives `{"person", "pending": [{"device", "fingerprint", "label",
+- `person.pending {"person"}` gives `{"person", "enrolled", "pending": [{"device", "fingerprint", "label",
   "expires_in"}]}`: first keys the operator's windows added, still waiting; empty once the person
   has an active key.
 - `person.confirm {"person", "device", "fingerprint"}` makes it active, only if it is such a key, the
@@ -1064,8 +1072,9 @@ Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file
   key's (`fingerprint_mismatch`). Gives `{"person", "device", "status": "active"}`; journals
   `person_key` `{"event": "enrolled", "added_by": "operator", "confirmed_by": "operator", "fingerprint"}`.
 - `person.decline {"person", "device"}` discards it (`person_key` `discarded`, `why: "operator declined"`).
-- `purser-admin person add NAME [--json]` runs these: it prints `ORIGIN/#enroll=CODE` and a QR code
-  of it, waits for a key made **with this link** (keys already waiting are ignored), shows its
+- `purser-admin person add NAME [--may-email LIST] [--json]` runs these. Someone enrolled is refused first. Unless the
+  person has an envelope, it asks whom their agents may email (`--may-email` answers it; `--json` never asks). It prints `ORIGIN/#enroll=CODE` and a QR code
+  of it, and the message to send the person (step 66), waits for a key made **with this link** (keys already waiting are ignored), shows its
   fingerprint, and asks `[y/N]`; yes confirms, anything else declines. Exit 0 only when confirmed.
   `person pending`, `person confirm PERSON DEVICE FINGERPRINT...` and `person decline` are the same
   steps by hand.
@@ -1073,8 +1082,8 @@ Setup vulnerable controls (tests only): `setup_changes_without_yes`, `setup_file
 Vulnerable controls (tests only): broker `first_key_unconfirmed`, `first_key_any_fingerprint`.
 
 <a id="snapshot"></a>**Snapshots and restores** (step 57, D35-C3):
-- `snapshot {"path"}` (operator socket; `path` absolute, not existing, its parent existing, outside
-  the state directory: `exists`, `no_parent`, `inside_state`). Holding the broker's lock, the service
+- `snapshot {"path"}` (operator socket; `path` absolute, not existing, outside the state directory;
+  its folder is made, 0700, if only that is missing (step 66): `exists`, `no_parent`, `inside_state`). Holding the broker's lock, the service
   writes SQLite's online backup of `broker.db` and copies the document store (`store/`, without
   `*.tmp` leftovers); then `service.json`, `tls/cert.pem`, `tls/key.pem` and, for the `file` Locker
   only, `locker.kek`. Files are 0600, directories 0700, each synced. Last comes `manifest.json`:
@@ -1225,7 +1234,8 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
 - **Acting:**
   - `POST /api/action/begin {"action", "target"}` for `revoke_root`, `revoke_device`, `revoke_share`,
     `cancel_recovery`, `confirm_device`, `revoke_all_roots`, `pair` (target `""`; step 55) or
-    `invite_agent` (target the agent's name; step 56) (other
+    `invite_agent` (target the agent's name, or with a first access, step 66) or
+    `remove_agent` (step 66) (other
     actions are `400 {"error": "malformed"}`). It runs `person.challenge` and gives `{"nonce", "action", "target", "display",
     "challenge", "credential_id"}`, the challenge being base64url SHA-256 of `person_message`. For
     `revoke_all_roots` the portal sets the target itself: every live root the person holds.
@@ -1241,11 +1251,21 @@ view over HTTPS (step 47; enrollment step 48, notices step 49, decisions and act
     `address` and `gateway_port`: the agent listener's `remote_host:port`, with the portal origin's
     host name in place of a wildcard host (`0.0.0.0` or `::`), and an IPv6 host in brackets. This
     JSON is what `purser_agent.py enroll --invitation FILE` and `bosun signed --invitation` read.
-    It is shown once; no view gives the code again.
+    It is shown once; no view gives the code again. Since step 66 it also carries `connection`, the
+    same as one string: `purser1.` and the base64url of the JSON `{"invite", "peer", "person", "code",
+    "address", "certificate_sha256", "access"?}`. `purser_agent.py connect` reads it.
+- **A first access** (step 66): `GET /api/connect` gives what the session's own person can pick one
+  from: `{"available", "ops" (of `read`, `write`, `send`), "max_seconds", "max_emails", "recipients",
+  "documents": [{"object", "level"}], "mail_accounts"}`, or `{"available": false}` with no
+  `root_request_caps`. In `/api/pending` and `/api/approval`, a request from an agent this person
+  connected with a first access has `first_access`: `"picked"` when it asks for exactly that, and
+  `"different"` when it doesn't and the person has signed nothing for that agent yet. The page says
+  so beside it. Vulnerable control: `first_access_unmarked`.
 - **Agents** (step 56): `GET /api/agents` gives the session's own person's `{"invitations":
   [{"invite", "agent", "status", "expires_in"?}], "grants": [{"agent", "root", "request", "ops",
   "expires_in"}]}`. `invitations` are those under a root the person holds, oldest first; a pending
-  one whose time or root has ended shows as `expired`, a used one as `redeemed`. `grants` are the
+  one whose time or root has ended shows as `expired`, a used one as `redeemed`, or `removed` once
+  that agent's session is gone (step 66). `grants` are the
   person's live roots that another peer requested and the person approved. Read-only, never a code
   or handle.
 - **Getting started** (step 55): `GET /api/start` gives the session's own person's checklist,

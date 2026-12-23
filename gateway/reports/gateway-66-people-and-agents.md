@@ -1,0 +1,71 @@
+# Gateway step 66: people and agents in the portal
+
+2026-12-23. The second slice of [D36](../../docs/decisions.md#d36), simple setup and access for end users: (4) one command
+gives another person access, (5) one page connects an agent, and (7) a person can remove their own agent. The choices made
+in building it are [D36-C1](../../docs/decisions.md#d36-c1). No schema change; wire protocol 1. The live service, its state
+and Matt's private files were not touched.
+
+## What it does
+
+**Another person** (D36(4)). `purser-admin person add sam` asks one question, whom Sam's agents may email, unless Sam
+already has limits. It saves them, then opens the 15-minute link, and prints the message to send: join the network (for a
+Tailscale portal, with a place for the share link), open the link and make a passkey, and read the fingerprint out in a
+call. It waits, then asks for the fingerprint as before, and offers a new link if the first ran out. A mistyped address
+makes no link. It never changes the limits of someone who has them.
+
+**Connecting an agent** (D36(5)). Agents, then Connect an agent, is one page:
+
+1. Name the agent and pick its first access: documents to read or change, how many emails and to whom, and for how long.
+   Only what the person could sign for is offered.
+2. Sign. The text says the agent gets no authority yet, and what it will ask for.
+3. On the agent's computer, run `purser_agent.py connect` and paste the string the page shows. It makes the key, enrolls,
+   asks for the picked access, and prints the line that adds Purser to Claude Code or another MCP client.
+4. The page is waiting, says whether the request is what was picked, and opens it to be signed. The agent's tools then work.
+
+The two signatures stay separate: a stolen string is worth nothing until the person signs what it asks for.
+
+**A lost reply** (X02). The agent saves its key before sending the code. The same key gets the same answer again while the
+invitation lasts, so the same command finishes the job.
+
+**Removing an agent** (D36(7)). A signed action ends the agent's session, everything this person signed for it and its
+waiting requests, and closes its connection. Its name can be used again.
+
+**Snapshots.** `purser-admin snapshot ~/.purser/snapshots/X` failed with `no_parent` on a new install. It now makes that one
+folder.
+
+## Vulnerable controls
+
+| Switch | Turns off | The test that sees it |
+|---|---|---|
+| `enroll_retry_any_key` | only the enrolled key gets the answer again | another key gets the agent's handle |
+| `remove_any_agent` | only the person who admitted an agent removes it | Bob removes Matt's |
+| `remove_keeps_session` | removing ends the session | the agent still has one |
+| `remove_keeps_grants` | removing ends what was signed | the agent still reads |
+| `first_access_unmarked` | a different first request is pointed out | it is shown as what was picked |
+| `connect_key_unsaved` (SDK) | the key is saved first | a lost reply strands the agent |
+
+## Result
+
+In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of each suite:
+
+- **Gateway: 1,920 passed** (1,848 before). The four flake-prone files passed three times in a row, 28 each. The TPM
+  round trip was skipped, as the container has none.
+- **Bosun: 420 of 422 passed.** The two that failed, on the cap on forks, always fail in that container.
+- **Not run:** the WSL checkpoint.
+- **29 of 29 planted bugs caught.** Three survived at first (a root left live after a removal, another
+  person's root ended by one, and a question asked before refusing someone enrolled). Each got a stricter test, and was then
+  caught.
+- **The page in a real browser:** Chromium at a phone's size, with a virtual authenticator, against a real service: a first
+  passkey, a picked access, the string pasted into the real command, the request signed when the page opened it, the agent
+  ready, then removed. No script errors. This was a one-off; no test in the repository drives the page's script.
+
+## Limits
+
+- **Not yet on the VM, a real phone, or with a real MCP client.**
+- **The page's download is this repository,** and needs git and Python's `cryptography`, on Linux or WSL. The connector
+  (slice 3) replaces it.
+- **The string has to reach the agent's computer.** Someone who opens the page on a phone must send it there themselves; the
+  page suggests using a browser on that computer.
+- **Whoever uses the string first becomes the agent.** They get nothing without a signature, and the real agent is then
+  refused, which is the sign of it.
+- **Web endpoints and typed operations aren't on the page.** An agent asks for those itself, as before.

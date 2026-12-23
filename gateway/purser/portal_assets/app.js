@@ -48,7 +48,7 @@ function ago(seconds) {
   return `${(seconds / 86400).toFixed(1)} d`;
 }
 
-const TONE = { active: "ok", connected: "ok", pending: "warn", revoked: "bad", retired: "bad", expired: "bad", cancelled: "bad" };
+const TONE = { active: "ok", connected: "ok", pending: "warn", revoked: "bad", retired: "bad", expired: "bad", cancelled: "bad", removed: "bad" };
 const badge = (text) => h("span", { class: `badge ${TONE[text] || ""}` }, text);
 const empty = (text) => h("p", { class: "empty" }, text);
 
@@ -195,6 +195,12 @@ const START = {
     : "Connect an agent (Agents, then Connect an agent). It can only ask; you sign what it gets.",
 };
 
+// For a new agent's first request: whether it's what you picked as you connected it (step 66).
+const FIRST = {
+  picked: "This is what you picked when you connected it.",
+  different: "This isn't what you picked when you connected it. If you don't know why, decline it and remove the agent.",
+};
+
 async function startCard() {
   const s = await get("/api/start").catch(() => null);
   if (!s || s.complete) return [];
@@ -222,7 +228,8 @@ async function renderPending(el) {
     const card = h("button", { class: "card", type: "button" },
       h("h3", {}, p.op || p.kind),
       h("div", { class: "meta" }, `Asked by ${(p.requested_by || []).join(" → ")}`,
-        p.expires_in !== undefined ? ` · expires in ${ago(p.expires_in)}` : ""));
+        p.expires_in !== undefined ? ` · expires in ${ago(p.expires_in)}` : ""),
+      p.first_access ? h("div", { class: p.first_access === "different" ? "warning" : "meta" }, FIRST[p.first_access]) : null);
     card.addEventListener("click", () => openDetail(p.approval));
     return card;
   }) : [empty("Nothing is waiting for you.")]));
@@ -282,7 +289,9 @@ async function openDetail(id) {
   const d = await get(`/api/approval?id=${encodeURIComponent(id)}`);
   if (!d) { resetDialog("No longer waiting", "", ""); $("detail").showModal(); return; }
   resetDialog(d.op || d.kind, `Asked by ${(d.requested_by || []).join(" \u2192 ")}`
-    + (d.expires_in !== undefined && d.expires_in !== null ? ` \u00b7 expires in ${ago(d.expires_in)}` : ""), d.display);
+    + (d.expires_in !== undefined && d.expires_in !== null ? ` \u00b7 expires in ${ago(d.expires_in)}` : "")
+    + (d.first_access ? `. ${FIRST[d.first_access]}` : ""), d.display);
+  $("detail-yes").textContent = "Approve";
   $("detail-yes").hidden = false;
   $("detail-no").hidden = false;
   $("detail-yes").onclick = () => decide(id, true);
@@ -311,12 +320,18 @@ async function decide(id, approve) {
   }
 }
 
-async function act(action, target, title) {
+const REFUSED = {
+  name_taken: "That name is taken. Pick another, or remove the agent that has it.",
+  root_cap_exceeded: "That's more than this gateway allows. Pick fewer emails or a shorter time.",
+  out_of_scope: "Something you picked is no longer yours to give. Start again.",
+};
+
+async function act(action, target, title, done) {
   const r = await post("/api/action/begin", { action, target: target || "" });
   const c = await r.json();
   resetDialog(title, "Signed with this device's passkey", r.ok ? c.display : "");
   $("detail").showModal();
-  if (!r.ok) { outcome(`Refused: ${c.error}`, true); return; }
+  if (!r.ok) { outcome(REFUSED[c.error] || `Refused: ${c.error}`, true); return; }
   const yes = $("detail-yes");
   yes.textContent = "Sign with passkey";
   yes.hidden = false;
@@ -328,8 +343,8 @@ async function act(action, target, title) {
       const res = await f.json();
       outcome(f.ok ? "Done." : `Refused: ${res.error}`, !f.ok);
       if (f.ok && res.qr) showPairing(res);
-      if (f.ok && res.invitation) showInvitation(res.invitation);
-      show(state.tab);
+      if (f.ok && done) { $("detail").close(); done(res); return; }
+      reshow();
     } catch (e) {
       outcome(e && e.name === "NotAllowedError" ? "Cancelled: nothing was done." : "Not done.", true);
     }
@@ -357,29 +372,6 @@ function showPairing(res) {
   $("detail-display").replaceChildren(qrCanvas(res.qr), h("p", {}, res.link),
     h("p", {}, `Or, for the helper on a computer, the code ${res.code}.`),
     h("p", {}, "The new device then waits here, under Devices, until you confirm its fingerprint."));
-  $("detail-outcome").textContent = "";
-}
-
-// "Connect an agent" (step 56): the invitation is shown once, here, after the signature. The JSON
-// is what `purser_agent.py enroll --invitation` and `bosun signed --invitation` read.
-function showInvitation(inv) {
-  $("detail-title").textContent = `Connect ${inv.peer}`;
-  $("detail-meta").textContent = `Works once, for ${ago(inv.expires_in)}. Shown only now.`;
-  const json = JSON.stringify({ invite: inv.invite, peer: inv.peer, code: inv.code, address: inv.address,
-    gateway_port: inv.gateway_port, certificate_sha256: inv.certificate_sha256 }, null, 1);
-  const copy = button("Copy invitation", async () => {
-    try { await navigator.clipboard.writeText(json); copy.textContent = "Copied"; }
-    catch { copy.textContent = "Copy it by hand"; }
-  });
-  $("detail-display").replaceChildren(
-    h("p", {}, "On the agent's computer, save this as invitation.json:"), h("code", { class: "block" }, json), copy,
-    h("p", {}, "Then enroll it, which makes the agent's own key there:"),
-    h("code", { class: "block" }, `python3 purser_agent.py --state ${inv.peer}.json enroll --invitation invitation.json`),
-    h("p", {}, "For an MCP client such as Claude Code, run the MCP server with that identity:"),
-    h("code", { class: "block" }, `python3 -m purser_mcp --identity ${inv.peer}.json --task TASK`),
-    h("p", {}, "The agent then asks you for what it needs. Its request waits here, under Waiting, until you sign it."),
-    h("p", { class: "muted" }, "Anyone with this code in the next minutes can connect as this agent. "
-      + "To cancel it, revoke its short root under Grants."));
   $("detail-outcome").textContent = "";
 }
 
@@ -446,34 +438,195 @@ async function renderDevices(el) {
   el.replaceChildren(await pushPanel(), ...warn, ...cards, add);
 }
 
-// ---- agents (step 56): who connected through you, and what you signed for them ----
+// ---- agents (steps 56 and 66): who connected through you, and what you signed for them ----
+
+const held = (g) => h("div", { class: "row" },
+  h("div", { class: "meta" }, `${g.root}: ${g.ops.join(", ") || "no operations"}, ends in ${ago(g.expires_in)}`),
+  button("Revoke", () => act("revoke_root", g.root, `Revoke ${g.root}`), "danger"));
 
 async function renderAgents(el) {
   const { invitations, grants } = await get("/api/agents");
-  const name = h("input", { id: "agent-name", maxlength: "64", autocomplete: "off", placeholder: "laptop-claude",
-    pattern: "[A-Za-z0-9_-]{1,64}" });
-  const connect = h("div", { class: "card" }, h("h3", {}, "Connect an agent"),
-    h("div", { class: "meta" }, "Gives a new agent a one-time code to connect with. It gets no authority: "
-      + "it asks you, and you sign each request."),
-    h("label", { class: "field" }, "Agent's name (letters, digits, - and _) ", name),
-    button("Connect an agent", () => {
-      const n = name.value.trim();
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) { name.focus(); return; }
-      act("invite_agent", n, `Connect ${n}`);
-    }));
-  const held = grants.map((g) => h("div", { class: "card" },
-    h("h3", {}, g.agent, " ", badge("active")),
-    h("div", { class: "meta" }, `${g.root}: ${g.ops.join(", ") || "no operations"}, ends in ${ago(g.expires_in)}`),
-    button("Revoke", () => act("revoke_root", g.root, `Revoke ${g.root}`), "danger")));
-  const invited = invitations.slice().reverse().map((i) => h("div", { class: "card" },
-    h("h3", {}, i.agent, " ", badge(i.status === "redeemed" ? "connected" : i.status)),
+  const connected = invitations.filter((i) => i.status === "redeemed").reverse();
+  const names = new Set(connected.map((i) => i.agent));
+  const mine = connected.map((i) => {
+    const has = grants.filter((g) => g.agent === i.agent);
+    return h("div", { class: "card" }, h("h3", {}, i.agent, " ", badge("connected")),
+      has.length ? has.map(held) : h("div", { class: "meta" }, "It holds nothing from you now. It can ask."),
+      button("Remove agent", () => act("remove_agent", i.agent, `Remove ${i.agent}`), "danger"));
+  });
+  const others = grants.filter((g) => !names.has(g.agent)).map((g) => h("div", { class: "card" },
+    h("h3", {}, g.agent, " ", badge("active")), held(g)));
+  const invited = invitations.filter((i) => i.status !== "redeemed").reverse().map((i) => h("div", { class: "card" },
+    h("h3", {}, i.agent, " ", badge(i.status)),
     h("div", { class: "meta" }, i.status === "pending" ? `Invitation ${i.invite}, open for ${ago(i.expires_in)}`
       : `Invitation ${i.invite}`)));
-  el.replaceChildren(connect,
-    h("h3", { class: "muted" }, "Authority your agents hold"),
-    ...(held.length ? held : [empty("None yet.")]),
-    h("h3", { class: "muted" }, "Invitations"),
-    ...(invited.length ? invited : [empty("None yet.")]));
+  el.replaceChildren(
+    h("div", { class: "card" }, h("h3", {}, "Connect an agent"),
+      h("div", { class: "meta" }, "Name it, pick what it may do first, and paste one string on its computer."),
+      button("Connect an agent", () => show("connect"))),
+    h("h3", { class: "muted" }, "Your agents"),
+    ...(mine.length ? mine : [empty("None yet.")]),
+    ...(others.length ? [h("h3", { class: "muted" }, "Others holding authority from you"), ...others] : []),
+    ...(invited.length ? [h("h3", { class: "muted" }, "Invitations"), ...invited] : []));
+}
+
+// ---- connecting an agent, on one page (D36(5), step 66) ----
+// Pick its first access, sign, paste the string on its computer, and sign the request it then makes.
+// What's picked here grants nothing. The gateway says whether the request that comes is what was picked.
+
+const GET_PURSER = "git clone https://github.com/lichbound/purser ~/purser";
+const CONNECT = "python3 ~/purser/gateway/device/purser_agent.py connect";
+const TIMES = [[3600, "1 hour"], [86400, "1 day"], [604800, "7 days"]];
+
+const step = (title, ...body) => h("div", { class: "card" }, h("h3", {}, title), ...body);
+const option = (value, text, selected) => h("option", { value, ...(selected ? { selected: "" } : {}) }, text);
+
+function copyable(text, label) {
+  const copy = button(label || "Copy", async () => {
+    try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+    catch { copy.textContent = "Copy it by hand"; }
+  });
+  return [h("code", { class: "block" }, text), copy];
+}
+
+function tick(label, checked) {
+  const box = h("input", { type: "checkbox", ...(checked ? { checked: "" } : {}) });
+  return { box, row: h("label", { class: "tick" }, box, " ", label) };
+}
+
+function documentPicker(c) {
+  const picks = c.documents.map((d) => {
+    const select = h("select", { "aria-label": `Access to ${d.object}` }, option("", "No access", true),
+      c.ops.includes("read") ? option("read", "Read") : null,
+      c.ops.includes("write") && d.level === "write" ? option("write", "Read and change") : null);
+    return { object: d.object, select, row: h("div", { class: "pick" }, h("span", {}, d.object), select) };
+  });
+  const box = h("div", { class: "picks" }, picks.map((p) => p.row));
+  if (!picks.length) return { picks, parts: [h("div", { class: "meta" }, "You have no documents here yet.")] };
+  if (picks.length <= 8) return { picks, parts: [box] };
+  const find = h("input", { type: "search", placeholder: "Find a document", "aria-label": "Find a document" });
+  find.addEventListener("input", () => {
+    for (const p of picks) p.row.hidden = !p.object.toLowerCase().includes(find.value.trim().toLowerCase());
+  });
+  return { picks, parts: [h("label", { class: "field" }, find), box] };
+}
+
+function emailPicker(c) {
+  if (!c.ops.includes("send") || !c.max_emails || !c.recipients.length) {
+    return { parts: [h("div", { class: "meta" }, "Your agents may not email anyone yet. Your operator sets whom they may.")],
+             scope: () => null };
+  }
+  const allow = tick("Let it send email");
+  const count = h("input", { type: "number", min: "1", max: String(c.max_emails), value: String(Math.min(10, c.max_emails)),
+                             "aria-label": "Emails at most" });
+  const to = c.recipients.map((r) => ({ r, ...tick(r.startsWith("@") ? `anyone at ${r.slice(1)}` : r, true) }));
+  const from = c.mail_accounts.length > 1
+    ? h("select", {}, c.mail_accounts.map((a, i) => option(a, a, i === 0))) : null;
+  const more = h("div", {}, h("label", { class: "field" }, `Emails at most (up to ${c.max_emails})`, count),
+    h("div", { class: "meta" }, "Only to:"), to.map((t) => t.row),
+    from ? h("label", { class: "field" }, "From", from) : null);
+  more.hidden = true;
+  allow.box.addEventListener("change", () => { more.hidden = !allow.box.checked; });
+  return { parts: [allow.row, more], scope: () => !allow.box.checked ? null : {
+    budget: Number(count.value), recipients: to.filter((t) => t.box.checked).map((t) => t.r),
+    accounts: from ? [from.value] : c.mail_accounts } };
+}
+
+async function renderConnect(el) {
+  const c = await get("/api/connect");
+  const name = h("input", { id: "agent-name", maxlength: "64", autocomplete: "off", autocapitalize: "none",
+                            spellcheck: "false", placeholder: "laptop-claude" });
+  const problem = h("p", { class: "error", role: "alert" });
+  const parts = [step("1. Name it",
+    h("label", { class: "field" }, "Letters, digits, - and _. You'll see this name on everything it asks.", name),
+    h("div", { class: "meta" }, "You'll paste a string on the agent's computer, so this is easiest in a browser there. "
+      + "Add that computer first, under Devices."))];
+  let documents = { picks: [] }, email = { scope: () => null }, time = null;
+  if (c.available) {
+    documents = documentPicker(c);
+    email = emailPicker(c);
+    const times = TIMES.filter(([seconds]) => seconds <= c.max_seconds);
+    if (!times.length) times.push([c.max_seconds, ago(c.max_seconds)]);
+    time = h("select", {}, times.map(([s, text]) => option(String(s), text, s === 86400 || times.length === 1)));
+    parts.push(step("2. Pick what it may do first",
+      h("div", { class: "meta" }, "You sign this again when it asks. It can ask for more later."),
+      h("h4", {}, "Documents"), ...documents.parts, h("h4", {}, "Email"), ...email.parts,
+      h("label", { class: "field" }, "For how long", time)));
+  }
+  const go = button("Sign and make the connection string", () => {
+    problem.textContent = "";
+    const agent = name.value.trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(agent)) {
+      problem.textContent = "Give it a name of letters, digits, - and _.";
+      name.focus();
+      return;
+    }
+    const picked = documents.picks.filter((p) => p.select.value);
+    const writes = picked.filter((p) => p.select.value === "write").map((p) => p.object);
+    const mail = email.scope();
+    if (mail && (!Number.isInteger(mail.budget) || mail.budget < 1 || mail.budget > c.max_emails || !mail.recipients.length)) {
+      problem.textContent = `Pick whom it may email, and how many emails: 1 to ${c.max_emails}.`;
+      return;
+    }
+    const ops = [picked.length && c.ops.includes("read") ? "read" : null, writes.length ? "write" : null,
+                 mail ? "send" : null].filter(Boolean);
+    const access = { ops, objects: picked.map((p) => p.object), writes, budget: 0,
+                     expires_in: time ? Number(time.value) : 0, ...(mail || {}) };
+    const target = ops.length ? JSON.stringify({ agent, access }) : agent;
+    if (target.length > 7000) { problem.textContent = "That's too many documents to pick at once."; return; }
+    act("invite_agent", target, `Connect ${agent}`, (res) => renderWaiting(el, res.invitation));
+  }, "primary");
+  el.replaceChildren(...parts, step(c.available ? "3. Sign" : "2. Sign", problem, go),
+    button("Back to Agents", () => show("agents")));
+}
+
+function renderWaiting(el, inv) {
+  const status = h("div", { role: "status" });
+  el.replaceChildren(
+    step("1. On the agent's computer, get Purser", h("div", { class: "meta" },
+      "Once per computer. Linux, or Ubuntu in WSL on Windows, with git and Python's cryptography package "
+      + "(sudo apt install git python3-cryptography)."), ...copyable(GET_PURSER)),
+    step("2. Run this, and paste the string when it asks", ...copyable(CONNECT), ...copyable(inv.connection, "Copy the string"),
+      h("div", { class: "meta" }, `The string works once, for ${ago(inv.expires_in)}, and is shown only now. Whoever uses it `
+        + "first connects as this agent, but gets nothing until you sign.")),
+    step("3. Add it to your AI client", h("div", { class: "meta" },
+      "The command prints the line to run for Claude Code, and the settings for other clients.")),
+    step(inv.access ? "4. Sign its access" : "4. Done when it connects", status),
+    button("Back to Agents", () => show("agents")));
+  window.scrollTo(0, 0);
+  const view = state.view;
+  let opened = false;
+  const say = (...what) => status.replaceChildren(...what);
+  const review = (item) => button("Review and sign", () => openDetail(item.approval), "primary");
+  const look = async () => {
+    if (state.view !== view || !TOKEN) return;
+    try {
+      const { invitations, grants } = await get("/api/agents");
+      const i = invitations.find((x) => x.invite === inv.invite) || { status: "expired" };
+      if (i.status === "expired" || i.status === "removed") {
+        say(h("p", {}, "This string has ended. If your agent never connected, make another."),
+          button("Start again", () => show("connect")));
+        return;
+      }
+      if (i.status === "pending") say(h("p", {}, `Waiting for ${inv.peer} to connect...`));
+      else if (!inv.access) { say(h("p", {}, `${inv.peer} is connected. When it needs something, it asks you.`)); return; }
+      else if (grants.some((g) => g.agent === inv.peer)) {
+        say(h("p", {}, `${inv.peer} is ready: it has the access you signed.`));
+        return;
+      } else {
+        const item = (await get("/api/pending")).pending.find((p) => p.first_access && (p.requested_by || [])[0] === inv.peer);
+        if (!item) say(h("p", {}, `${inv.peer} is connected. Waiting for it to ask for its access...`));
+        else if (item.first_access === "different") {
+          say(h("p", { class: "warning" }, FIRST.different), button("See what it asks", () => openDetail(item.approval)));
+        } else {
+          say(h("p", {}, `${inv.peer} asks for what you picked.`), review(item));
+          if (!opened && !$("detail").open) { opened = true; openDetail(item.approval); }
+        }
+      }
+    } catch {}  // try again
+    setTimeout(look, 3000);
+  };
+  look();
 }
 
 // ---- notices on this device (D33-C2) ----
@@ -516,15 +669,21 @@ async function pushPanel() {
 }
 
 const RENDER = { pending: renderPending, grants: renderGrants, accounts: renderAccounts,
-                 objects: renderObjects, agents: renderAgents, devices: renderDevices };
+                 objects: renderObjects, agents: renderAgents, connect: renderConnect, devices: renderDevices };
 
 async function show(tab) {
   state.tab = tab;
+  state.view = (state.view || 0) + 1;
   for (const b of document.querySelectorAll(".tabs button")) {
-    b.setAttribute("aria-selected", String(b.dataset.tab === tab));
+    b.setAttribute("aria-selected", String(b.dataset.tab === (tab === "connect" ? "agents" : tab)));
   }
   for (const name of Object.keys(RENDER)) document.getElementById(name).hidden = name !== tab;
   try { await RENDER[tab](document.getElementById(tab)); } catch {}
+}
+
+// Refresh what's shown, but never a page being filled in or followed.
+function reshow() {
+  if (state.tab !== "connect") show(state.tab);
 }
 
 async function start() {
@@ -545,9 +704,9 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("detail-yes").textContent = "Approve";
   });
   for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && TOKEN) show(state.tab); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && TOKEN) reshow(); });
   // A notice arriving while the portal is open refreshes what's shown (the worker says only that one came).
-  const refresh = () => { if (!document.hidden && TOKEN && !document.getElementById("detail").open) show(state.tab); };
+  const refresh = () => { if (!document.hidden && TOKEN && !document.getElementById("detail").open) reshow(); };
   if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data && e.data.purser === "notice") refresh();
   });

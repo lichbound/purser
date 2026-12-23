@@ -176,6 +176,7 @@ class Identity:
     peer: str
     key: bytes
     grant: dict
+    first_access: dict | None = None  # the person, scope and idem picked as it was invited (`connect`)
 
     @property
     def handle(self) -> str:
@@ -188,7 +189,8 @@ class Identity:
         with os.fdopen(fd, "w") as f:
             json.dump({"gateway": self.address, "fingerprint": self.fingerprint, "peer": self.peer,
                        "session_key": base64.b64encode(self.key).decode(),
-                       "handles": [self.grant]}, f, indent=1)
+                       "handles": [self.grant],
+                       **({"first_access": self.first_access} if self.first_access else {})}, f, indent=1)
         os.chmod(path, 0o600)
 
     @classmethod
@@ -202,24 +204,31 @@ class Identity:
             import ssl
             fingerprint = wire.fingerprint_of(ssl.PEM_cert_to_DER_cert(state["certificate"]))
         return cls(state["gateway"], wire.normalize_fingerprint(fingerprint), state["peer"],
-                   base64.b64decode(state["session_key"]), state["handles"][0])
+                   base64.b64decode(state["session_key"]), state["handles"][0], state.get("first_access"))
 
 
-def enroll(address: str, *, code: str, fingerprint: str, timeout: float = 30.0,
-           connector=None, vulnerabilities=()) -> Identity:
-    """Redeem an invitation: make this agent's own key here, and register only its public half."""
+def new_key() -> bytes:
+    """A new private session key, as `enroll` and `Identity` hold it."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import (Encoding, NoEncryption,
-                                                              PrivateFormat, PublicFormat)
-    key = Ed25519PrivateKey.generate()
-    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+    return Ed25519PrivateKey.generate().private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+
+
+def enroll(address: str, *, code: str, fingerprint: str, key: bytes | None = None, timeout: float = 30.0,
+           connector=None, vulnerabilities=()) -> Identity:
+    """Redeem an invitation: make this agent's own key here, and register only its public half.
+
+    With a `key` the caller made (`new_key`) and saved, a lost reply can be asked for again."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    private = key or new_key()
+    public = Ed25519PrivateKey.from_private_bytes(private).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     reply = wire.enroll_exchange(address, fingerprint, code, public, timeout=timeout,
                                  connector=connector, pin="unpinned" not in vulnerabilities)
     if "enrolled" not in reply:
         error = reply.get("error") or {}
         raise _ERRORS.get(error.get("code"), PurserError)(error.get("code", "refused"),
                                                           error.get("reason", "enrollment refused"))
-    private = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
     return Identity(address, wire.normalize_fingerprint(fingerprint), reply["enrolled"], private,
                     {k: v for k, v in reply.items() if k != "enrolled"})
 

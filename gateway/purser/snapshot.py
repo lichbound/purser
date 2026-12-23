@@ -109,10 +109,11 @@ def take(state: Path, db: sqlite3.Connection, lock, dest: Path, *, clock, locker
     state, dest = Path(state).resolve(), Path(dest).absolute()
     if dest.exists() or dest.is_symlink():
         raise SnapshotError("exists", str(dest))
-    if not dest.parent.is_dir():
+    if not dest.parent.is_dir() and not dest.parent.parent.is_dir():
         raise SnapshotError("no_parent", str(dest.parent))
     if dest.resolve() == state or state in dest.resolve().parents:
         raise SnapshotError("inside_state", "a snapshot can't be written inside the state it copies")
+    dest.parent.mkdir(mode=0o700, exist_ok=True)  # ~/.purser/snapshots, on a new install
     dest.mkdir(mode=0o700)
     try:
         held = "snapshot_unlocked" not in vulns

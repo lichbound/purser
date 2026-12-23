@@ -85,6 +85,38 @@ def effective_writes(scope: dict) -> list[str]:
     return sorted(set(listed) - set(scope["pins"]))
 
 
+def duration(seconds: float) -> str:
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size and seconds % size == 0:
+            n = int(seconds // size)
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return f"{seconds:g} seconds"
+
+
+def first_access(scope: dict) -> str:
+    """What a new agent will ask for first, in plain words (step 66). Nothing binds to it: the request
+    itself is shown in full, as `root_request`, when it comes. So anything a plain line doesn't cover
+    is shown as it is, never left out."""
+    import json
+    edits = set(effective_writes(scope))
+    plain = {"ops", "objects", "writes", "recipients", "budget", "expires_in", "accounts"}
+    lines = []
+    if "read" in scope["ops"]:
+        lines.append("Read: " + (", ".join(o for o in scope["objects"]) or "nothing"))
+    if "write" in scope["ops"]:
+        lines.append("Change: " + (", ".join(sorted(edits)) or "nothing"))
+    if "send" in scope["ops"]:
+        lines.append(f"Send at most {scope['budget']} emails, only to: " + (", ".join(scope["recipients"]) or "no one"))
+    other = [op for op in scope["ops"] if op not in ("read", "write", "send")]
+    if other:
+        lines.append("Also: " + ", ".join(other))
+    if scope["accounts"]:
+        lines.append("Using: " + ", ".join(scope["accounts"]))
+    lines.append("For: " + duration(scope["expires_in"]))
+    lines += [f"{k}: {json.dumps(v, sort_keys=True)}" for k, v in sorted(scope.items()) if k not in plain and v]
+    return "\n".join("  " + line for line in lines)
+
+
 def root_request(request: str, requester: str, person: str, scope: dict, binding: str,
                  raw_writes: bool = False) -> str:
     """Every requested field, represented unambiguously, including empty scope.

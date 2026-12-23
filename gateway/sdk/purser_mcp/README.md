@@ -1,5 +1,7 @@
 # purser_mcp: Purser as an MCP server
 
+The short way to connect one is the portal's **Connect an agent**, which gives a string for `purser_agent.py connect`; it prints the line to add this server to your client. The rest of this page is how it works, and the long way.
+
 An MCP server that is **one Purser agent** (D29). Any MCP client (Claude Code, Claude Desktop, other agent frameworks) gets ordinary tools. The authority behind them is a Purser grant: the documents, recipients, endpoints, sends and time a person allowed. The model never sees a handle, a key, or an API credential.
 
 ```bash
@@ -35,7 +37,15 @@ An enrolled client can request authority without an active effect grant:
 
 An identical request returns the original request, including after expiry or
 revocation. A deliberate renewal sets a new `repeat` and requires a fresh person
-signature. No startup, reconnect or status poll renews or adopts automatically.
+signature. No startup, reconnect or status poll renews or adopts automatically,
+with one exception, the first access.
+
+**The first access** (D36(5), step 66). An agent connected with the portal's string holds the
+access its person picked. The server asks for it, and takes it up once that person has signed
+exactly it and it is active, so the tools work without anyone being asked again. It does so only
+while the task has adopted nothing, and never renews it: afterwards the steps above apply.
+`purser_authority` shows it while it waits, or if it was declined or ran out.
+
 Requests belong to this identity and task; another task cannot adopt them.
 
 Before each mutation, its operation ID is durably bound to a handle. Identical

@@ -218,6 +218,7 @@ class Service:
                                              "host": settings["remote_host"],
                                              "port": self.server.listener.getsockname()[1],
                                              "certificate_sha256": self.fingerprint},
+                                         agent_removed=self.server.close_session,
                                          networks=added, operate=self.operate)
                        if settings.get("portal") else None)
         # The two that face the network, each in its own sandbox (D33-C6, D33-C7).
@@ -478,7 +479,8 @@ class Service:
         if not isinstance(person, str) or not PEER_NAME.fullmatch(person):
             raise ValueError("person: a peer name")
         if op == "person.pending":
-            return {"person": person, "pending": b.first_keys_pending(person)}
+            return {"person": person, "pending": b.first_keys_pending(person),
+                    "enrolled": b.person_enrolled(person)}
         if op in ("person.confirm", "person.decline"):
             try:
                 result = (b.confirm_first_key(person, a.get("device"), a.get("fingerprint")) if op == "person.confirm"
@@ -493,6 +495,8 @@ class Service:
             raise Refused("no_portal")  # the helper's `pair open` is the way without one
         if b.person_enrolled(person):  # never starts a recovery: that is `pair open`, on purpose
             raise Refused("already_enrolled")
+        if a.get("recipients") is not None:  # their limits first, so a link never comes without them (D36(4))
+            envelope_change.first(self, person, a["recipients"])
         window = self.server._open_pairing(person, None, FIRST_LINK_SECONDS, portal_only=True)
         with b.lock:
             b.journal.record("operator", action=op, person=person)

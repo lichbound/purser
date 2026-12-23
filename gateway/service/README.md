@@ -14,6 +14,8 @@ questions, and ends with your phone signed in. On Ubuntu 24.04 it needs one rest
 Certificates turned on in [Tailscale's DNS settings](https://console.tailscale.com/admin/dns). If it stops, run it
 again: it keeps your answers.
 
+To give another person access, run `purser-admin person add NAME`. It asks whom their agents may email, prints the message to send them, waits for their passkey, and asks you to compare the fingerprint they read to you. They then connect their own agents from the portal, and can remove them there.
+
 Agents and phones can reach the gateway only from private networks and Tailscale. For a VPN with other addresses, add
 its range to `service.json`, such as `"networks": ["198.18.0.0/15"]`, and restart the service.
 

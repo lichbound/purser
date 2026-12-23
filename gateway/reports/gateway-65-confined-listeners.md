@@ -91,7 +91,9 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
   passed 60 times in a row. The four flake-prone files passed three times in a row. The full suite was not run again.
 - **Bosun:** 420 of 422 passed. The two that failed, on the cap on forks, always fail in that container.
 
-Not run: the WSL checkpoint.
+**WSL checkpoint**, later the same day, on commit `4a9a1b2`: **1,848 gateway tests** passed, the TPM round trip passed, the
+four flake-prone files passed three times (28 each), and **422 Bosun tests** passed. GitHub Actions passed on `main` at that
+commit too.
 
 ### On a VM, 2026-12-23
 
@@ -112,7 +114,7 @@ Commit `84b5070` on the setup trial's Ubuntu 26.04.1 VM, under its systemd servi
   later on the same client, succeeded.
 
 Not covered there: a listener killed during an effect, or the portal's during an approval. One snag outside this step: `purser-admin snapshot`
-into `~/.purser/snapshots/` fails with `no_parent` on a new install, which has no such folder yet.
+into `~/.purser/snapshots/` fails with `no_parent` on a new install, which has no such folder yet (fixed in [step 66](gateway-66-people-and-agents.md)).
 
 ## Limits
 

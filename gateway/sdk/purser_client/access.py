@@ -1,6 +1,8 @@
 """Explicit, durable adoption of person-signed authority for one enrolled task.
 
-No enrollment, person signing, operator access or automatic renewal. The caller
+No enrollment, person signing, operator access or automatic renewal. One request is adopted
+without being asked for: the first access a person picked as they connected this agent, once they
+sign it (`first`), and only while the task has adopted nothing. The caller
 supplies request/operation IDs. A bound operation keeps its original authority,
 including after adoption of another grant and after a process crash.
 """
@@ -14,7 +16,7 @@ from pathlib import Path
 import stat
 import tempfile
 
-from .client import Client, Identity, _require_id, stable_id
+from .client import Client, Identity, PurserError, Unavailable, _require_id, stable_id
 
 SCHEMA = 1
 VULNERABILITIES = frozenset({
@@ -68,6 +70,9 @@ class AccessSession:
         self.client, self.path = client, Path(path)
         self.vulns = frozenset(vulnerabilities)
         self.failed, self.lock = False, None
+        self.first_access = identity.first_access
+        self._first_last = None  # its last answer, once that can't change
+        self._first_done = False
         self._initial_mutates = None  # cached: could the initial handle have made effects?
         binding = {"fingerprint": identity.fingerprint, "peer": identity.peer,
                    "key_sha256": hashlib.sha256(identity.key).hexdigest(), "task": task}
@@ -260,6 +265,30 @@ class AccessSession:
         self._save(value)  # persist before changing authority in memory
         self.client.handle = raw["handle"]
         return {**shown, "adopted": True}
+
+    def first(self) -> dict | None:
+        """The first access picked for this agent (D36(5)): its status, adopting it once it is approved
+        and active. The person chose it and signed exactly it, so nobody is asked again. Only while this
+        task has adopted nothing; None when there is nothing (more) to wait for."""
+        self._healthy()
+        if self.first_access is None or self._first_done:
+            return self._first_last
+        if self.state["adopted"] is not None:
+            self._first_done = True
+            return None
+        f = self.first_access
+        try:
+            shown = self.request(f["person"], f["scope"], idem=f["idem"])  # the same request, however often asked
+        except Unavailable:
+            raise
+        except PurserError:  # refused for good, such as a document unshared since: don't keep asking
+            self._first_done = True
+            raise
+        if shown["status"] == "approved" and shown.get("grant_status") == "active":
+            shown = self.adopt(shown["request"])
+        self._first_done = shown["status"] != "pending"
+        self._first_last = shown if self._first_done else None
+        return shown
 
     def bind(self, idem, kind, *, handle=None):
         """Reserve a mutation's handle before its first wire attempt; never change it."""

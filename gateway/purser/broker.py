@@ -102,6 +102,11 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "portal_stop_widens",  # "stop everything" also revokes roots its signed text didn't list (D33-C3)
     "invite_agent_authority",  # a person's agent invitation carries `derive`, not zero operations (step 56)
     "invite_root_lingers",  # the short root behind an agent invitation outlives the invitation (step 56)
+    "enroll_retry_any_key",  # a used invitation answers again whatever key asks, not only the one it enrolled (step 66)
+    "remove_any_agent",  # a person may remove an agent someone else admitted (step 66)
+    "remove_keeps_session",  # removing an agent leaves it able to sign in and ask (step 66)
+    "remove_keeps_grants",  # removing an agent leaves what the person signed for it live (step 66)
+    "first_access_unmarked",  # a first request that differs from what the person picked isn't pointed out (step 66)
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
     "invite_reusable",    # an invitation's code works again after it was redeemed
@@ -193,10 +198,12 @@ INVITE_MAX = 3600.0  # and at most
 
 # Actions a person signs on one of their active devices. The target is "" for
 # pair, a new Ed25519 public key (base64) for replace_key, a device ID for
-# revoke_device, a recovery ID for cancel_recovery, and the new agent's peer name
-# for invite_agent.
+# revoke_device, a recovery ID for cancel_recovery, an agent's peer name for
+# remove_agent, and for invite_agent the new agent's peer name, or that and the first
+# access it will ask for, as the canonical JSON {"access": SCOPE, "agent": NAME}.
 PERSON_ACTIONS = {"pair", "replace_key", "revoke_device", "cancel_recovery", "revoke_root",
-                  "share_object", "revoke_share", "confirm_device", "revoke_all_roots", "invite_agent"}
+                  "share_object", "revoke_share", "confirm_device", "revoke_all_roots", "invite_agent",
+                  "remove_agent"}
 
 
 def key_fingerprint(key: bytes) -> str:
@@ -801,6 +808,8 @@ class Broker:
         if action == "share_object":  # sign one exact form of the share
             spec = self.objects.parse_spec(target)
             target = object_store.canonical(spec) if spec is not None else target
+        if action == "invite_agent" and target.startswith("{"):  # likewise, with its first access
+            target = self._invite_target(peer, target, op)
         self._check_action_target(peer, action, target, op)
         nonce = secrets.token_urlsafe(18)
         expires_at = self.clock.now() + ACTION_TTL
@@ -827,10 +836,15 @@ class Broker:
         if action == "pair" and target != "":
             self._deny("malformed", "schema", peer=peer, op=op)
         if action == "invite_agent":
-            if not PEER_NAME.fullmatch(target):
+            name, access = self._invite_parts(target)
+            if name is None:
                 self._deny("malformed", "schema", peer=peer, op=op)
-            if not self._name_free(target):
+            if not self._name_free(name):
                 self._deny("denied", "name_taken", peer=peer, op=op)
+            if access is not None:  # what a request for it would be held to, before offering it
+                self.root_requests.check(peer, peer, access)
+        if action == "remove_agent" and not self._agent_of(peer, target):
+            self._deny("denied", "unknown_agent", peer=peer, op=op)
         if action == "replace_key":
             try:
                 ok = len(base64.b64decode(target, validate=True)) == 32
@@ -848,6 +862,62 @@ class Broker:
                 self._deny("denied", "unknown_recovery", peer=peer, op=op)
         if action == "confirm_device" and self._pending_device(peer, target) is None:
             self._deny("denied", "unknown_device", peer=peer, op=op)
+
+    @staticmethod
+    def _invite_parts(target: str) -> tuple[str | None, dict | None]:
+        """An `invite_agent` target's agent name and first access; no name if it's malformed."""
+        name, access = target, None
+        if target.startswith("{"):
+            try:
+                value = json.loads(target)
+            except ValueError:
+                return None, None
+            if set(value) != {"agent", "access"} or not isinstance(value["access"], dict):
+                return None, None
+            name, access = value["agent"], value["access"]
+        if not isinstance(name, str) or not PEER_NAME.fullmatch(name):
+            return None, None
+        return name, access
+
+    def _invite_target(self, peer: str, target: str, op: str) -> str:
+        """The one exact form of an `invite_agent` target that names a first access."""
+        name, access = self._invite_parts(target)
+        if name is None:
+            self._deny("malformed", "schema", peer=peer, op=op)
+        return root_requests.canonical({"agent": name, "access": self.root_requests.scope(peer, peer, access)})
+
+    def _agent_of(self, peer: str, name: str) -> bool:
+        """Whether `name` is connected now, by an invitation under one of this person's roots."""
+        row = self.db.execute("SELECT key FROM sessions WHERE peer = ?", (name,)).fetchone()
+        if row is None:
+            return False
+        inviter = self.db.execute("SELECT inviter FROM invites WHERE peer = ? AND status = 'redeemed' AND "
+                                  "redeemed_key = ?", (name, hashlib.sha256(row[0]).hexdigest())).fetchone()
+        if inviter is None:
+            return False
+        return self._chain(self._grant(inviter[0]))[0].holder == peer or "remove_any_agent" in self.vulns
+
+    def _remove_agent(self, peer: str, name: str, signer: str) -> list[str]:
+        """Inside a transaction: end the agent's session, and everything it holds from this person.
+        Returns the grants ended. What another person signed for it is theirs, and useless without a session."""
+        if "remove_keeps_session" not in self.vulns:
+            self.db.execute("DELETE FROM sessions WHERE peer = ?", (name,))
+            self._peers.discard(name)
+        ended = []
+        if "remove_keeps_grants" not in self.vulns:
+            asked = {v["root"] for (body,) in self.db.execute(
+                "SELECT body FROM root_requests WHERE requester = ?", (name,))
+                if (v := json.loads(body))["person"] == peer and v["status"] == "approved"}
+            held = [gid for (gid,) in self.db.execute(
+                "SELECT gid FROM grants WHERE holder = ? AND revoked = 0 ORDER BY rowid", (name,))
+                if self._chain(self._grant(gid))[0].holder == peer]
+            for gid in [*sorted(asked), *held]:
+                if self._lost_authority(self._grant(gid)) is None:
+                    self.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (gid,))
+                    self.journal.record("revoke", protected=True, grant=gid, by=peer, device=signer)
+                    ended.append(gid)
+        self.root_requests.withdraw(name, peer)
+        return ended
 
     def _live_roots(self, peer: str) -> list[dict]:
         out = []
@@ -890,11 +960,20 @@ class Broker:
         if action == "pair":
             return f"Add a new device for {peer}? A pairing code will be shown here."
         if action == "invite_agent":
-            return (f"Connect a new agent named {target} for {peer}?\n\n"
+            name, access = self._invite_parts(target)
+            return (f"Connect a new agent named {name} for {peer}?\n\n"
                     f"An invitation code, valid once for {INVITE_TTL / 60:.0f} minutes, will be shown here. "
                     "Whoever uses it first connects as this agent.\n\n"
                     "The agent gets no authority. It can only ask you for some, "
-                    "and you sign each request on its own.")
+                    "and you sign each request on its own."
+                    + ("" if access is None else
+                       "\n\nIt will first ask you for:\n" + display.first_access(access)))
+        if action == "remove_agent":
+            return (f"Remove agent {target} from {peer}?\n\n"
+                    "It is disconnected and can't sign in or ask for anything again. Everything you signed for it "
+                    "ends, and so does anything it passed on.\n\n"
+                    "What it already did stays done, and held effects remain held. To use an agent there again, "
+                    "connect it as a new one.")
         if action == "replace_key":
             return f"Replace the key on this device for {peer}?"
         if action == "revoke_device":
@@ -947,6 +1026,8 @@ class Broker:
                 result["authority"] = {"device": signer}
             elif action == "invite_agent":
                 result["invitation"] = self._invite_agent(peer, target, signer)
+            elif action == "remove_agent":
+                result["ended"] = self._remove_agent(peer, target, signer)
             elif action == "replace_key":
                 self._set_device_status(signer, "retired")
                 result["new_device"] = self._add_device(
@@ -979,14 +1060,17 @@ class Broker:
                                 target=target, device=signer)
         return result
 
-    def _invite_agent(self, peer: str, name: str, signer: str) -> dict:
+    def _invite_agent(self, peer: str, target: str, signer: str) -> dict:
         """Inside a transaction: a person's signed `invite_agent` (D35-C2, step 56).
 
         A short root of the person's own holding only `derive`, with nothing to
         spend and ending with the invitation, and under it a single-use
         invitation with zero operations. The agent's real scope is a root
-        request the person signs on its own (D28-C2).
+        request the person signs on its own (D28-C2). A first access picked with
+        the name is only kept with the invitation and handed on in it, for the
+        agent to ask for: it grants nothing (D36(5), step 66).
         """
+        name, access = self._invite_parts(target)
         lifetime = INVITE_TTL * (24 * 7 if "invite_root_lingers" in self.vulns else 1)
         scope = {"ops": ["derive"], "objects": [], "recipients": [], "endpoints": [], "accounts": [],
                  "writes": None, "pins": {}, "expires_in": lifetime, "budget": 0, "max_recipients": None}
@@ -995,10 +1079,12 @@ class Broker:
         root = self._grant(value["root"])
         ops = ["derive"] if "invite_agent_authority" in self.vulns else []
         bounds = {"ops": ops, "objects": [], "recipients": [], "endpoints": [], "writes": None, "pins": {},
-                  "expires_at": root.expires_at, "max_sends": None, "max_recipients": None, "accounts": []}
+                  "expires_at": root.expires_at, "max_sends": None, "max_recipients": None, "accounts": [],
+                  **({} if access is None else {"first_access": access})}
         self.journal.record("agent_root", protected=True, person=peer, root=root.gid, device=signer,
                             expires_in=lifetime)
-        return {**self._insert_invite(root, name, bounds, INVITE_TTL), "root": root.gid}
+        return {**self._insert_invite(root, name, bounds, INVITE_TTL), "root": root.gid, "person": peer,
+                **({} if access is None else {"access": access})}
 
     def _insert_invite(self, parent: Grant, name: str, bounds: dict, invite_seconds: float) -> dict:
         """Inside a transaction: record an invitation and return it with its one-time code."""
@@ -1024,13 +1110,17 @@ class Broker:
         self._require_person(peer, "agent.mine")
         now = self.clock.now()
         invites = []
-        for iid, inviter, name, expires_at, status in self.db.execute(
-                "SELECT iid, inviter, peer, expires_at, status FROM invites ORDER BY rowid").fetchall():
+        for iid, inviter, name, expires_at, status, used_by in self.db.execute(
+                "SELECT iid, inviter, peer, expires_at, status, redeemed_key FROM invites ORDER BY rowid").fetchall():
             parent = self._grant(inviter)
             if self._chain(parent)[0].holder != peer:
                 continue
             if status == "pending" and (now >= expires_at or self._lost_authority(parent) is not None):
                 status = "expired"
+            if status == "redeemed":
+                row = self.db.execute("SELECT key FROM sessions WHERE peer = ?", (name,)).fetchone()
+                if row is None or hashlib.sha256(row[0]).hexdigest() != used_by:
+                    status = "removed"  # disconnected since, perhaps with a new agent of that name
             invites.append({"invite": iid, "agent": name, "status": status,
                             **({"expires_in": expires_at - now} if status == "pending" else {})})
         grants = []
@@ -1689,6 +1779,16 @@ class Broker:
             self.journal.record("invite_cancelled", invite=iid, by=grant.gid)
         return {"status": "cancelled"}
 
+    def _enrolled_by(self, iid: str, name: str, session_key: bytes) -> bool:
+        """Whether this used invitation enrolled this very key, whose session is still there."""
+        bounds, used_by = self.db.execute("SELECT bounds, redeemed_key FROM invites WHERE iid = ?", (iid,)).fetchone()
+        if "child" not in json.loads(bounds):  # used before step 66
+            return False
+        if "enroll_retry_any_key" in self.vulns:
+            return True
+        row = self.db.execute("SELECT key FROM sessions WHERE peer = ?", (name,)).fetchone()
+        return row is not None and row[0] == session_key and used_by == hashlib.sha256(session_key).hexdigest()
+
     @_locked
     def redeem_invite(self, code: str, session_key: bytes) -> dict:
         """A remote agent presents its code and session key; it gets its peer name and handle."""
@@ -1700,19 +1800,27 @@ class Broker:
             self._deny("denied", "unknown_invite", peer="?", op=op)
         iid, inviter, name, bounds, expires_at, status = row
         reuse = "invite_reusable" in self.vulns and status == "redeemed"
-        if status != "pending" and not reuse:
+        # The answer to an enrollment can be lost. The same key asking again within the invitation's
+        # time gets the same answer, while the session it made is still there (X02, step 66).
+        again = not reuse and status == "redeemed" and self._enrolled_by(iid, name, session_key)
+        if status != "pending" and not reuse and not again:
             self._deny("denied", "invite_closed", peer=name, op=op)
         if not self.clock.certain:
             self._deny("unavailable", "clock_uncertain", peer=name, op=op)
         if self.clock.now() >= expires_at:
             self._deny("denied", "invite_expired", peer=name, op=op)
         # The name may have been taken since the invitation (by a session, say).
-        if not reuse and self._known_peer(name) and "invite_claims_names" not in self.vulns:
+        if not reuse and not again and self._known_peer(name) and "invite_claims_names" not in self.vulns:
             self._deny("denied", "name_taken", peer=name, op=op)
         parent = self._grant(inviter)
         if (why := self._lost_authority(parent)) is not None:
             self._deny("denied", why, peer=name, op=op, grant=parent.gid)
         b = json.loads(bounds)
+        if again:
+            child = self._grant(b["child"])
+            with self._tx():
+                self.journal.record("invite_repeated", invite=iid, peer=name, child=child.gid)
+            return {"peer": name, "handle": child.token, **child.bounds()}
         ops, objects, recipients = (frozenset(b["ops"]), frozenset(b["objects"]),
                                     frozenset(b["recipients"]))
         endpoints = frozenset(b.get("endpoints", ()))
@@ -1732,6 +1840,8 @@ class Broker:
                                        b["max_sends"], b["max_recipients"], endpoints,
                                        writes, pins, accounts, b.get("max_reads"),
                                        b.get("operations", []), b.get("spend", {}))
+            self.db.execute("UPDATE invites SET bounds = ? WHERE iid = ?",
+                            (json.dumps({**b, "child": child.gid}), iid))  # for a repeat
             self.journal.record("invite_redeemed", invite=iid, peer=name, child=child.gid,
                                 key_sha256=hashlib.sha256(session_key).hexdigest())
         self._peers.add(name)

@@ -220,6 +220,16 @@ class PurserMCP:
         chosen = self.access.approval_handle(approval) if approval else None
         return {"handle": self.access.bind(idem, kind, handle=chosen)}
 
+    def _first_access(self) -> dict | None:
+        """Take up the access the person picked for this agent, once they've signed it. A gateway that
+        can't answer now is asked again at the next call; the tool itself reports what's wrong."""
+        if self.access is None:
+            return None
+        try:
+            return self.access.first()
+        except (PurserError, ReplyLost, NotSent, OSError):
+            return None
+
     # ---- operation IDs from content ------------------------------------------
 
     def operation_id(self, tool: str, args: dict) -> str:
@@ -236,12 +246,20 @@ class PurserMCP:
     # ---- tools -------------------------------------------------------------
 
     def _authority(self, a):
+        first = self._first_access()
         d = self.client.describe()
         shown = {k: d.get(k) for k in ("ops", "objects", "writes", "pins", "recipients",
                                        "max_recipients", "endpoints", "operations", "sends_left",
                                        "reads_left", "spend_left", "expires_in", "status", "accounts")}
         if "handles_in_output" in self.vulns:
             shown["handle"] = self.client.handle
+        if first is not None and first["status"] != "approved":
+            shown["first_access"] = {k: first[k] for k in ("person", "status", "scope")} | {"meaning": (
+                "The person picked this access when they connected you. " + (
+                    "It waits for their signature in the Purser portal, and is used once they sign."
+                    if first["status"] == "pending" else
+                    "They didn't sign that request in time, or declined it. Ask them before you ask for it "
+                    "again with request_access."))}
         return shown
 
     def _read(self, a):
@@ -337,6 +355,8 @@ class PurserMCP:
         """A tools/call result. Refusals and lost replies are results the model can read."""
         if name not in self.handlers:
             raise LookupError(name)
+        if name != "purser_authority":  # which shows it
+            self._first_access()
         try:
             payload = self.handlers[name](args or {})
             text, is_error = json.dumps(payload, indent=1), False

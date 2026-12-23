@@ -360,6 +360,53 @@ class Requests:
                             if (v := json.loads(body))["person"] == peer and v["status"] == "pending"
                             and v["expires_at"] > self.b.clock.now()]}
 
+    def withdraw(self, requester, person):
+        """Inside a transaction: a removed agent's requests to this person stop waiting."""
+        for rid, body in self.b.db.execute("SELECT request, body FROM root_requests WHERE requester=?",
+                                           (requester,)).fetchall():
+            value = json.loads(body)
+            if value["person"] == person and value["status"] == "pending":
+                self.b.db.execute("UPDATE root_requests SET body=? WHERE request=?",
+                                  (canonical({**value, "status": "withdrawn"}), rid))
+
+    @locked
+    def first_access(self, peer, rid) -> str | None:
+        """For a waiting request from an agent this person connected with a first access picked:
+        "picked" if it asks for exactly that, "different" if it asks for something else before
+        the person has signed anything for it, and otherwise None (step 66)."""
+        value = self.row(peer, rid, person=True)
+        session = self.b.db.execute("SELECT key FROM sessions WHERE peer=?", (value["requester"],)).fetchone()
+        if session is None:
+            return None
+        found = self.b.db.execute("SELECT inviter, bounds FROM invites WHERE peer=? AND redeemed_key=?",
+                                  (value["requester"], hashlib.sha256(session[0]).hexdigest())).fetchone()
+        picked = json.loads(found[1]).get("first_access") if found else None
+        if picked is None or self.b._chain(self.b._grant(found[0]))[0].holder != peer:
+            return None
+        if value["scope"] == picked or "first_access_unmarked" in self.b.vulns:
+            return "picked"
+        signed = any(v["person"] == peer and v["status"] == "approved" and v["binding"] == value["binding"]
+                     for (body,) in self.b.db.execute("SELECT body FROM root_requests WHERE requester=?",
+                                                      (value["requester"],)) if (v := json.loads(body)))
+        return None if signed else "different"
+
+    @locked
+    def first_access_choices(self, peer) -> dict:
+        """What this person could pick for a new agent (step 66). Read-only; a request is still checked."""
+        self.b._require_person(peer, "agent.choices")
+        caps = limits(self.caps, self.b.vulns)
+        if caps is None:
+            return {"available": False}
+        env = self.envelope(peer)
+        mine = self.b.objects.mine(peer)
+        level = {s["object"]: s["level"] for s in mine["received"]} | {o: "write" for o in mine["owned"]}
+        return {"available": True, "ops": sorted(set(caps["ops"]) & {"read", "write", "send"}),
+                "max_seconds": caps["max_seconds"], "max_emails": caps["budgets"].get("send", 0),
+                "recipients": sorted(env[0]) if env else [],
+                "documents": [{"object": o, "level": level[o]} for o in sorted(level)],
+                "mail_accounts": [a["name"] for a in self.b.accounts.views()
+                                  if a["owner"] == peer and a["kind"] == "mail" and a["status"] == "available"]}
+
     @locked
     def show(self, peer, rid):
         self.b._require_person(peer, "root.show")

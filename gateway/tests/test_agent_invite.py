@@ -190,13 +190,19 @@ def test_signing_is_journaled(tmp_path):
                                            ("100.64.0.7", "100.64.0.7:8753"),
                                            ("fd7a::7", "[fd7a::7]:8753")])
 def test_the_invitation_names_the_agent_listener(host, address):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
+    from purser_client.connect import parse
     from purser.portal import Portal
     portal = Portal.__new__(Portal)
     portal.config = {"origin": "https://gateway.tail1234.ts.net:8755"}
     portal.agent_gateway = lambda: {"host": host, "port": 8753, "certificate_sha256": "ab" * 32}
-    shown = portal._invitation({"invite": "i-1", "code": "pi_x", "peer": "a", "expires_in": 600.0, "root": "g-1"})
+    shown = portal._invitation({"invite": "i-1", "code": "pi_x", "peer": "a", "expires_in": 600.0, "root": "g-1",
+                                "person": "matt"})
+    assert parse(shown.pop("connection"))["address"] == address  # the same, as one string (step 66)
     assert shown == {"invite": "i-1", "code": "pi_x", "peer": "a", "expires_in": 600.0, "root": "g-1",
-                     "address": address, "gateway_port": 8753, "certificate_sha256": "ab" * 32}
+                     "person": "matt", "address": address, "gateway_port": 8753, "certificate_sha256": "ab" * 32}
 
 
 def agent_cli(tmp_path, *args):

@@ -27,9 +27,11 @@ never printed; handles never leave the gateway.
     mount list                             mapped directories and their file counts
     credential set ORIGIN [--header H] [--idempotent [--window SECONDS]]
                                            store an HTTP origin's credential (asks for it)
-    person add PERSON [--json]             a person's first device, in the portal: prints a link and
-                                           QR code, waits, then asks you to compare the fingerprint
-                                           the phone shows (D35(3)); refuses anyone already enrolled
+    person add PERSON [--may-email LIST] [--json]
+                                           give a person access: asks whom their agents may email,
+                                           makes their link and prints the message to send them, waits,
+                                           then asks you to compare the fingerprint their phone shows
+                                           (D35(3), D36(4)); refuses anyone already enrolled
     person pending PERSON                  first keys waiting for your confirmation
     person confirm PERSON DEVICE FINGERPRINT
                                            confirm one, having compared its fingerprint
@@ -83,6 +85,7 @@ import socket
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .wire import recv_frame, send_frame
 
@@ -264,23 +267,62 @@ def _clock_confirm(state: Path, vulns=()) -> int:
     return 1
 
 
+def _recipients(text: str) -> list[str]:
+    return [r for r in text.replace(" ", "").split(",") if r]
+
+
 def _person_add(state: Path, args) -> int:
-    result = enroll_person(state, args.person, sys.stderr if args.json else sys.stdout, args.poll)
+    """Their limits, their link and the message to send them, in one command (D36(4))."""
+    out = sys.stderr if args.json else sys.stdout
+    if request(state, "person.pending", person=args.person).get("enrolled"):
+        raise AdminError("person.add: denied: already_enrolled")  # before asking anything
+    limits = request(state, "envelope.show")
+    recipients = None if args.may_email is None else _recipients(args.may_email)
+    if recipients is None and limits["signed_requests"] and args.person not in limits["envelopes"] and not args.json:
+        print(f"Who may {args.person}'s agents email? Addresses, or @domain for everyone at one, with commas "
+              "between them (blank: no one yet): ", end="", file=out, flush=True)
+        line = sys.stdin.readline()
+        if not line:
+            raise AdminError("no answer; nothing was changed. --may-email LIST answers it (an empty LIST: no one)")
+        recipients = _recipients(line.strip())
+    while True:
+        result = enroll_person(state, args.person, out, args.poll, recipients=recipients, message=True)
+        if result["status"] != "no_key" or args.json:
+            break
+        print("Make a new link? [Y/n] ", end="", file=out, flush=True)
+        answer = sys.stdin.readline()
+        if not answer or answer.strip().lower() in ("n", "no"):
+            break
     if args.json:
         print(json.dumps(result))
     return 0 if result["status"] == "active" else 1
 
 
-def enroll_person(state: Path, person: str, out, poll: float = 1.0) -> dict:
+def welcome(person: str, portal: str, link: str, minutes: float) -> list[str]:
+    """The message the operator sends a new person: how to reach the portal, sign in and be confirmed."""
+    tailnet = (urlparse(portal).hostname or "").endswith(".ts.net")
+    reach = ("Install Tailscale on your phone, sign in, and accept my invitation: PASTE YOUR SHARE LINK HERE"
+             if tailnet else f"Connect your phone to the network {portal} is on.")
+    return [f"Hi {person}, you have access to Purser, which lets your AI agents act for you within limits you sign.",
+            f"1. {reach}",
+            f"2. Within {minutes:.0f} minutes of this message, open this on your phone and make a passkey: {link}",
+            "3. Call me and read me the fingerprint it shows. I confirm it, and you can sign in.",
+            f"To connect an agent after that, open {portal} and choose Agents, then Connect an agent."]
+
+
+def enroll_person(state: Path, person: str, out, poll: float = 1.0, *, recipients=None,
+                  message: bool = False) -> dict:
     """Open a portal-only window, show its link, wait for the first key, and confirm it only
-    on the operator's yes to the fingerprint the phone shows (D20, D35(3))."""
+    on the operator's yes to the fingerprint the phone shows (D20, D35(3)). `recipients` sets a
+    new person's limits with it; `message` prints what to send them (D36(4))."""
     from .qr import qr_matrix, terminal
 
     def say(text=""):
         print(text, file=out, flush=True)
 
     before = {k["device"] for k in request(state, "person.pending", person=person)["pending"]}
-    opened = request(state, "person.add", person=person)
+    opened = request(state, "person.add", person=person,
+                     **({} if recipients is None else {"recipients": recipients}))
     if not opened.get("portal"):
         raise AdminError("person.add: the service gave no portal origin")
     link = f"{opened['portal']}/#enroll={opened['code']}"
@@ -291,6 +333,13 @@ def enroll_person(state: Path, person: str, out, poll: float = 1.0) -> dict:
         say(terminal(qr_matrix(link)))
     except UnicodeEncodeError:  # a terminal without UTF-8: the link alone
         say("(This terminal can't show the QR code; type the link instead.)")
+    if message:
+        if (urlparse(opened["portal"]).hostname or "").endswith(".ts.net"):
+            say("\nFirst share this machine with them in Tailscale's admin console (Machines, this machine, Share), "
+                "which gives you a link and keeps them out of the rest of your network.")
+        say(f"\nThe message to send {person}. The link in it is only for them:\n")
+        for line in welcome(person, opened["portal"], link, opened["expires_in"] / 60):
+            say(f"  {line}")
     say("\nWaiting for the passkey...")
     deadline = time.monotonic() + opened["expires_in"] + 5
     found = []
@@ -301,12 +350,14 @@ def enroll_person(state: Path, person: str, out, poll: float = 1.0) -> dict:
             break
         time.sleep(poll)
     if not found:
-        say("No passkey arrived; the link has expired. Run person add again.")
+        say("No passkey arrived, and the link has expired." + ("" if message else " Run person add again."))
         return {"person": person, "status": "no_key", "detail": "the link expired unused"}
     key = found[0]
     named = f' (it calls itself "{key["label"]}")' if key.get("label") else ""
     say(f"\nA passkey arrived as {key['device']}{named}.")
     say(f"The phone shows a fingerprint. It must be exactly:  {key['fingerprint']}")
+    if message:
+        say(f"Have {person} read it to you, in a call: a message could come from someone else.")
     print("Same on the phone? [y/N] ", end="", file=out, flush=True)
     answer = sys.stdin.readline().strip().lower()
     if answer not in ("y", "yes"):
@@ -435,6 +486,9 @@ def main(argv=None, vulns=()) -> int:
     person = sub.add_parser("person").add_subparsers(dest="sub", required=True)
     person_add = person.add_parser("add")
     person_add.add_argument("person")
+    person_add.add_argument("--may-email", metavar="LIST",
+                            help="whom their agents may email, instead of the question: addresses or @domain, "
+                                 "with commas between them; empty for no one yet")
     person_add.add_argument("--json", action="store_true", help="prompts to stderr, the result as JSON")
     person_add.add_argument("--poll", type=float, default=1.0, help=argparse.SUPPRESS)
     person.add_parser("pending").add_argument("person")

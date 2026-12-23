@@ -20,20 +20,21 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.** Details are in [STATUS.md](STATUS.md).
 >
-> - **Where things stand (2026-12-23):** gateway through [step 65](gateway/reports/gateway-65-confined-listeners.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.62.0`. Steps 63 and 64 (`v0.64.0` in [RELEASES.md](RELEASES.md)) are on `main`, and their VM trial passed; the tag waits for Matt. Step 65 (`v0.65.0`) follows them, and [passed on the VM](gateway/reports/gateway-65-confined-listeners.md#on-a-vm-2026-12-23).
-> - **Last session:** [step 65](gateway/reports/gateway-65-confined-listeners.md): the portal's web server and the agents' listener each run in a sandbox of their own ([D33-C6](docs/decisions.md#d33-c6), [D33-C7](docs/decisions.md#d33-c7)).
+> - **Where things stand (2026-12-23):** gateway through [step 66](gateway/reports/gateway-66-people-and-agents.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.62.0`. Steps 63 and 64 (`v0.64.0` in [RELEASES.md](RELEASES.md)) are on `main`, and their VM trial passed; the tag waits for Matt. Step 65 (`v0.65.0`) is on `main` too, passed [on the VM](gateway/reports/gateway-65-confined-listeners.md#on-a-vm-2026-12-23) and in WSL, and waits for its tag. Step 66 (`v0.66.0`) is on the branch `d36-people-and-agents`.
+> - **Last session:** [step 66](gateway/reports/gateway-66-people-and-agents.md), D36 slice 2: one command gives a person access, one page connects an agent with the access they pick, and a person can remove their own agent ([D36-C1](docs/decisions.md#d36-c1)).
+> - **Before that:** [step 65](gateway/reports/gateway-65-confined-listeners.md): the portal's web server and the agents' listener each run in a sandbox of their own ([D33-C6](docs/decisions.md#d33-c6), [D33-C7](docs/decisions.md#d33-c7)).
 > - **Before it:** [D36](docs/decisions.md#d36), simple setup and access for end users, and its first slice: private networks only ([step 63](gateway/reports/gateway-63-private-networks.md)) and `purser-admin setup` ([step 64](gateway/reports/gateway-64-setup.md)). Then [review 68](docs/reviews/68-copilot-review-and-triage-2026-12-23.md), and step 65's design approved. Then the [clock after a restart](gateway/reports/followup-2026-12-23-clock.md): `purser-admin clock confirm`, found missing by the VM run, and going on without it when network time agrees ([D7-C2](docs/decisions.md#d7-c2)).
 > - **Earlier:** [step 61](gateway/reports/gateway-61-envelope-change.md) and slice 13, W12(a): `purser-admin envelope show|change` on the running service and `python3 -m bosun.signed model NEW`, whose renewal the person approves. Then a review of the whole project and step 62: its five findings fixed, vulnerable controls out of the installed commands, a CI workflow, and SPEC §7 grouped by topic. Then the [small W12 fixes](gateway/reports/followup-2026-12-23.md), (c)–(e) and part of (b).
 > - **On hold until Matt says go: the WSL test.** It was waiting for step 62. The record doesn't name it; the likely one is **W06**, the live upgrade in WSL, following [UPGRADING.md](gateway/service/UPGRADING.md) with `purser-admin check` before and after.
 > - **Next, in order:**
 >   1. **D36 slice 1 (W14):** the [VM trial](gateway/reports/gateway-64-setup.md#vm-trial-2026-12-23) passed; Matt tags `v0.64.0` once CI passes on `main`.
->   2. **Step 65 (W13(c)):** built and run on the VM; its WSL checkpoint and the `v0.65.0` tag remain.
->   3. **D36 slice 2 (W14):** people and agents in the portal.
->   4. **W01:** an independent review of steps 52–65 and slices 10–13, best done before W06.
+>   2. **Step 65 (W13(c)):** on `main`, run on the VM and in WSL; the `v0.65.0` tag remains.
+>   3. **D36 slice 2 (W14):** built as step 66; a trial on the VM and a phone, then `main`. Slice 3 is the terminal connector.
+>   4. **W01:** an independent review of steps 52–66 and slices 10–13, best done before W06.
 >   5. **On the VM (Matt's hands, or a session there):** nothing waiting: the clock [confirmed itself](gateway/reports/followup-2026-12-23-clock.md#on-a-real-vm-2026-12-23) after real reboots, and the W12(a) run [passed on 2026-12-23](Orchestrator/reports/slice-13.md#vm-results-2026-12-23).
 >   6. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
 > - **Decisions:** [D32-C4](docs/decisions.md#d32-c4): step 62's two connection behaviours confirmed. [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
-> - **Waiting on Matt:** the `v0.64.0` tag.
+> - **Waiting on Matt:** the `v0.64.0` and `v0.65.0` tags; confirming [D36-C1](docs/decisions.md#d36-c1).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

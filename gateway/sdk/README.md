@@ -43,7 +43,7 @@ operation ID on retry; selecting a different account with that ID is a mismatch.
 
 | Area | Methods |
 |---|---|
-| Connecting | `enroll`, `Identity.save`/`load`, `Client.remote`, `Client.local` (an inherited socket), `hello`, `peer`, `features` |
+| Connecting | `connect` (the portal's string: enrolls and asks for the picked access; safe to run again), `enroll` (with a saved `new_key()`, a lost reply can be asked for again), `Identity.save`/`load`, `Client.remote`, `Client.local` (an inherited socket), `hello`, `peer`, `features` |
 | Authority | `describe`, `derive`, `revoke`, `tree`, `effects` |
 | Documents | `read` (a `Document`), `write` |
 | Effects | `mail`, `http`, `send` |

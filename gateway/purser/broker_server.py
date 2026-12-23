@@ -525,7 +525,7 @@ class BrokerServer:
             return {}
         if op == "session.revoke":
             b.revoke_session(a["peer"])
-            self._close_where(lambda p: p.bound == a["peer"] and p.device is None)
+            self.close_session(a["peer"])
             return {}
         if op == "pair.open":
             if not PEER_NAME.fullmatch(a["peer"]):
@@ -725,6 +725,10 @@ class BrokerServer:
         for peer in doomed:
             self._close(peer)
 
+    def close_session(self, name: str) -> None:
+        """Close an agent's open connections, once its session is gone."""
+        self._close_where(lambda p: p.bound == name and p.device is None)
+
     def _enroll(self, frame: dict) -> dict:
         """A remote agent redeems its invitation with its own session key."""
         e = frame.get("enroll")
@@ -916,6 +920,8 @@ class BrokerServer:
             return {**result, **self._open_pairing(name, result.pop("authority"), ENROLL_SECONDS)}
         if action == "invite_agent":  # the agent pins this certificate when it enrolls (step 56)
             result["invitation"]["certificate_sha256"] = self.certificate_sha256
+        if action == "remove_agent":
+            self.close_session(target)
         if action in ("revoke_device", "replace_key"):
             gone = target if action == "revoke_device" else result["device"]
             self._close_where(lambda p: p.device == gone and p is not peer)

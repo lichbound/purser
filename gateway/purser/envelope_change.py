@@ -40,6 +40,7 @@ from pathlib import Path
 
 from . import http_tool, mail
 from .remote import PEER_NAME
+from .root_requests import envelopes as root_envelopes
 from .root_requests import limits as root_limits
 
 VULNERABILITIES = frozenset({
@@ -158,10 +159,23 @@ def _write(path: Path, data: bytes) -> None:
         os.close(directory)
 
 
+def first(service, person: str, recipients) -> dict:
+    """A new person's envelope, set as `person add` makes their link (D36(4), step 66): the addresses
+    their agents may email, and no endpoints. Someone who has an envelope keeps it: the same one again
+    is a repeat of the command, and another is `envelope change`'s to make."""
+    wanted = {"recipients": _strings(recipients, "recipients"), "endpoints": [], "public_domains": []}
+
+    def build(current):
+        if current is None:
+            return wanted, {"added": {"recipients": wanted["recipients"]}, "removed": {}}
+        if root_envelopes({person: current}) == root_envelopes({person: wanted}):
+            return None
+        raise EnvelopeError(f"{person} already has an envelope; change it with `purser-admin envelope change`")
+    return _apply(service, person, build, new=True)
+
+
 def change(service, args: dict) -> dict:
     """The `envelope.change` operator operation, inside the running service."""
-    vulns = service.vulns
-    b = service.server.broker
     person = args.get("person")
     if not isinstance(person, str) or not PEER_NAME.fullmatch(person):
         raise EnvelopeError("person: a person's name")
@@ -169,6 +183,13 @@ def change(service, args: dict) -> dict:
     remove = args.get("remove") or {}
     if not isinstance(add, dict) or not isinstance(remove, dict) or set(add) - set(FIELDS) or set(remove) - set(FIELDS):
         raise EnvelopeError(f"add and remove name {' and '.join(FIELDS)}")
+    return _apply(service, person, lambda current: changed(current, add, remove, service.vulns))
+
+
+def _apply(service, person: str, build, new: bool = False) -> dict:
+    """Save and then make live what `build` returns for the person's current envelope (None: as it is)."""
+    vulns = service.vulns
+    b = service.server.broker
     path = service.state / "service.json"
     with service.envelope_lock:  # one change at a time: the file and the service move together
         live = b.root_requests.caps
@@ -190,9 +211,12 @@ def change(service, args: dict) -> dict:
         with b.lock:
             known = person in (live.get("envelopes") or {}) or b.db.execute(
                 "SELECT 1 FROM persons WHERE peer = ?", (person,)).fetchone() is not None
-        if not known:
+        if not known and not new:
             raise EnvelopeError(f"{person} is neither enrolled nor in an envelope")
-        envelope, delta = changed((on_disk.get("envelopes") or {}).get(person), add, remove, vulns)
+        built = build((on_disk.get("envelopes") or {}).get(person))
+        if built is None:
+            return {"person": person, "envelope": live["envelopes"][person]}
+        envelope, delta = built
         caps = new_caps(on_disk, person, envelope, vulns)
         previous = None
         if "envelope_change_unsaved" not in vulns:

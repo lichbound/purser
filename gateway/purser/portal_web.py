@@ -49,7 +49,7 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
        "frame-ancestors 'none'")
 
 GET_VIEWS = {"/api/me", "/api/pending", "/api/approval", "/api/grants", "/api/accounts",
-             "/api/objects", "/api/devices", "/api/push", "/api/start", "/api/agents"}
+             "/api/objects", "/api/devices", "/api/push", "/api/start", "/api/agents", "/api/connect"}
 SESSION_POSTS = {"/api/push/subscribe", "/api/push/unsubscribe", "/api/decide/begin", "/api/decide/finish",
                  "/api/action/begin", "/api/action/finish"}
 POSTS = {"/api/signin/begin", "/api/signin/finish", "/api/signout", "/api/enroll/begin",

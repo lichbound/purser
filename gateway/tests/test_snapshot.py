@@ -122,7 +122,15 @@ def test_a_snapshot_is_never_written_over_anything_or_inside_the_state(g):
     with pytest.raises(SnapshotError, match="inside_state"):
         take(g.state, g.b.db, g.b.lock, g.state / "snap", clock=g.b.clock, locker="file")
     with pytest.raises(SnapshotError, match="no_parent"):
-        g.snapshot("missing/snap")
+        g.snapshot("missing/also-missing/snap")
+    assert not (g.tmp / "missing").exists()
+
+
+def test_the_snapshots_folder_is_made_on_a_new_install(g):
+    """`~/.purser` is there but `~/.purser/snapshots` isn't, until the first snapshot or upgrade."""
+    g.snapshot("snapshots/first")
+    assert (g.tmp / "snapshots").stat().st_mode & 0o777 == 0o700
+    verify(g.tmp / "snapshots" / "first")
 
 
 @pytest.mark.parametrize("vulns", [(), ("snapshot_unlocked",)], ids=["real", "snapshot_unlocked"])
