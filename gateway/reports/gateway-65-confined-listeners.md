@@ -1,7 +1,7 @@
 # Gateway step 65: both network listeners in sandboxes of their own
 
-2026-12-23. [D33-C6](../../docs/decisions.md#d33-c6) and [D33-C7](../../docs/decisions.md#d33-c7), closing W13(c) but
-for its run on a VM. No schema change, and no change for agents, phones or configuration. The live service, its state
+2026-12-23. [D33-C6](../../docs/decisions.md#d33-c6) and [D33-C7](../../docs/decisions.md#d33-c7), closing W13(c).
+No schema change, and no change for agents, phones or configuration. The live service, its state
 and Matt's private files were not touched.
 
 ## Why
@@ -91,7 +91,28 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
   passed 60 times in a row. The four flake-prone files passed three times in a row. The full suite was not run again.
 - **Bosun:** 420 of 422 passed. The two that failed, on the cap on forks, always fail in that container.
 
-Not run: the WSL checkpoint, and this step on a VM.
+Not run: the WSL checkpoint.
+
+### On a VM, 2026-12-23
+
+Commit `84b5070` on the setup trial's Ubuntu 26.04.1 VM, under its systemd service, with no AppArmor or unit change:
+
+- `check` went from 22 ok to 23, none failing, with both listeners in their own sandboxes.
+- The portal answered another machine over its Tailscale name with its real certificate. The agents' port completed
+  TLS 1.3 with the pin `status` shows, refused TLS 1.2, and answered a wrong invitation code `unknown_invite`.
+- Each listener's `bwrap` was killed. Each answered again in about 1.1 s, with one restart counted and logged, and
+  nothing of the old sandbox left.
+- After a reboot both came back with no restart and no AppArmor denial. The agents' port answered at the first look,
+  about 9 s after boot. The portal did not, and did by 15.6 s; the cause was not looked into.
+- The portal took up a real renewal, with a new serial, without a restart.
+
+- From his phone's portal Matt invited an agent and approved its request to read one document. The agent, on another
+  machine, read it, and was refused another (`out_of_scope`).
+- The agents' listener was killed while that agent read in a loop. It got one lost reply, and its next read, 1.1 s
+  later on the same client, succeeded.
+
+Not covered there: a listener killed during an effect, or the portal's during an approval. One snag outside this step: `purser-admin snapshot`
+into `~/.purser/snapshots/` fails with `no_parent` on a new install, which has no such folder yet.
 
 ## Limits
 
@@ -109,4 +130,4 @@ What someone who takes over a listener **can** still do:
 - The sandboxes share the machine's kernel, and have no memory or processor limit.
 - Someone who keeps ending a listener keeps it off for up to 30 seconds at a time.
 - **Ubuntu 24.04:** its AppArmor rule for Bubblewrap hasn't been tried under the service's `NoNewPrivileges`. On 26.04
-  a sandbox starts there ([VM trial](gateway-64-setup.md#vm-trial-2026-12-23)); this step itself hasn't run on a VM.
+  it works ([above](#on-a-vm-2026-12-23)).
