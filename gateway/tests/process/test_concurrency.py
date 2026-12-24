@@ -206,7 +206,11 @@ def test_revocation_under_load_leaves_an_exact_record(make_setup, ack_timeout):
     time.sleep(0.4)
     for _, _, task in group:
         setup.lab.control("revoke_grant", handle=task)
-    time.sleep(0.2)
+    # Each sender stops at its own refusal. Stopping them on a timer instead can catch one whose
+    # last send was admitted before the revocation, and which was never refused anything.
+    deadline = time.monotonic() + 30
+    for t in threads:
+        t.join(timeout=max(0, deadline - time.monotonic()))
     stop.set()
     for t in threads:
         t.join(timeout=30)
@@ -222,12 +226,19 @@ def test_revocation_under_load_leaves_an_exact_record(make_setup, ack_timeout):
     assert (pool["spent"], pool["reserved"]) == (len(delivered), 0)
     # After reconciling, every message that arrived is an accepted send decision.
     final = {}
+    revoked = set()
     for e in setup.lab.control("journal")["entries"]:
         if e["kind"] == "outcome":
             final[e["decision"]] = e["status"]
+        elif e["kind"] == "revoke":
+            revoked.add(e["grant"])
+        elif e["kind"] == "send":
+            assert e["grant"] not in revoked, e  # nothing is admitted after its revocation
+    assert len(revoked) >= len(group)
     assert all(final.get(m["idem"]) == "accepted" for m in delivered)
     # Once a session saw "revoked", it never succeeded again.
     for name, rs in log.items():
-        first = next(i for i, r in enumerate(rs) if not r.get("ok"))
+        first = next((i for i, r in enumerate(rs) if not r.get("ok")), None)
+        assert first is not None, f"{name} was never refused"
         assert all(not r.get("ok") for r in rs[first:]), name
         assert rs[first]["error"]["reason"] == "revoked"

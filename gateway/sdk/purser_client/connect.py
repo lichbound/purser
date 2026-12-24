@@ -38,7 +38,7 @@ def parse(text: str) -> dict:
     program put in it are ignored."""
     text = "".join(text.split())
     if not text.startswith(PREFIX) or len(text) > LIMIT:
-        raise ValueError(f"not a connection string: it starts with {PREFIX}")
+        raise ValueError(f"not a connection string: one starts with {PREFIX} and is shown by the portal")
     body = text[len(PREFIX):]
     try:
         value = json.loads(base64.b64decode(body + "=" * (-len(body) % 4), altchars=b"-_", validate=True))

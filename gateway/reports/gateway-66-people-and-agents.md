@@ -51,7 +51,13 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
 - **Gateway: 1,920 passed** (1,848 before). The four flake-prone files passed three times in a row, 28 each. The TPM
   round trip was skipped, as the container has none.
 - **Bosun: 420 of 422 passed.** The two that failed, on the cap on forks, always fail in that container.
-- **Not run:** the WSL checkpoint.
+- **WSL checkpoint** on `50247d9`, 2026-12-24: **1,920 gateway** and **422 Bosun tests** passed, and the TPM round trip. The
+  flake-prone files passed twice, and the third time one test failed:
+  `test_revocation_under_load_leaves_an_exact_record[acks-late]`, for a sender that was never refused. **The test was wrong,
+  not the gateway.** It stopped its senders 0.2 s after the revocations, which can catch one whose last send was admitted
+  just before its own. Without that wait it failed in three runs of three, and the journal showed that sender's last send
+  before its revocation and none after. Each sender now runs until it is refused, and the test also checks that the journal
+  has no send after its grant's revocation.
 - **29 of 29 planted bugs caught.** Three survived at first (a root left live after a removal, another
   person's root ended by one, and a question asked before refusing someone enrolled). Each got a stricter test, and was then
   caught.
@@ -59,9 +65,17 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
   passkey, a picked access, the string pasted into the real command, the request signed when the page opened it, the agent
   ready, then removed. No script errors. This was a one-off; no test in the repository drives the page's script.
 
+## On a VM, 2026-12-24
+
+On `pursertrial`, at `50247d9`, without a phone so far: the service moved from step 65 and checked clean, `snapshot` made its
+folder, someone enrolled was refused before any question, mistyped addresses and no answer made no link and saved nothing,
+an unused link was offered again, and `connect` refused a bad string. Two messages were then made plainer: a mistyped address
+is named and asked for again, and a bad string's message no longer ends in two full stops. The phone's part (a passkey for
+someone new, connecting an agent and removing it) is still to do.
+
 ## Limits
 
-- **Not yet on the VM, a real phone, or with a real MCP client.**
+- **Not yet on a real phone, or with a real MCP client.**
 - **The page's download is this repository,** and needs git and Python's `cryptography`, on Linux or WSL. The connector
   (slice 3) replaces it.
 - **The string has to reach the agent's computer.** Someone who opens the page on a phone must send it there themselves; the

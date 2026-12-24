@@ -221,9 +221,27 @@ def test_a_mistyped_address_makes_no_link_and_changes_nothing(home):
     s = home.start()
     before = (s.state / "service.json").read_bytes()
     code, err = Add(s, "sam", "--may-email", "@gmail.com").end()
-    assert code == 1 and "gmail.com" in err
+    assert code == 1 and "everyone who uses gmail.com; name the addresses instead" in err
+    code, err = Add(s, "sam", "--may-email", "friend@example.test,sam@").end()
+    assert code == 1 and "'sam@' is not an email address" in err and "Error" not in err
+    for entry in ("sam@", "@gmail.com"):  # and the service refuses them itself
+        assert not s.op("person.add", person="sam", recipients=[entry])["ok"]
     assert (s.state / "service.json").read_bytes() == before
     assert s.op("person.pending", person="sam")["result"]["pending"] == []
+
+
+def test_a_mistyped_answer_is_asked_again(home):
+    s = home.start()
+    run = Add(s, "sam")
+    run.until("Who may")
+    run.type("sam@")
+    said = run.until("Please answer again")
+    assert "'sam@' is not an email address, or @domain" in said and "sam" not in envelopes(s)
+    run.type("friend@example.test")
+    run.until("Waiting for the passkey")
+    assert envelopes(s)["sam"]["recipients"] == ["friend@example.test"]
+    run.proc.kill()
+    run.end()
 
 
 def test_running_it_again_asks_nothing_twice_and_never_widens(home):
