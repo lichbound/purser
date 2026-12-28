@@ -107,6 +107,10 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "remove_keeps_session",  # removing an agent leaves it able to sign in and ask (step 66)
     "remove_keeps_grants",  # removing an agent leaves what the person signed for it live (step 66)
     "first_access_unmarked",  # a first request that differs from what the person picked isn't pointed out (step 66)
+    "approval_beyond_delegate",  # a person approves past a grant someone else gave them (D19-C1, step 67)
+    "approval_typed_raw",  # an approval lets raw HTTP reach what a typed operation covers (step 67)
+    "approval_beyond_unsaid",  # the signed text doesn't say an effect is outside the agent's grant (step 67)
+    "approval_late_refusal",  # a request nobody could approve still waits on the person (step 67)
     "estimated_waits",    # recovery waits count estimated time, not only measured time
     "trust_wall_clock",   # after a reboot, the wall clock's account of the gap is trusted
     "invite_reusable",    # an invitation's code works again after it was redeemed
@@ -2067,7 +2071,8 @@ class Broker:
         if "no_commit_recheck" not in self.vulns:
             for g in [authority] + ([grant] if use else []):
                 self._check_live(g, peer, "write")
-        if "object_skip_commit" not in self.vulns and (why := self.objects.lost(authority, oid, "write")):
+        if "object_skip_commit" not in self.vulns and (
+                why := (self.objects.reach if use else self.objects.lost)(authority, oid, "write")):
             self._deny("denied", why, peer=peer, op="write", grant=authority.gid)
         target = self.store.resolve(ref) if "name_resolution" in self.vulns else oid
         if not self.journal.has_room(2):
@@ -2697,7 +2702,8 @@ class Broker:
         def validate_for(effect_grant):
             def validate():
                 return (self._account_credential_guard(selected, expected_version)
-                        or self.root_requests.lost(effect_grant, request=req))
+                        or self.root_requests.lost(effect_grant, request=req)
+                        or (self._raw_over_typed(effect_grant, req) if approval is not None else None))
             return validate
 
         def prepare(did: str):
@@ -2802,6 +2808,7 @@ class Broker:
         command = self._command(grant, peer, "approval.request", idem, lambda: [op, fingerprint])
         if command and command.get("result") is not None:
             return command["result"]
+        self._check_approvable(grant, op, summary, peer)
         if (self._pending_approvals(self._chain(grant)[0].gid) >= self.limits["pending_approvals"]
                 and "unlimited_pending_approvals" not in self.vulns):
             self._deny("unavailable", "too_many_pending", peer=peer, op="approval.request", grant=grant.gid)
@@ -2850,7 +2857,7 @@ class Broker:
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.show")
         return {"approval": aid, "op": row["op"], "status": row["status"],
                 "request": row["summary"], "preview": row["preview"],
-                "fingerprint": row["fingerprint"], "display": self._display(row, requester),
+                "fingerprint": row["fingerprint"], "display": self._display(row, requester, grant),
                 "requested_by": [g.holder for g in self._chain(requester)],
                 "expires_in": max(0.0, row["expires_at"] - self.clock.now())}
 
@@ -2868,7 +2875,7 @@ class Broker:
         grant, row, requester = self._approval_for_person(peer, token, aid, "approval.decide")
         if not isinstance(approve, bool):
             self._deny("malformed", "schema", peer=peer, op="approval.decide", grant=grant.gid)
-        shown = display.digest(self._display(row, requester))
+        shown = display.digest(self._display(row, requester, grant))
         if "unbound_display" in self.vulns and isinstance(display_sha256, str):
             shown = display_sha256  # trust whatever the surface says it showed
         elif display_sha256 != shown:
@@ -2991,14 +2998,17 @@ class Broker:
             extra={"approval": aid, "requested_by": [g.holder for g in self._chain(grant)],
                    "requester_grant": grant.gid})
 
-    def _display(self, row: dict, requester: Grant) -> str:
+    def _display(self, row: dict, requester: Grant, approver: Grant | None = None) -> str:
         """The exact text a person is shown for this approval."""
         return display.render(row["op"], row["summary"], row["preview"],
                               [g.holder for g in self._chain(requester)],
                               evidence_copy=(self.accounts.get(row["summary"]["account"]).config.get("from")
                                   if row["summary"].get("account") and row["op"] == "mail.send"
                                   and "imap_host" in self.accounts.get(row["summary"]["account"]).config
-                                  else self._evidence_address() if not row["summary"].get("account") else None))
+                                  else self._evidence_address() if not row["summary"].get("account") else None),
+                              beyond=(approver is not None and "approval_beyond_unsaid" not in self.vulns
+                                      and self._beyond(approver, row["op"], row["summary"]) is not None
+                                      and self._own_root(approver)))
 
     def _resolve_any(self, ref, peer: str, op: str, grant: Grant) -> str:
         """Resolve an object outside this grant's scope; unknown looks like out of scope."""
@@ -3038,55 +3048,96 @@ class Broker:
             self._deny("denied", "not_delegator", peer=peer, op=op, grant=grant.gid)
         return grant, row, requester
 
-    def _check_covers(self, grant: Grant, op: str, summary: dict, peer: str) -> None:
-        """An approver can only approve what their own grant could do."""
-        def refuse(reason="out_of_scope"):
-            self._deny("denied", reason, peer=peer, op="approval.decide", grant=grant.gid)
+    def _own_root(self, grant: Grant) -> bool:
+        """Whether its holder signed this very grant, so their own limits are on record (D19-C1)."""
+        if grant.parent is not None and "approval_beyond_delegate" not in self.vulns:
+            return False  # held from someone else: only what they were given
+        return self.root_requests.bound(self._chain(grant)[0].gid)
 
+    def _beyond(self, grant: Grant, op: str, summary: dict) -> str | None:
+        """Why this effect lies outside the scope written on `grant`, or None if it's inside."""
         if op == "obj.write":
-            if "write" not in grant.ops or summary["object"] not in grant.writable:
-                refuse()
-            if "object_approval_unowned" not in self.vulns and self.objects.lost(grant, summary["object"], "write"):
-                refuse()
-            return
-        envelope = "envelope_approval_unchecked" not in self.vulns
+            return None if summary["object"] in grant.writable else "out_of_scope"
         if op == "http.send":
             req = http_tool.parse_request(summary["method"], summary["url"], {}, b"")
-            if "http" not in grant.ops or not http_tool.in_scope(req, grant.endpoints):
-                refuse()
-            if envelope and self.root_requests.lost(grant, request=req):
-                refuse()
-            return
-        if "send" not in grant.ops:
-            refuse()
+            return None if http_tool.in_scope(req, grant.endpoints) else "out_of_scope"
         if op == "dispatch.send":
-            if summary["recipient"] not in grant.recipients:
-                refuse()
-            if envelope and self.root_requests.lost(grant, recipients=(summary["recipient"],)):
-                refuse()
-            return
+            return None if summary["recipient"] in grant.recipients else "out_of_scope"
         # mail.send
         recipients = set(summary["to"] + summary["cc"] + summary["bcc"])
-        if envelope and self.root_requests.lost(grant, recipients=sorted(recipients)):
-            refuse()
         authorized = set()
         for r in grant.recipients:
             try:
                 authorized.add(mail.normalize_entry(r))
             except mail.MailError:
                 pass
-        attachments = {oid for oid, _ in summary["attachments"]}
-        if "object_approval_unowned" not in self.vulns and any(
-                self.objects.lost(grant, oid, "read") for oid in attachments):
-            refuse()
-        if any(grant.pins.get(oid, v) != v for oid, v in summary["attachments"]):
-            refuse()
-        sub = "envelope_subdomains" in self.vulns
-        if (not all(mail.covers(authorized, r, sub) for r in recipients)
-                or (attachments and ("read" not in grant.ops or not attachments <= grant.objects))):
-            refuse()
+        if not all(mail.covers(authorized, r, "envelope_subdomains" in self.vulns) for r in recipients):
+            return "out_of_scope"
         if grant.max_recipients is not None and len(recipients) > grant.max_recipients:
-            refuse("too_many_recipients")
+            return "too_many_recipients"
+        return None
+
+    def _raw_over_typed(self, grant: Grant, req) -> str | None:
+        """Beyond the root, raw HTTP can't reach what a typed operation covers (D32-C2(2))."""
+        if ("approval_typed_raw" in self.vulns or not self._own_root(grant)
+                or http_tool.in_scope(req, grant.endpoints)):
+            return None
+        return ("typed_operation_required"
+                if typed.occupies(f"{req.method} {req.origin}{req.path}", self._origins_for) else None)
+
+    def _uncovered(self, grant: Grant, op: str, summary: dict) -> str | None:
+        """Why the holder of `grant` can't approve this effect, or None if they can.
+
+        The effect must lie inside the grant or, when the holder signed it as
+        their own root, inside what they could sign for now: their envelope, and
+        the documents they own or hold a live share of (D19-C1). Never another
+        operation, account or attachment than the grant already has.
+        """
+        if {"obj.write": "write", "http.send": "http"}.get(op, "send") not in grant.ops:
+            return "out_of_scope"
+        if (why := self._beyond(grant, op, summary)) and not self._own_root(grant):
+            return why
+        owned = "object_approval_unowned" not in self.vulns
+        envelope = "envelope_approval_unchecked" not in self.vulns
+        if op == "obj.write":
+            return self.objects.reach(grant, summary["object"], "write") if owned else None
+        if op == "http.send":
+            req = http_tool.parse_request(summary["method"], summary["url"], {}, b"")
+            return ((self.root_requests.lost(grant, request=req) if envelope else None)
+                    or self._raw_over_typed(grant, req))
+        recipients = ({summary["recipient"]} if op == "dispatch.send"
+                      else set(summary["to"] + summary["cc"] + summary["bcc"]))
+        if envelope and (why := self.root_requests.lost(grant, recipients=sorted(recipients))):
+            return why
+        if op == "dispatch.send":
+            return None
+        attachments = {oid for oid, _ in summary["attachments"]}
+        if attachments and ("read" not in grant.ops or not attachments <= grant.objects):
+            return "out_of_scope"
+        if owned and any(self.objects.lost(grant, oid, "read") for oid in attachments):
+            return "out_of_scope"
+        if any(grant.pins.get(oid, v) != v for oid, v in summary["attachments"]):
+            return "out_of_scope"
+        return None
+
+    def _check_covers(self, grant: Grant, op: str, summary: dict, peer: str) -> None:
+        """An approver can only approve what they could have granted themselves."""
+        if why := self._uncovered(grant, op, summary):
+            self._deny("denied", why, peer=peer, op="approval.decide", grant=grant.gid)
+
+    def _check_approvable(self, grant: Grant, op: str, summary: dict, peer: str) -> None:
+        """Refuse a request nobody could approve before it reaches anyone (D19-C1).
+
+        Only under a signed root. The answer is the one `root.request` gives for
+        the same reach, and the same for an unknown document as for someone else's.
+        """
+        chain = self._chain(grant)
+        if "approval_late_refusal" in self.vulns or not self.root_requests.bound(chain[0].gid):
+            return
+        reasons = [self._uncovered(g, op, summary) for g in chain[:-1] if self._is_person(g.holder)]
+        if None not in reasons:
+            self._deny("denied", reasons[0] if reasons else "out_of_scope", peer=peer,
+                       op="approval.request", grant=grant.gid)
 
     def _mail_request(self, grant: Grant, peer: str, to, cc, bcc, subject, body, attachments,
                       *, scope_recipients: bool, op: str = "mail.send") -> mail.MailRequest:

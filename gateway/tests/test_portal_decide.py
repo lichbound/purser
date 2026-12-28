@@ -327,3 +327,21 @@ def test_only_an_active_device_of_the_person_signs_for_a_session(home):
     with b.lock, b._tx():
         b._set_device_status(home.tablet_id, "revoked")
     assert not home.b.portal_device_signed("person", home.tablet_id, message, a)
+
+
+def test_one_email_outside_a_signed_grant_from_request_to_send(home):
+    """Step 67 (D19-C1): the agent asks for its access, the phone signs it; then one email outside it."""
+    b = home.b
+    b.root_requests.caps = {**copy.deepcopy(CAPS), "envelopes": {"person": {"recipients": [ACCT, BOSS], "endpoints": []}}}
+    tab = home.tab()
+    rid = b.root_requests.request("worker", "person", {"ops": ["send"], "recipients": [ACCT], "budget": 2,
+                                                       "expires_in": 600}, "r67")["request"]
+    assert decide(tab, home.phone, rid).json()["status"] == "approved"
+    agent = b.root_requests.status("worker", rid)["handle"]
+    mail = {"to": [BOSS], "subject": "Report", "body": "Here it is"}
+    aid = b.approval_request("worker", agent, "mail.send", mail)["approval"]
+    shown = tab.get("/api/approval?id=" + aid).json()["display"]
+    assert "This is outside what you gave this agent." in shown and BOSS in shown
+    assert decide(tab, home.phone, aid).json() == {"id": aid, "kind": "approval", "status": "approved"}
+    assert b.mail_send("worker", agent, **mail, idem="m67", approval=aid) == "accepted"
+    assert len(home.o.receiver.log) == 1

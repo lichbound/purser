@@ -229,6 +229,19 @@ class Ownership:
             return "share_revoked" if "object_leaky_denial" in self.vulns else "out_of_scope"
         return None
 
+    def reach(self, grant, oid, needed) -> str | None:
+        """`lost`, for a one-time approval by the person who signed this root (D19-C1).
+
+        An object their root names keeps its recorded basis. One it doesn't name is
+        held to what they own, or hold a live share of, now.
+        """
+        if self.b._own_root(grant) and self.db.execute(
+                "SELECT 1 FROM root_object_basis WHERE root=? AND object=?", (self.b._chain(grant)[0].gid, oid)
+                ).fetchone() is None:
+            allowed, _ = self.access(self.b._chain(grant)[0].holder, oid, needed)
+            return None if allowed else "out_of_scope"
+        return self.lost(grant, oid, needed)
+
     # ---- views ---------------------------------------------------------------------
 
     def mine(self, person) -> dict:

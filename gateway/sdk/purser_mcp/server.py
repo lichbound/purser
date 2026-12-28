@@ -43,8 +43,11 @@ VULNERABILITIES = ACCESS_VULNERABILITIES | frozenset({
 INSTRUCTIONS = """You act through Purser, an authority gateway. Every tool call is checked against \
 the grant a person gave this task: which documents, recipients, and web endpoints, how many \
 sends, and until when. Call purser_authority to see it. A refusal means the grant doesn't allow \
-it; don't try to get around it. Something outside the grant needs the person's approval: \
-request_approval, then wait for them, then make the call with the approval ID.
+it; don't try to get around it. For one exact action outside the grant, ask the person with \
+request_approval, wait for them, then make the call with the approval ID. It can't add a kind of \
+action the grant lacks, and it lapses after 5 minutes. For something you'll need again, or a kind \
+of action you don't have, use request_access if it's offered. If either is refused as out_of_scope, \
+the person can't allow it as things stand: stop, and tell them what you needed.
 
 An "uncertain" outcome means the effect may have happened. Never redo it with different \
 content. Repeating the identical call is always safe: it returns the first result. To do the \

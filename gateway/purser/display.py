@@ -39,8 +39,10 @@ def _content(preview: dict) -> str:
 
 
 def render(op: str, summary: dict, preview: dict, requested_by: list[str],
-           evidence_copy: str | None = None) -> str:
+           evidence_copy: str | None = None, beyond: bool = False) -> str:
     asked = "Asked by: " + " > ".join(requested_by)
+    if beyond:  # D19-C1
+        asked += "\nThis is outside what you gave this agent. Approving allows it once and changes nothing else."
     if op == "mail.send":
         attachments = ", ".join(f"{oid} (version {v})" for oid, v in summary["attachments"])
         lines = ["Approve sending this email?", asked,

@@ -110,7 +110,7 @@ Its whole demo is one command per machine; see [Orchestrator/README.md](Orchestr
 If a change would weaken any of these, stop and ask.
 
 1. **Agents never set their own identity.** The peer name comes from the connection, or from a verified session signature, never from anything the agent sends.
-2. **Authority only narrows.** Derive, invite, and approve can never produce authority wider than the source. An approval never adds an operation.
+2. **Authority only narrows.** Derive, invite, and approve can never produce authority wider than the source. An approval never adds an operation. For one approved effect, the source is what the approving person could sign for themselves, under a root they signed (D19-C1).
 3. **Every check is repeated at commit and again before handoff.** Admission alone proves nothing.
 4. **Nothing is refunded on a guess.** A failure during or after handoff is `uncertain`, and keeps its budget until the receiver's own answer settles it.
 5. **The gateway builds every effect itself** and checks it before handoff: composed mail is read back in full; HTTP requests are parsed strictly. Agent-supplied raw messages or headers are refused.
