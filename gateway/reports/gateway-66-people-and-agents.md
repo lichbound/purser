@@ -28,7 +28,8 @@ The two signatures stay separate: a stolen string is worth nothing until the per
 invitation lasts, so the same command finishes the job.
 
 **Removing an agent** (D36(7)). A signed action ends the agent's session, everything this person signed for it and its
-waiting requests, and closes its connection. Its name can be used again.
+waiting requests, and closes its connection. Its name can be used again. What someone else signed for it stops working, and
+ends if a new agent takes the name.
 
 **Snapshots.** `purser-admin snapshot ~/.purser/snapshots/X` failed with `no_parent` on a new install. It now makes that one
 folder.
@@ -41,6 +42,8 @@ folder.
 | `remove_any_agent` | only the person who admitted an agent removes it | Bob removes Matt's |
 | `remove_keeps_session` | removing ends the session | the agent still has one |
 | `remove_keeps_grants` | removing ends what was signed | the agent still reads |
+| `reused_name_keeps_grants` | a new agent gets nothing an earlier one of its name held | it uses what Bob signed for the old one |
+| `old_invite_owns_agent` | only the invitation that made the session says who admitted it | Matt's old one makes Bob's agent his |
 | `first_access_unmarked` | a different first request is pointed out | it is shown as what was picked |
 | `connect_key_unsaved` (SDK) | the key is saved first | a lost reply strands the agent |
 
@@ -51,7 +54,13 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
 - **Gateway: 1,920 passed** (1,848 before). The four flake-prone files passed three times in a row, 28 each. The TPM
   round trip was skipped, as the container has none.
 - **Bosun: 420 of 422 passed.** The two that failed, on the cap on forks, always fail in that container.
-- **Not run:** the WSL checkpoint.
+- **WSL checkpoint** on `50247d9`, 2026-12-24: **1,920 gateway** and **422 Bosun tests** passed, and the TPM round trip. The
+  flake-prone files passed twice, and the third time one test failed:
+  `test_revocation_under_load_leaves_an_exact_record[acks-late]`, for a sender that was never refused. **The test was wrong,
+  not the gateway.** It stopped its senders 0.2 s after the revocations, which can catch one whose last send was admitted
+  just before its own. Without that wait it failed in three runs of three, and the journal showed that sender's last send
+  before its revocation and none after. Each sender now runs until it is refused, and the test also checks that the journal
+  has no send after its grant's revocation.
 - **29 of 29 planted bugs caught.** Three survived at first (a root left live after a removal, another
   person's root ended by one, and a question asked before refusing someone enrolled). Each got a stricter test, and was then
   caught.
@@ -59,9 +68,31 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
   passkey, a picked access, the string pasted into the real command, the request signed when the page opened it, the agent
   ready, then removed. No script errors. This was a one-off; no test in the repository drives the page's script.
 
+## On a VM, 2026-12-24
+
+On `pursertrial`, at `50247d9`, without a phone so far: the service moved from step 65 and checked clean, `snapshot` made its
+folder, someone enrolled was refused before any question, mistyped addresses and no answer made no link and saved nothing,
+an unused link was offered again, and `connect` refused a bad string. Two messages were then made plainer: a mistyped address
+is named and asked for again, and a bad string's message no longer ends in two full stops. The phone's part (a passkey for
+someone new, connecting an agent and removing it) is still to do.
+
+## Outside review, 2026-12-28
+
+A reviewer from another model family read `4a9a1b2..50247d9` and found two defects. Both were reproduced here and fixed
+([review 69](../../docs/reviews/69-outside-review-of-step-66-2026-12-28.md)):
+
+1. **A new agent could use what another person had signed for an earlier agent of the same name,** if it had the old handle.
+   Those grants now end when the name is taken.
+2. **With the old session key, an agent Bob admitted counted as Matt's,** if Matt had once admitted it. Matt could remove it
+   and Bob couldn't. An invitation now stops counting when its session ends.
+
+One full gateway run in the cloud after the fixes: 1,933 passed and one failed, a vulnerable control that the new rule had
+closed (`invite_claims_names`). The rule now steps aside in that build, and the files it touches pass. The WSL checkpoint
+hasn't been run on the fixes.
+
 ## Limits
 
-- **Not yet on the VM, a real phone, or with a real MCP client.**
+- **Not yet on a real phone, or with a real MCP client.**
 - **The page's download is this repository,** and needs git and Python's `cryptography`, on Linux or WSL. The connector
   (slice 3) replaces it.
 - **The string has to reach the agent's computer.** Someone who opens the page on a phone must send it there themselves; the

@@ -87,6 +87,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import mail
 from .wire import recv_frame, send_frame
 
 _ids = itertools.count(1)
@@ -271,6 +272,18 @@ def _recipients(text: str) -> list[str]:
     return [r for r in text.replace(" ", "").split(",") if r]
 
 
+def _wrong_recipient(recipients) -> str | None:
+    """What is wrong with the first entry that can't be used, in plain words. The service checks them again."""
+    for entry in recipients or ():
+        try:
+            entry = mail.normalize_entry(entry)
+        except mail.MailError:
+            return f"{entry!r} is not an email address, or @domain"
+        if mail.is_pattern(entry) and entry[1:] in mail.PUBLIC_PROVIDERS:
+            return f"{entry} would be everyone who uses {entry[1:]}; name the addresses instead"
+    return None
+
+
 def _person_add(state: Path, args) -> int:
     """Their limits, their link and the message to send them, in one command (D36(4))."""
     out = sys.stderr if args.json else sys.stdout
@@ -279,12 +292,20 @@ def _person_add(state: Path, args) -> int:
     limits = request(state, "envelope.show")
     recipients = None if args.may_email is None else _recipients(args.may_email)
     if recipients is None and limits["signed_requests"] and args.person not in limits["envelopes"] and not args.json:
-        print(f"Who may {args.person}'s agents email? Addresses, or @domain for everyone at one, with commas "
-              "between them (blank: no one yet): ", end="", file=out, flush=True)
-        line = sys.stdin.readline()
-        if not line:
-            raise AdminError("no answer; nothing was changed. --may-email LIST answers it (an empty LIST: no one)")
-        recipients = _recipients(line.strip())
+        while recipients is None:
+            print(f"Who may {args.person}'s agents email? Addresses, or @domain for everyone at one, with commas "
+                  "between them (blank: no one yet): ", end="", file=out, flush=True)
+            line = sys.stdin.readline()
+            if not line:
+                raise AdminError("no answer; nothing was changed. --may-email LIST answers it (an empty LIST: no one)")
+            recipients = _recipients(line.strip())
+            wrong = _wrong_recipient(recipients)
+            if wrong:
+                print(f"{wrong}. Please answer again.", file=out, flush=True)
+                recipients = None
+    wrong = _wrong_recipient(recipients)
+    if wrong:
+        raise AdminError(f"{wrong}. Nothing was changed")
     while True:
         result = enroll_person(state, args.person, out, args.poll, recipients=recipients, message=True)
         if result["status"] != "no_key" or args.json:

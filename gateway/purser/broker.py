@@ -106,6 +106,8 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "remove_any_agent",  # a person may remove an agent someone else admitted (step 66)
     "remove_keeps_session",  # removing an agent leaves it able to sign in and ask (step 66)
     "remove_keeps_grants",  # removing an agent leaves what the person signed for it live (step 66)
+    "old_invite_owns_agent",  # an ended session's invitation still counts for a later one with the same key
+    "reused_name_keeps_grants",  # a new agent under a used name can use what others signed for the old one
     "first_access_unmarked",  # a first request that differs from what the person picked isn't pointed out (step 66)
     "approval_beyond_delegate",  # a person approves past a grant someone else gave them (D19-C1, step 67)
     "approval_typed_raw",  # an approval lets raw HTTP reach what a typed operation covers (step 67)
@@ -903,9 +905,10 @@ class Broker:
 
     def _remove_agent(self, peer: str, name: str, signer: str) -> list[str]:
         """Inside a transaction: end the agent's session, and everything it holds from this person.
-        Returns the grants ended. What another person signed for it is theirs, and useless without a session."""
+        Returns the grants ended. What another person signed for it is theirs: useless without a session,
+        and ended if a new agent takes the name (`_end_old_grants`)."""
         if "remove_keeps_session" not in self.vulns:
-            self.db.execute("DELETE FROM sessions WHERE peer = ?", (name,))
+            self._end_session(name)
             self._peers.discard(name)
         ended = []
         if "remove_keeps_grants" not in self.vulns:
@@ -975,7 +978,7 @@ class Broker:
         if action == "remove_agent":
             return (f"Remove agent {target} from {peer}?\n\n"
                     "It is disconnected and can't sign in or ask for anything again. Everything you signed for it "
-                    "ends, and so does anything it passed on.\n\n"
+                    "ends, and so does anything it passed on. What someone else signed for it stops working too.\n\n"
                     "What it already did stays done, and held effects remain held. To use an agent there again, "
                     "connect it as a new one.")
         if action == "replace_key":
@@ -1308,7 +1311,29 @@ class Broker:
     @_locked
     def revoke_session(self, peer: str) -> None:
         with self._tx():
-            self.db.execute("DELETE FROM sessions WHERE peer = ?", (peer,))
+            self._end_session(peer)
+
+    def _end_session(self, name: str) -> None:
+        """Inside a transaction: an agent's session is over, and so is the invitation it came by."""
+        self.db.execute("DELETE FROM sessions WHERE peer = ?", (name,))
+        self._retire_invites(name)
+
+    def _retire_invites(self, name: str) -> None:
+        """Inside a transaction: the used invitations of this name say nothing about who admitted a later
+        session, even one with the same key."""
+        if "old_invite_owns_agent" not in self.vulns:
+            self.db.execute("UPDATE invites SET status = 'removed' WHERE peer = ? AND status = 'redeemed'", (name,))
+
+    def _end_old_grants(self, name: str, by: str) -> None:
+        """Inside a transaction: a new agent takes this name, and gets nothing an earlier one held,
+        whoever signed it. Their own roots stay theirs; only the grants to this name end."""
+        if self.vulns & {"reused_name_keeps_grants", "invite_claims_names"}:  # the latter takes a name in use
+            return
+        for (gid,) in self.db.execute("SELECT gid FROM grants WHERE holder = ? AND revoked = 0 ORDER BY rowid",
+                                      (name,)).fetchall():
+            if self._lost_authority(self._grant(gid)) is None:
+                self.db.execute("UPDATE grants SET revoked = 1 WHERE gid = ?", (gid,))
+                self.journal.record("revoke", protected=True, grant=gid, by=by, why="name_reused")
 
     @_locked
     def session_keys(self, peer: str) -> list[tuple[str | None, bytes]]:
@@ -1836,6 +1861,8 @@ class Broker:
                                  b["max_sends"], b["max_recipients"], endpoints, writes, pins,
                                  b.get("max_reads"), b.get("operations", []))
         with self._tx():
+            self._retire_invites(name)
+            self._end_old_grants(name, self._chain(parent)[0].holder)
             self.db.execute("UPDATE invites SET status = 'redeemed', redeemed_key = ? WHERE iid = ?",
                             (hashlib.sha256(session_key).hexdigest(), iid))
             self.db.execute("INSERT OR REPLACE INTO sessions (peer, key) VALUES (?, ?)",

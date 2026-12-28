@@ -378,7 +378,7 @@ class Requests:
         session = self.b.db.execute("SELECT key FROM sessions WHERE peer=?", (value["requester"],)).fetchone()
         if session is None:
             return None
-        found = self.b.db.execute("SELECT inviter, bounds FROM invites WHERE peer=? AND redeemed_key=?",
+        found = self.b.db.execute("SELECT inviter, bounds FROM invites WHERE peer=? AND status='redeemed' AND redeemed_key=?",
                                   (value["requester"], hashlib.sha256(session[0]).hexdigest())).fetchone()
         picked = json.loads(found[1]).get("first_access") if found else None
         if picked is None or self.b._chain(self.b._grant(found[0]))[0].holder != peer:
