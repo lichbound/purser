@@ -110,6 +110,22 @@ def test_a_hopeless_request_never_reaches_the_person(tmp_path, vulns):
     assert bool(b.approval_pending("matt", root)) is bool(vulns)
 
 
+@pytest.mark.parametrize("field", ["cc", "bcc"])
+def test_every_recipient_counts(tmp_path, field):
+    b, _, agent, _ = connected(tmp_path)
+    request = lambda who: b.approval_request("client", agent, "mail.send", mail_to(FRIEND, **{field: [who]}))
+    assert reason(lambda: request(EVE)) == "out_of_scope"
+    assert request(BOSS)["approval"]
+
+
+def test_a_person_with_nobody_above_them_has_nobody_to_ask(tmp_path):
+    b, keys = office(tmp_path)
+    rid = ask(b, {"ops": ["send"], "recipients": [FRIEND], "budget": 1, "expires_in": 600}, requester="matt")
+    decide(b, keys, rid)
+    own = b.root_requests.status("matt", rid)["handle"]
+    assert reason(lambda: b.approval_request("matt", own, "mail.send", mail_to(FRIEND))) == "out_of_scope"
+
+
 @pytest.mark.parametrize("vulns", [(), ("approval_late_refusal",)])
 def test_someone_elses_document_looks_like_no_document(tmp_path, vulns):
     b, _, agent, _ = connected(tmp_path, vulns, ops=["read", "write"])
@@ -250,6 +266,58 @@ def test_someone_holding_authority_from_another_person_stays_inside_it(tmp_path,
         approve(b, keys, root, aid)  # matt still can
 
 
+def test_a_request_goes_through_when_anyone_above_could_approve_it(tmp_path):
+    b, keys = office(tmp_path)
+    b.root_requests.caps["envelopes"]["matt"]["recipients"] = [FRIEND, BOSS]
+    rid = ask(b, {"ops": ["send", "derive"], "recipients": [FRIEND], "budget": 2, "expires_in": 3000},
+              requester="matt")
+    decide(b, keys, rid)
+    root = b.root_requests.status("matt", rid)["handle"]
+    theirs = b.derive("matt", root, for_peer="bob", ops={"send", "derive"}, recipients={FRIEND}, expires_in=2000)
+    agent = b.derive("bob", theirs, for_peer="client", ops={"send"}, recipients={FRIEND}, expires_in=1000)
+    assert b.approval_request("client", agent, "mail.send", mail_to(BOSS))["approval"]  # matt could, bob couldn't
+
+
+INTERIM = [  # outside the operator's root in one way each
+    ("mail.send", mail_to(BOSS)), ("mail.send", mail_to(FRIEND, cc=[BOSS])), ("mail.send", mail_to(FRIEND, bcc=[BOSS])),
+    ("dispatch.send", {"recipient": BOSS, "body": b"hi"}),
+    ("obj.write", {"object": "obj-read", "expect_version": 1, "data": b"x"})]
+
+
+@pytest.mark.parametrize("op, args", INTERIM)
+def test_an_operators_interim_root_covers_only_itself(tmp_path, op, args):
+    b, keys = office(tmp_path)
+    b.store.create("obj-read", b"read only")
+    b.root_requests.caps["envelopes"]["matt"]["recipients"] = [FRIEND, BOSS]
+    root = b.issue_root("matt", ops={"send", "read", "write", "derive"}, recipients={FRIEND},
+                        objects={"obj-notes", "obj-read"}, writes={"obj-notes"}, expires_in=3000, pools={"policy:p": 2})
+    agent = b.derive("matt", root, for_peer="client", ops={"send", "read", "write"}, recipients={FRIEND},
+                     objects={"obj-notes"}, expires_in=1000)
+    aid = b.approval_request("client", agent, op, args)["approval"]
+    assert reason(lambda: approve(b, keys, root, aid)) == "out_of_scope"
+
+
+def test_an_email_at_the_recipient_cap_is_inside_the_grant(tmp_path):
+    b, keys, agent, root = connected(tmp_path, max_recipients=1)
+    aid = b.approval_request("client", agent, "mail.send", mail_to(FRIEND))["approval"]
+    assert OUTSIDE not in approve(b, keys, root, aid)
+
+
+def test_an_attachment_whose_share_ended_refuses_the_decision(tmp_path):
+    b, keys = office(tmp_path)
+    b.store.create("obj-bob", b"bob's notes")
+    b.objects.assign("bob", ["obj-bob"])
+    sid = share(b, keys, "read")
+    rid = ask(b, {"ops": ["read", "send"], "objects": ["obj-bob"], "recipients": [FRIEND], "budget": 1,
+                  "expires_in": 3000})
+    decide(b, keys, rid)
+    got = b.root_requests.status("client", rid)
+    aid = b.approval_request("client", got["handle"], "mail.send",
+                             mail_to(FRIEND, attachments=[{"object": "obj-bob"}]))["approval"]
+    act(b, keys, "bob", "revoke_share", sid)
+    assert reason(lambda: approve(b, keys, b._grant(got["root"]).token, aid)) == "out_of_scope"
+
+
 def test_an_operators_interim_root_keeps_the_earlier_rule(tmp_path):
     b, keys = office(tmp_path)
     b.root_requests.caps["envelopes"]["matt"]["recipients"] = [FRIEND, BOSS]
@@ -268,12 +336,13 @@ def web():
     service.close()
 
 
-def web_office(tmp_path, web, vulns=()):
+def web_office(tmp_path, web, vulns=(), path="notes"):
     b, keys = office(tmp_path, vulns)
     b.http = HttpClient(timeout=2.0)
     b.set_http_credential(web.origin, "X-Api-Key", "sk-synthetic")
-    b.root_requests.caps["envelopes"]["matt"]["endpoints"] = [f"POST {web.origin}/"]
-    rid = ask(b, {"ops": ["http"], "endpoints": [f"POST {web.origin}/notes"], "budget": 3, "expires_in": 3000})
+    b.root_requests.caps["envelopes"]["matt"]["endpoints"] = [
+        f"POST {web.origin}/{path}" for path in ("notes", "echo", "v1")]
+    rid = ask(b, {"ops": ["http"], "endpoints": [f"POST {web.origin}/{path}"], "budget": 3, "expires_in": 3000})
     decide(b, keys, rid)
     got = b.root_requests.status("client", rid)
     return b, keys, b._grant(got["grant"]).token, b._grant(got["root"]).token
@@ -288,7 +357,16 @@ def test_one_web_request_outside_the_grant(tmp_path, web):
     assert b.http_send("client", agent, **call, idem="h1", approval=aid)["status"] == "accepted"
     assert [e["path"] for e in web.effects()] == ["/echo"]
     assert reason(lambda: b.approval_request("client", agent, "http.send", {
-        **call, "url": "https://elsewhere.test/echo"})) == "out_of_scope"
+        **call, "url": web.origin + "/status/200"})) == "out_of_scope"  # outside matt's own limits
+
+
+def test_raw_access_already_signed_for_can_still_be_approved(tmp_path, web):
+    """An operation added later doesn't change what an earlier root says."""
+    b, keys, agent, root = web_office(tmp_path, web, path="v1/invoiceitems")
+    b.operation_origins["stripe.invoice_item.create"] = {web.origin}
+    call = {"method": "POST", "url": web.origin + "/v1/invoiceitems", "body": b"amount=1"}
+    aid = b.approval_request("client", agent, "http.send", call)["approval"]
+    assert OUTSIDE not in approve(b, keys, root, aid)
 
 
 @pytest.mark.parametrize("vulns", [(), ("approval_typed_raw",)])

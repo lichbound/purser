@@ -49,7 +49,15 @@ In a cloud container (Python 3.12, Bubblewrap), 2026-12-28:
   touch; it then passed three times alone. The cause wasn't looked into.
 - **Bosun: 420 of 422 passed.** The two that failed, on the cap on forks, always fail in that container.
 
-**Not yet done:** planted bugs, the four flake-prone files three times, and the WSL checkpoint.
+- **The four flake-prone files** passed three times in a row, 28 each.
+- **32 of 37 planted bugs caught.** 20 were caught at first. The other 17 led to more tests (Cc and Bcc, an operator's
+  interim root, a web request outside the person's own limits, an attachment whose share ended, a person with nobody above
+  them), which caught 12 of them. The gateway's code didn't change. The last 5 change nothing visible: three remove a check
+  that narrowing already guarantees (the operation, an attachment's scope and its pin), one counts an agent's own delegator,
+  whose grant is never wider than the person's, and one uses the approval's document check for an ordinary write, where the
+  two agree.
+
+**Not yet done:** the WSL checkpoint. The tests added after the full run were run by file, not in another full run.
 
 ## Limits
 
