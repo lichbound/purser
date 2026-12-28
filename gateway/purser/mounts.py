@@ -23,7 +23,12 @@ new content's SHA-256, so a crash between the two is settled by recovery: if
 the file holds exactly that content, the version is published under the
 original decision; otherwise nothing was written.
 
-Agents can't create, rename or delete files in this step.
+**New files (D32-C5, step 68).** A signed grant may name one folder and how many files
+its agent may add there. A new file appears under its name only if nothing has that
+name, so nothing is ever replaced. Its intent holds its content's SHA-256, and
+recovery settles a crash as it does for a write.
+
+Agents can't rename or delete files.
 """
 from __future__ import annotations
 
@@ -38,11 +43,13 @@ PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._ +=,@-]{0,127}")
 MAX_FILE = 10 * 1024 * 1024
 MAX_FILES = 10_000
 MAX_DEPTH = 16
+MAX_CREATES = 200  # new files one grant may add
 VULNERABILITIES = frozenset({
     "mount_follow_symlinks",    # a symlink in a mapped path is followed
     "mount_hidden_files",       # hidden files and directories are mapped too
     "mount_blind_overwrite",    # a write replaces the file without checking it still holds the expected content
     "mount_unattributed_edit",  # an outside edit is not recorded as its own version
+    "create_overwrite",         # a new file replaces one that already has its name
     "mount_no_recovery",        # a write interrupted between file and store is never attributed
 })
 
@@ -72,6 +79,16 @@ def valid_rel(rel: str, hidden: bool = False) -> bool:
     return (0 < len(parts) <= MAX_DEPTH
             and all(PART.fullmatch(p) or (hidden and p.startswith(".") and p not in (".", "..")
                                            and PART.fullmatch(p[1:] or "x")) for p in parts))
+
+
+def folder_mount(folder) -> str | None:
+    """The mount a folder is in, or None if it isn't one: `name:` for all of it, `name:a/b/` below."""
+    if not isinstance(folder, str):
+        return None
+    if folder.endswith(":"):
+        return folder[:-1] if NAME.fullmatch(folder[:-1]) else None
+    found = split(folder[:-1]) if folder.endswith("/") else None
+    return found[0] if found else None
 
 
 class Mounts:
@@ -162,6 +179,10 @@ class Mounts:
     def is_mount(self, oid) -> bool:
         return self.db.execute("SELECT 1 FROM mount_files WHERE object = ?", (oid,)).fetchone() is not None
 
+    def owner(self, name) -> str | None:
+        row = self.db.execute("SELECT owner FROM mounts WHERE name = ?", (name,)).fetchone()
+        return row[0] if row else None
+
     def _file(self, oid):
         row = self.db.execute("SELECT mount, rel, sha256 FROM mount_files WHERE object = ?", (oid,)).fetchone()
         return row
@@ -190,6 +211,8 @@ class Mounts:
         added, changed = [], []
         for rel in self.scan(root):
             oid = f"{name}:{rel}"
+            if oid in self.b._writing and not self.is_mount(oid):
+                continue  # an agent is creating it right now: that records it
             if self.is_mount(oid):
                 if self.refresh(oid):
                     changed.append(oid)
@@ -255,6 +278,98 @@ class Mounts:
             os.close(dfd)
         self.db.execute("UPDATE mount_files SET sha256 = ? WHERE object = ?", (sha256(data), oid))
 
+    # ---- new files (D32-C5) -------------------------------------------------------------------
+
+    def taken(self, oid: str) -> bool:
+        """Whether anything, mapped or not, already has this name."""
+        if oid in self.b.store.ids():
+            return True
+        name, rel = split(oid)
+        try:
+            dfd, base = self._parent(self.root(name), rel)
+        except MountError:
+            return False  # its directory isn't there yet, or can't be entered: `place` finds out
+        try:
+            os.stat(base, dir_fd=dfd, follow_symlinks=False)
+            return "create_overwrite" not in self.vulns
+        except FileNotFoundError:
+            return False
+        finally:
+            os.close(dfd)
+
+    def full(self, name: str) -> bool:
+        return self.db.execute("SELECT COUNT(*) FROM mount_files WHERE mount = ?", (name,)).fetchone()[0] >= MAX_FILES
+
+    def place(self, oid: str, data: bytes) -> None:
+        """Put a new file under its name, whole or not at all, making the directories it needs.
+
+        A MountError means the file isn't there. Any other failure leaves that open, for recovery.
+        """
+        name, rel = split(oid)
+        parts = rel.split("/")
+        tmp = f".purser-{secrets.token_hex(8)}.tmp"
+        try:
+            dfd = os.open(self.root(name), os.O_RDONLY | os.O_DIRECTORY | self._flags())
+        except OSError:
+            raise MountError("file_unavailable") from None
+        try:
+            try:
+                for part in parts[:-1]:
+                    try:
+                        os.mkdir(part, 0o755, dir_fd=dfd)
+                        os.fsync(dfd)
+                    except FileExistsError:
+                        pass
+                    nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | self._flags(), dir_fd=dfd)
+                    os.close(dfd)
+                    dfd = nxt
+                f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+                try:
+                    view = memoryview(data)
+                    while view:
+                        view = view[os.write(f, view):]
+                    os.fsync(f)
+                finally:
+                    os.close(f)
+                if "create_overwrite" in self.vulns:
+                    os.replace(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd)
+                else:  # a link, unlike a rename, fails if the name is taken
+                    os.link(tmp, parts[-1], src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
+            except FileExistsError:
+                raise MountError("exists") from None
+            except OSError:
+                raise MountError("file_unavailable") from None
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=dfd)
+                except OSError:
+                    pass
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+    def record_created(self, oid: str, data: bytes, owner: str) -> None:
+        """Inside a transaction: the new file is a mapped document of the folder's owner."""
+        name, rel = split(oid)
+        self.db.execute("INSERT INTO mount_files (object, mount, rel, sha256) VALUES (?, ?, ?, ?)",
+                        (oid, name, rel, sha256(data)))
+        self.b.objects.assign(owner, [oid], actor="create")
+
+    def created_content(self, entry: dict) -> bytes | None:
+        """After a crash: the content a creation put in place, or None if it never did."""
+        if "mount_no_recovery" in self.vulns:
+            return None
+        oid = entry["object"]
+        if oid in self.b.store.ids():  # stored, so it was in place first
+            first = self.b.store.get(oid, 1)
+            return first.data if first.attribution.get("decision") == entry["id"] else None
+        name, rel = split(oid)
+        try:
+            real = self.read_real(self.root(name), rel)
+        except MountError:
+            return None
+        return real if sha256(real) == entry["sha256"] else None
+
     def recover_write(self, entry: dict) -> bool:
         """After a crash between file and store: does the file hold exactly what was intended?"""
         if "mount_no_recovery" in self.vulns or not entry.get("sha256") or not self.is_mount(entry["object"]):
@@ -272,6 +387,16 @@ class Mounts:
                if "approval" in entry else {}), "recovered": True})
         self.db.execute("UPDATE mount_files SET sha256 = ? WHERE object = ?", (entry["sha256"], entry["object"]))
         return True
+
+    def folders(self, person: str) -> list[str]:
+        """Folders this person may let an agent add files to: each mount of theirs, and what's in it."""
+        found = set()
+        for (name,) in self.db.execute("SELECT name FROM mounts WHERE owner = ?", (person,)).fetchall():
+            found.add(name + ":")
+            for (rel,) in self.db.execute("SELECT rel FROM mount_files WHERE mount = ?", (name,)):
+                parts = rel.split("/")[:-1]
+                found |= {f"{name}:{'/'.join(parts[:n])}/" for n in range(1, len(parts) + 1)}
+        return sorted(found)
 
     def views(self) -> list[dict]:
         return [{"mount": n, "path": p, "owner": o,

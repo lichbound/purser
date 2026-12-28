@@ -100,6 +100,7 @@ ARGS = {
     "handle.describe": (set(), set()),
     "obj.read": ({"object"}, {"version"}),
     "obj.write": ({"object", "expect_version", "data"}, {"approval", "idem"}),
+    "obj.create": ({"object", "data", "idem"}, set()),
     "dispatch.send": ({"recipient", "body", "idem"}, {"approval"}),
     "mail.send": ({"to", "subject", "body", "idem"}, {"cc", "bcc", "attachments", "approval", "account"}),
     "approval.request": ({"op", "args"}, {"idem"}),
@@ -1028,6 +1029,9 @@ class BrokerServer:
             n = b.write(name, handle, a["object"], a["expect_version"],
                         base64.b64decode(a["data"], validate=True), approval=a.get("approval"),
                         idem=a.get("idem"))
+            return {"version": n, "decision": b.version_decision(a["object"], n)}
+        if op == "obj.create":
+            n = b.create(name, handle, a["object"], base64.b64decode(a["data"], validate=True), a["idem"])
             return {"version": n, "decision": b.version_decision(a["object"], n)}
         if op == "dispatch.send":
             status = b.send(name, handle, a["recipient"],

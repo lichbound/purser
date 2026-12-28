@@ -222,6 +222,12 @@ def _push_subscriptions(db: sqlite3.Connection) -> None:
                "endpoint TEXT NOT NULL, p256dh BLOB NOT NULL, auth BLOB NOT NULL, created_at REAL NOT NULL)")
 
 
+def _grant_creates(db: sqlite3.Connection) -> None:
+    """14: the one mapped folder a grant may add files to, and its count (D32-C5, step 68)."""
+    db.execute("CREATE TABLE IF NOT EXISTS grant_creates(gid TEXT PRIMARY KEY, folder TEXT NOT NULL, "
+               "pool TEXT NOT NULL)")
+
+
 # (version, what it does, how). Append only; never edit or reorder a released migration.
 MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (1, "baseline tables (step 27)", _baseline),
@@ -237,6 +243,7 @@ MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
     (11, "typed operations and spend pools (D32-C2, step 44)", _typed_operations),
     (12, "mapped directories (D32-C3, step 45)", _mounts),
     (13, "Web Push subscriptions (D33-C2, step 49)", _push_subscriptions),
+    (14, "folders a grant may add files to (D32-C5, step 68)", _grant_creates),
 ]
 LATEST = MIGRATIONS[-1][0]
 

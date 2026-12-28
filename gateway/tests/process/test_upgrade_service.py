@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from purser.migrations import LATEST
 from test_service import GATEWAY, purser_command
 
 PYTHON = sys.executable
@@ -77,12 +78,13 @@ def release(repo, tag, rows, edits=()):
     git(repo, "tag", "-a", tag, "-m", tag)
 
 
-MIGRATION = ('''    (13, "Web Push subscriptions (D33-C2, step 49)", _push_subscriptions),\n''',
-             '''    (13, "Web Push subscriptions (D33-C2, step 49)", _push_subscriptions),\n'''
-             '''    ({n}, "a test table", lambda db: db.execute("CREATE TABLE t{n}(x)")),\n''')
+NOW, NEXT, AFTER = LATEST, LATEST + 1, LATEST + 2  # this checkout's schema, and two later ones
+MIGRATION = ("]\nLATEST = ", '''    ({n}, "a test table", lambda db: db.execute("CREATE TABLE t{n}(x)")),\n]\nLATEST = ''')
+
+
 @pytest.fixture(scope="module")
 def template(tmp_path_factory):
-    """Tags: v0.1.0 (13), v0.2.0 (13), v0.2.1 broken (13), v0.3.0 (14), v0.4.0 broken (15)."""
+    """Tags: v0.1.0, v0.2.0 and v0.2.1 broken (NOW), v0.3.0 (NEXT), v0.4.0 broken (AFTER)."""
     repo = tmp_path_factory.mktemp("template") / "repo"
     (repo / "gateway").mkdir(parents=True)
     for name in ("purser", "adapters", "sdk", "testsupport"):
@@ -91,27 +93,26 @@ def template(tmp_path_factory):
     git(repo, "init", "-q")
     git(repo, "config", "user.email", "test@example.test")
     git(repo, "config", "user.name", "test")
-    release(repo, "v0.1.0", [("v0.1.0", 13)])
-    release(repo, "v0.2.0", [("v0.1.0", 13), ("v0.2.0", 13)])
+    release(repo, "v0.1.0", [("v0.1.0", NOW)])
+    release(repo, "v0.2.0", [("v0.1.0", NOW), ("v0.2.0", NOW)])
     broken = ("gateway/purser/service.py", "    lock = lock_state(state)\n",
               "    lock = lock_state(state)\n    raise SystemExit('this release is broken')\n")
-    release(repo, "v0.2.1", [("v0.2.1", 13)], [broken])
+    release(repo, "v0.2.1", [("v0.2.1", NOW)], [broken])
     unbroken = (broken[0], broken[2], broken[1])
-    m14 = ("gateway/purser/migrations.py", MIGRATION[0], MIGRATION[1].format(n=14))
-    release(repo, "v0.3.0", [("v0.3.0", 14)], [unbroken, m14])
-    m15 = ("gateway/purser/migrations.py", MIGRATION[1].format(n=14),
-           MIGRATION[1].format(n=14) + f'    (15, "another", lambda db: db.execute("CREATE TABLE t15(x)")),\n')
+    m14 = ("gateway/purser/migrations.py", MIGRATION[0], MIGRATION[1].format(n=NEXT))
+    release(repo, "v0.3.0", [("v0.3.0", NEXT)], [unbroken, m14])
+    m15 = ("gateway/purser/migrations.py", MIGRATION[0], MIGRATION[1].format(n=AFTER))
     late_break = ("gateway/purser/service.py", "        Service(state, load_settings(state, args), vulns).run()\n",
                   "        Service(state, load_settings(state, args), vulns)\n"
                   "        raise SystemExit('this release is broken')\n")
-    release(repo, "v0.4.0", [("v0.4.0", 15)], [m15, late_break])
+    release(repo, "v0.4.0", [("v0.4.0", AFTER)], [m15, late_break])
     git(repo, "tag", "v0.5.0")  # lightweight: not a release
     # v0.2.3, beside the others from v0.2.0: it starts, but its own check fails.
     git(repo, "checkout", "-q", "--detach", "v0.2.0^{}")
     failing = ("gateway/purser/check.py", "def live(service) -> dict:\n",
                "def live(service) -> dict:\n    return summarize('running', [_item('x', 'fail', 'broken')])\n\n\n"
                "def _live(service) -> dict:\n")
-    release(repo, "v0.2.3", [("v0.2.3", 13)], [failing])
+    release(repo, "v0.2.3", [("v0.2.3", NOW)], [failing])
     git(repo, "checkout", "-q", "-")
     return repo
 
@@ -182,12 +183,12 @@ def box(template, tmp_path):
 def test_an_upgrade_checks_snapshots_switches_and_checks_again(box):
     r, result = box.upgrade("v0.3.0")
     assert r.returncode == 0, r.stderr
-    assert result["upgraded"] == "v0.3.0" and result["schema"] == {"before": 13, "after": 14}
-    assert box.at() == "v0.3.0" and box.running() and box.schema() == 14
+    assert result["upgraded"] == "v0.3.0" and result["schema"] == {"before": NOW, "after": NEXT}
+    assert box.at() == "v0.3.0" and box.running() and box.schema() == NEXT
     snap = Path(result["snapshot"])
     assert snap.parent == box.snapshots and snap.name.startswith("before-v0.3.0-")
-    assert json.loads((snap / "manifest.json").read_text())["schema"] == 13
-    assert list(box.state.glob("broker.db.v13-*.bak"))  # the migration's own copy
+    assert json.loads((snap / "manifest.json").read_text())["schema"] == NOW
+    assert list(box.state.glob(f"broker.db.v{NOW}-*.bak"))  # the migration's own copy
     with sqlite3.connect(box.state / "broker.db") as db:
         entries = [json.loads(b) for (b,) in db.execute("SELECT body FROM journal ORDER BY seq")]
     assert any(e["kind"] == "operator" and e.get("action") == "snapshot" for e in entries)
@@ -204,8 +205,8 @@ def test_going_back_is_refused(box):
 def test_switch_going_back_installs_the_older_code(box):
     assert box.upgrade("v0.3.0")[0].returncode == 0
     r, result = box.upgrade("v0.2.0", vulns=["upgrade_allows_downgrade"])
-    assert box.at() == "v0.3.0"  # the old code can't open schema 14, so it came back, stopped
-    assert result["upgraded"] is None and result["schema"] == {"before": 14, "after": 14}
+    assert box.at() == "v0.3.0"  # the old code can't open the next schema, so it came back, stopped
+    assert result["upgraded"] is None and result["schema"] == {"before": NEXT, "after": NEXT}
 
 
 @pytest.mark.parametrize("vulns", [(), ("upgrade_dirty_tree",)], ids=["real", "upgrade_dirty_tree"])
@@ -264,7 +265,7 @@ def test_no_service_waits_for_the_operator_and_checks_they_stopped_it(box):
 def test_a_broken_release_without_a_schema_change_puts_the_old_code_back(box):
     r, result = box.upgrade("v0.2.1")
     assert r.returncode == 1 and result["failed"] == "the new release didn't start"
-    assert result["rolled_back"] == "code" and box.at() == "v0.1.0" and box.running() and box.schema() == 13
+    assert result["rolled_back"] == "code" and box.at() == "v0.1.0" and box.running() and box.schema() == NOW
 
 
 @pytest.mark.parametrize("vulns", [(), ("upgrade_restores_itself",)], ids=["real", "upgrade_restores_itself"])
@@ -273,10 +274,10 @@ def test_a_broken_release_that_moved_the_schema_waits_for_the_operator(box, vuln
     r, result = box.upgrade("v0.4.0", vulns=vulns)
     assert r.returncode == 1 and box.at() == "v0.3.0"
     if vulns:
-        assert result["rolled_back"] == "restored" and box.schema() == 14
+        assert result["rolled_back"] == "restored" and box.schema() == NEXT
         assert list(box.state.parent.glob("service.before-restore-*"))
     else:
-        assert result["rolled_back"] is None and box.schema() == 15 and not box.running()
+        assert result["rolled_back"] is None and box.schema() == AFTER and not box.running()
         assert result["restore"] == f"purser-admin restore {result['snapshot']}"
         assert "ends every grant" in r.stderr
         assert not list(box.state.parent.glob("service.before-restore-*"))

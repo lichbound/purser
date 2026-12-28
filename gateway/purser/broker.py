@@ -124,6 +124,9 @@ VULNERABILITIES = mount_store.VULNERABILITIES | credential_store.VULNERABILITIES
     "open_status",        # status.get answers for any decision, whoever asks
     "flat_writes",        # a grant's write scope is ignored: every object in it is writable
     "unpinned_reads",     # a pinned object can be read at any version
+    "create_any_path",    # a new file may go outside the folder its grant names (D32-C5)
+    "create_uncounted",   # new files don't count against the number the person signed
+    "create_unowned_folder",  # a person may allow new files in a folder that isn't theirs
     "no_write_idem",      # a write's operation ID is ignored: a retry writes again
     "approver_pays_alone",  # an approved effect skips the requester's own pools (before D23)
     "truncate_then_redact",  # an HTTP body is cut at the limit before the credential is removed
@@ -191,7 +194,8 @@ def admission_limits(value) -> dict:
 FEATURES = ("object_views", "write_idem", "requester_pools", "send_decision", "status_by_idem",
             "command_idem", "invite_reissue", "approval_status", "read_attribution",
             "http_service_outcome", "effect_seconds", "lineage_view", "accounts", "object_shares",
-            "recipient_envelopes", "read_budgets", "journal_time", "typed_operations", "mapped_files")
+            "recipient_envelopes", "read_budgets", "journal_time", "typed_operations", "mapped_files",
+            "object_create")
 
 APPROVAL_TTL = 300.0  # seconds of elapsed time a request for approval stays open
 PREVIEW_BYTES = 4000  # how much of a large body or document a person is shown
@@ -1915,7 +1919,7 @@ class Broker:
             "recipients": sorted(grant.recipients),
             "endpoints": sorted(grant.endpoints), "accounts": sorted(grant.accounts),
             "writes": sorted(grant.writable) if "write" in grant.ops else [],
-            "pins": dict(sorted(grant.pins.items())),
+            "pins": dict(sorted(grant.pins.items())), "creates": self._creates_view(grant),
             "max_recipients": grant.max_recipients,
             "sends_left": min(p.available() for p in pools) if pools else None,
             "reads_left": self._reads_left(grant),
@@ -1963,8 +1967,8 @@ class Broker:
                 "grant": g.gid, "parent": None if g.gid == grant.gid else g.parent,
                 "holder": g.holder, "ops": sorted(g.ops), "objects": sorted(g.objects),
                 "writes": sorted(g.writable) if "write" in g.ops else [],
-                "pins": dict(sorted(g.pins.items())), "recipients": sorted(g.recipients),
-                "endpoints": sorted(g.endpoints), "accounts": sorted(g.accounts), "max_recipients": g.max_recipients,
+                "pins": dict(sorted(g.pins.items())), "creates": self._creates_view(g),
+                "recipients": sorted(g.recipients), "endpoints": sorted(g.endpoints), "accounts": sorted(g.accounts), "max_recipients": g.max_recipients,
                 "sends_left": min(p.available() for p in pools) if pools else None,
                 "reads_left": self._reads_left(g),
                 "operations": self._operations(g), "spend_left": self._spend_left(g),
@@ -2119,6 +2123,102 @@ class Broker:
                                         op_key)
         finally:
             self._writing.discard(target)
+
+    @_locked
+    def create(self, peer: str, token: str, ref: str, data: bytes, idem: str) -> int:
+        """Add a new file to the one mapped folder this grant's person allowed (D32-C5).
+
+        The count is held with the intent, and spent only when the file is in place. The new
+        document then joins this grant and those above it, up to the person's own: they signed
+        for it. No other grant gains anything.
+        """
+        grant = self._grant_for(peer, token, "write")
+        if not isinstance(ref, str) or not isinstance(data, bytes) or len(data) > mount_store.MAX_FILE \
+                or not isinstance(idem, str) or not 1 <= len(idem) <= 200:
+            self._deny("malformed", "schema", peer=peer, op="create", grant=grant.gid)
+        folder, pool = self._creates(grant) or (None, None)
+        if folder is None or not (ref.startswith(folder) or "create_any_path" in self.vulns):
+            self._deny("denied", "out_of_scope", peer=peer, op="create", grant=grant.gid)
+        if (place := mount_store.split(ref)) is None or self.mounts.root(place[0]) is None:
+            self._deny("malformed", "bad_path", peer=peer, op="create", grant=grant.gid)
+        op_key = (self._chain(grant)[0].gid, idem, _write_fingerprint(ref, 0, data))
+        if (prior := self._write_replayed(op_key, peer, grant)) is not None:
+            return prior
+        attempt = Attempt("create", peer, grant, ref)
+        self._point("create.admitted", attempt)
+        if (prior := self._write_replayed(op_key, peer, grant)) is not None:
+            return prior
+
+        if "no_commit_recheck" not in self.vulns:
+            self._check_live(grant, peer, "write")
+        if not self.journal.has_room(3):
+            self._deny("unavailable", "journal_full", peer=peer, op="create", grant=grant.gid)
+        if ref in self._writing or self.mounts.taken(ref):
+            self._deny("conflict", "exists", peer=peer, op="create", grant=grant.gid)
+        if self.mounts.full(place[0]):
+            self._deny("unavailable", "too_many_files", peer=peer, op="create", grant=grant.gid)
+        if self._pool(pool).available() < 1 and "create_uncounted" not in self.vulns:
+            self._deny("denied", "create_budget_exhausted", peer=peer, op="create", grant=grant.gid)
+        self._writing.add(ref)
+        try:
+            chain = self._chain(grant)
+            with self._tx():
+                did = self.journal.record(
+                    "write", peer=peer, grant=grant.gid, object=ref, version=1, created=True, pool=pool,
+                    chain=[g.gid for g in chain], holders=[g.holder for g in chain],
+                    bounds=grant.bounds(), sha256=mount_store.sha256(data))
+                self._adjust_pools([pool], reserved=1)
+                self.db.execute("INSERT INTO write_ops VALUES (?, ?, ?, ?, 'intent', NULL)", (*op_key, did))
+            entry = self.journal.find(did)[0]
+            self._point("create.intent", attempt)
+            try:
+                self.mounts.place(ref, data)
+            except mount_store.MountError as exc:
+                self._not_created(entry, reason=exc.reason)
+                self._deny("conflict" if exc.reason == "exists" else "unavailable", exc.reason,
+                           peer=peer, op="create", grant=grant.gid)
+            self._point("create.placed", attempt)
+            self._created(entry, data)
+            return 1
+        finally:
+            self._writing.discard(ref)
+
+    def _created(self, entry: dict, data: bytes, **extra) -> None:
+        """The file is in place: store it, then record all that follows from it at once."""
+        oid, gids = entry["object"], entry["chain"]
+        if oid not in self.store.ids():
+            self.store.create(oid, data, attribution={"decision": entry["id"], "chain": gids,
+                                                      "holders": entry["holders"], **extra})
+        with self._tx():
+            self.mounts.record_created(oid, data, entry["holders"][0])
+            for gid in gids:
+                g = self._grant(gid)
+                self.db.execute("UPDATE grants SET objects = ?, writes = ? WHERE gid = ?", (
+                    json.dumps(sorted(g.objects | {oid})),
+                    None if g.writes is None else json.dumps(sorted(g.writes | {oid})), gid))
+            self.objects.record_basis(gids[0], {oid: None})  # by ownership
+            self._adjust_pools([entry["pool"]], reserved=-1, spent=1)
+            self.db.execute("UPDATE write_ops SET status = 'published', version = 1 WHERE decision = ?",
+                            (entry["id"],))
+            self.journal.record("outcome", protected=True, decision=entry["id"], status="published",
+                                version=1, **extra)
+
+    def _not_created(self, entry: dict, **extra) -> None:
+        with self._tx():
+            self._adjust_pools([entry["pool"]], reserved=-1)
+            self.journal.record("outcome", protected=True, decision=entry["id"], status="not_published", **extra)
+
+    def _new_creates(self, gid: str, creates: tuple[str, str] | None) -> None:
+        if creates is not None:
+            self.db.execute("INSERT INTO grant_creates VALUES (?, ?, ?)", (gid, *creates))
+
+    def _creates(self, grant: Grant) -> tuple[str, str] | None:
+        """(folder, pool) this grant may add files under. A delegate never has one: `derive` can't give it."""
+        return self.db.execute("SELECT folder, pool FROM grant_creates WHERE gid = ?", (grant.gid,)).fetchone()
+
+    def _creates_view(self, grant: Grant) -> dict | None:
+        found = self._creates(grant)
+        return None if found is None else {"folder": found[0], "left": self._pool(found[1]).available()}
 
     def _write_replayed(self, op_key, peer: str, grant: Grant) -> int | None:
         """The version an earlier write with this operation ID published, if it did."""
@@ -3546,6 +3646,14 @@ class Broker:
         self.store.cleanup_partial()
         made = []
         for entry in self.journal.unsettled_writes():
+            if entry.get("created"):  # a new file (D32-C5): in place exactly as intended, or not there
+                data = self.mounts.created_content(entry)
+                if data is None:
+                    self._not_created(entry, recovered=True)
+                else:
+                    self._created(entry, data, recovered=True)
+                made.append({"decision": entry["id"], "status": "not_published" if data is None else "published"})
+                continue
             found = [v.number for v in self.store.history(entry["object"])
                      if v.attribution.get("decision") == entry["id"]]
             if not found and self.mounts.recover_write(entry):  # file replaced, store not yet (D32-C3)

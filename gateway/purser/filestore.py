@@ -109,9 +109,9 @@ class FileStore:
 
     def create(self, object_id: str, data: bytes, name: str | None = None, attribution: dict | None = None) -> None:
         d = self._dir(object_id)
-        if d.exists():
+        if d.exists() and any(d.glob("*.data")):
             raise ValueError(f"object {object_id} exists")
-        d.mkdir()
+        d.mkdir(exist_ok=True)  # a crash may have left it empty: nothing was published there
         self._synced(d.parent)
         self._write_version(object_id, 1, data, attribution or {"origin": "fixture"})
         if name is not None:

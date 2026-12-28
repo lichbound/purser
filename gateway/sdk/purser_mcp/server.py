@@ -49,6 +49,9 @@ action the grant lacks, and it lapses after 5 minutes. For something you'll need
 of action you don't have, use request_access if it's offered. If either is refused as out_of_scope, \
 the person can't allow it as things stand: stop, and tell them what you needed.
 
+To add a file, use create_document, inside the folder "creates" names. If "creates" is null, no file \
+can be added: ask for it with request_access. Files can't be renamed or deleted here.
+
 An "uncertain" outcome means the effect may have happened. Never redo it with different \
 content. Repeating the identical call is always safe: it returns the first result. To do the \
 same thing twice on purpose, set repeat."""
@@ -108,6 +111,11 @@ _SCOPE = _schema({
                    "domain (never subdomains). The person's envelope must allow each one."},
     "writes": {"type": ["array", "null"], "items": {"type": "string"}},
     "pins": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+    "creates": {**_schema({"folder": {"type": "string"},
+                           "max": {"type": "integer", "minimum": 1, "maximum": 200}}, ["folder", "max"]),
+                "description": "One folder to add new files to, with 'write' in ops, and how many: "
+                "{\"folder\": \"proj:src/\", \"max\": 20}, or \"proj:\" for the whole mapped folder. "
+                "The files you add join this grant."},
     "expires_in": {"type": "number", "exclusiveMinimum": 0, "maximum": 604800},
     "budget": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
     "max_recipients": {"type": ["integer", "null"], "minimum": 1, "maximum": 200},
@@ -135,11 +143,21 @@ ACCESS_TOOLS = [
 
 TOOLS = [
     {"name": "purser_authority", "description": "What this task may do: operations, documents, "
-     "recipients, accounts, web endpoints, typed operations and their limits, and the sends, reads, "
+     "recipients, accounts, web endpoints, typed operations and their limits, the folder you may add "
+     "files to and how many are left (creates), and the sends, reads, "
      "spend (minor units) and time left.", "inputSchema": _schema({})},
-    {"name": "read_document", "description": "Read a document by its object ID (latest, or a version).",
-     "inputSchema": _schema({"object": {"type": "string"}, "version": {"type": "integer", "minimum": 1}},
+    {"name": "read_document", "description": "Read a document by its object ID (latest, or a version). "
+     f"At most {TEXT_LIMIT} characters come back; if truncated is true, read on from next_start, giving the "
+     "same version, until it isn't. Never write back a document you haven't read to its end.",
+     "inputSchema": _schema({"object": {"type": "string"}, "version": {"type": "integer", "minimum": 1},
+                             "start": {"type": "integer", "minimum": 0, "description":
+                                       "The character to start from. 0 (default) is the beginning."}},
                             ["object"])},
+    {"name": "create_document", "description": "Add a new file in the folder the grant allows (creates in "
+     "purser_authority), such as proj:src/new.py. Folders it needs are made. It never replaces a file: "
+     "one that exists is refused as a conflict. Afterwards read and write it like any document.",
+     "inputSchema": _schema({"object": {"type": "string"}, "text": {"type": "string"}, "repeat": _REPEAT},
+                            ["object", "text"])},
     {"name": "write_document", "description": "Publish a new version of a document. expect_version is "
      "the version you read; if it moved, the write is refused as a conflict.",
      "inputSchema": _schema({"object": {"type": "string"}, "text": {"type": "string"},
@@ -200,7 +218,7 @@ class PurserMCP:
         stable_id(task)  # the task name must be a valid ID part
         self.handlers: dict[str, Callable[[dict], Any]] = {
             "purser_authority": self._authority, "read_document": self._read,
-            "write_document": self._write, "send_mail": self._mail, "http_request": self._http,
+            "write_document": self._write, "create_document": self._create, "send_mail": self._mail, "http_request": self._http,
             "call_operation": self._operation,
             "request_approval": self._request_approval, "approval_status": self._approval_status,
             "check_outcome": self._check_outcome}
@@ -252,7 +270,7 @@ class PurserMCP:
         first = self._first_access()
         d = self.client.describe()
         shown = {k: d.get(k) for k in ("ops", "objects", "writes", "pins", "recipients",
-                                       "max_recipients", "endpoints", "operations", "sends_left",
+                                       "max_recipients", "endpoints", "operations", "creates", "sends_left",
                                        "reads_left", "spend_left", "expires_in", "status", "accounts")}
         if "handles_in_output" in self.vulns:
             shown["handle"] = self.client.handle
@@ -272,10 +290,20 @@ class PurserMCP:
         except UnicodeDecodeError:
             return {"object": a["object"], "version": doc.version, "binary": True,
                     "size": len(doc.data)}
-        shown = {"object": a["object"], "version": doc.version, "text": text[:TEXT_LIMIT]}
-        if len(text) > TEXT_LIMIT:
-            shown["truncated"] = True
+        start = a.get("start", 0)
+        end = start + TEXT_LIMIT
+        shown = {"object": a["object"], "version": doc.version, "text": text[start:end]}
+        if start or len(text) > end:
+            shown["characters"] = len(text)
+        if len(text) > end:
+            shown.update(truncated=True, next_start=end)
         return shown
+
+    def _create(self, a):
+        idem = self.operation_id("create_document", a)
+        version = self.client.create(a["object"], a["text"].encode(), idem=idem,
+                                     **self._mutation_handle(idem, "obj.create"))
+        return {"object": a["object"], "version": version, "operation_id": idem}
 
     def _write(self, a):
         idem = self.operation_id("write_document", a)

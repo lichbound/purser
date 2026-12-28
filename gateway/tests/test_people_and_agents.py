@@ -132,7 +132,7 @@ def test_the_choices_are_the_persons_own(tmp_path):
     b, _ = office(tmp_path)
     mine, bobs = (b.root_requests.first_access_choices(p) for p in ("matt", "bob"))
     assert mine == {"available": True, "ops": ["read", "send", "write"], "max_seconds": 3600, "max_emails": 3,
-                    "recipients": ["recipient@example.test"], "mail_accounts": [],
+                    "recipients": ["recipient@example.test"], "mail_accounts": [], "folders": [], "max_creates": 200,
                     "documents": [{"object": "obj-notes", "level": "write"}]}
     assert bobs["documents"] == []
     assert reason(b.root_requests.first_access_choices, "client") == "not_a_person"

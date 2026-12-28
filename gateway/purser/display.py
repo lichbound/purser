@@ -101,12 +101,14 @@ def first_access(scope: dict) -> str:
     is shown as it is, never left out."""
     import json
     edits = set(effective_writes(scope))
-    plain = {"ops", "objects", "writes", "recipients", "budget", "expires_in", "accounts"}
+    plain = {"ops", "objects", "creates", "writes", "recipients", "budget", "expires_in", "accounts"}
     lines = []
     if "read" in scope["ops"]:
         lines.append("Read: " + (", ".join(o for o in scope["objects"]) or "nothing"))
     if "write" in scope["ops"]:
         lines.append("Change: " + (", ".join(sorted(edits)) or "nothing"))
+    if scope.get("creates"):
+        lines.append(f"Add files: at most {scope['creates']['max']}, only in {scope['creates']['folder']}")
     if "send" in scope["ops"]:
         lines.append(f"Send at most {scope['budget']} emails, only to: " + (", ".join(scope["recipients"]) or "no one"))
     other = [op for op in scope["ops"] if op not in ("read", "write", "send")]
@@ -144,6 +146,10 @@ def root_request(request: str, requester: str, person: str, scope: dict, binding
     if scope.get("spend"):
         lines.append("spend: " + ", ".join(f"{amount} {c.upper()} minor units" for c, amount in
                                            sorted(scope["spend"].items())) + " in all, shared with every delegate")
+    if scope.get("creates"):  # D32-C5: what the count and the folder mean, only when asked for
+        c = scope["creates"]
+        lines.append(f"creates: at most {c['max']} new files, only in {c['folder']} and folders inside it")
+        lines.append("Each new file is yours, and this grant's ops apply to it. No existing file is replaced.")
     if scope.get("max_reads") is not None:  # only when asked for: earlier displays are unchanged
         lines.append(f"max_reads: {scope['max_reads']} document reads in all, shared with every delegate")
     for entry in scope["recipients"]:

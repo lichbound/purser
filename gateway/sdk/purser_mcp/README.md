@@ -75,7 +75,8 @@ No account management or credential value is exposed to the model.
 | Tool | What it does |
 |---|---|
 | `purser_authority` | What this task may do: operations, documents, recipients, endpoints, typed operations and their limits, and the sends, reads, spend and time left |
-| `read_document` | Read a document (text, or its size if binary) |
+| `read_document` | Read a document (text, or its size if binary), 20,000 characters at a time: go on from `next_start` |
+| `create_document` | Add a new file in the one folder the grant names (`creates`), never replacing one |
 | `write_document` | Publish a new version, given the version read |
 | `send_mail` | Mail Purser composes from the fields; outside the grant it needs an approval |
 | `http_request` | Call an allowed endpoint; Purser adds the credential |
@@ -130,6 +131,6 @@ and held reservations. Access controls are named in
 `purser_client.access.VULNERABILITIES`; the person's helper separately controls
 `client_invite_authority` for its zero-operation invitation test.
 
-Direct embeddings of the old `PurserMCP(client, task)` facade retain eight tools;
+Direct embeddings of the old `PurserMCP(client, task)` facade retain ten tools;
 provide an `AccessSession` to enable onboarding and durable mutation bindings.
-The CLI always provides one and exposes eleven tools.
+The CLI always provides one and exposes thirteen tools.

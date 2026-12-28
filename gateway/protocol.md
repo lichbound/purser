@@ -244,7 +244,7 @@ imported file (D31). Each change is journaled as an operator action and as
 up to 10,000 files, becomes the document `NAME:relative/path`. Each path component
 must match `[A-Za-z0-9_][A-Za-z0-9._ +=,@-]{0,127}`, so hidden names (a leading dot)
 and anything else are skipped. Symbolic links, devices, pipes and sockets are never
-mapped. Agents can't create, rename or delete files. A mapped file's version 1 is
+mapped. Agents can't rename or delete files, and add them only as below. A mapped file's version 1 is
 attributed `{"origin": "mount", "mount", "path", "sha256"}`. In the file store, an
 object whose ID holds `/` lives in a directory named `m~` plus the URL-safe base64 of
 its ID.
@@ -268,6 +268,24 @@ version is published. The write intent records the new content's `sha256`; recov
 after a crash between the two publishes the version under the original decision,
 marked `recovered`, only if the file holds exactly that content, and otherwise settles
 it `not_published`. The previous content stays in the store as a version.
+
+<a id="creating"></a>**New files (D32-C5, step 68).** Feature `object_create`. `root.request`'s scope takes an optional
+`creates: {"folder", "max"}`: `folder` is `NAME:` for a whole mount or `NAME:a/b/` for a folder in it, `max` is 1 to
+200, and `ops` must hold `write`. A folder whose mount the person doesn't own is `denied/out_of_scope`, like one that
+doesn't exist. The display adds what it means, only when present, so earlier fingerprints are unchanged. The person's
+root and the client's grant share one pool of `max`. `handle.derive`, `agent.invite` and approvals can't carry it.
+
+`obj.create {object, data, idem}` answers `{version: 1, decision}`. In order: a grant without `creates`, or an object
+outside its folder, is `denied/out_of_scope`; a hidden or badly formed path is `malformed/bad_path`; a repeated `idem`
+returns the first result, or `conflict/replay_mismatch` for another object or content. After the usual recheck, a name
+that anything already has is `conflict/exists`, a mount at 10,000 files `unavailable/too_many_files`, and a spent count
+`denied/create_budget_exhausted`. One unit is reserved with the intent (a `write` entry with `created: true`,
+`pool` and `sha256`). The file is written under a hidden temporary name, mode 0644 less the service's umask, synced,
+and linked to its name, which fails if the name has been taken meanwhile. Missing directories are made, and stay if the
+file is then refused. It is then stored as version 1, and in one transaction joins `mount_files`, gets the mount's owner,
+joins `objects` (and `writes`, if listed) of the grant and each one above it, gets its basis, and spends the unit.
+Recovery finishes a creation only if the store or the file holds exactly the intended content; otherwise it is
+`not_published` and the unit is released. `handle.describe` and `handle.tree` add `creates`: `{"folder", "left"}` or null.
 
 **GitHub operations.** Three typed operations on step 44's framework, at
 `https://api.github.com` (labs add an origin with `operation.origin`). Requests carry
@@ -1364,6 +1382,8 @@ All broker state persists in `<root>/broker.db`: handles, revocations, pools, op
 | 10 | `grant_read_pools`: the read pools each grant draws on (D32-C1); none for existing grants |
 | 11 | `grant_operations` and `grant_spend_pools`: typed operations and per-currency spend pools on grants (D32-C2) |
 | 12 | `mounts` and `mount_files`: mapped directories and the last content hash seen for each file (D32-C3) |
+| 13 | `push_subscriptions`: one Web Push subscription per device (D33-C2) |
+| 14 | `grant_creates`: the folder a grant may add files to, and the pool that counts them (D32-C5) |
 
 The service's `status` reports `schema`, and its log says when it migrated and where the copy is.
 

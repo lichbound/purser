@@ -80,7 +80,7 @@ def mcp(make_setup, api, tmp_path):
 def test_the_protocol_basics(mcp):
     c = mcp.start()
     names = [t["name"] for t in c.rpc("tools/list")["result"]["tools"]]
-    assert names == ["purser_authority", "read_document", "write_document", "send_mail",
+    assert names == ["purser_authority", "read_document", "create_document", "write_document", "send_mail",
                      "http_request", "call_operation", "request_approval", "approval_status", "check_outcome",
                      "request_access", "access_status", "adopt_access"]
     assert c.rpc("ping")["result"] == {}

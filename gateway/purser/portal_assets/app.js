@@ -511,6 +511,20 @@ function documentPicker(c) {
   return { picks, parts: [h("label", { class: "field" }, find), box] };
 }
 
+function folderPicker(c) {
+  if (!c.ops.includes("write") || !(c.folders || []).length) return { parts: [], scope: () => null };
+  const allow = tick("Let it add new files");
+  const folder = h("select", {}, c.folders.map((f, i) => option(f, f, i === 0)));
+  const count = h("input", { type: "number", min: "1", max: String(c.max_creates), value: "20" });
+  const more = h("div", {}, h("label", { class: "field" }, "Only in this folder, and folders inside it", folder),
+    h("label", { class: "field" }, `New files at most (up to ${c.max_creates})`, count),
+    h("div", { class: "meta" }, "It may also read and change the files it adds. It never replaces a file that's there."));
+  more.hidden = true;
+  allow.box.addEventListener("change", () => { more.hidden = !allow.box.checked; });
+  return { parts: [h("h4", {}, "New files"), allow.row, more],
+           scope: () => !allow.box.checked ? null : { folder: folder.value, max: Number(count.value) } };
+}
+
 function emailPicker(c) {
   if (!c.ops.includes("send") || !c.max_emails || !c.recipients.length) {
     return { parts: [h("div", { class: "meta" }, "Your agents may not email anyone yet. Your operator sets whom they may.")],
@@ -541,16 +555,17 @@ async function renderConnect(el) {
     h("label", { class: "field" }, "Letters, digits, - and _. You'll see this name on everything it asks.", name),
     h("div", { class: "meta" }, "You'll paste a string on the agent's computer, so this is easiest in a browser there. "
       + "Add that computer first, under Devices."))];
-  let documents = { picks: [] }, email = { scope: () => null }, time = null;
+  let documents = { picks: [] }, files = { scope: () => null }, email = { scope: () => null }, time = null;
   if (c.available) {
     documents = documentPicker(c);
+    files = folderPicker(c);
     email = emailPicker(c);
     const times = TIMES.filter(([seconds]) => seconds <= c.max_seconds);
     if (!times.length) times.push([c.max_seconds, ago(c.max_seconds)]);
     time = h("select", {}, times.map(([s, text]) => option(String(s), text, s === 86400 || times.length === 1)));
     parts.push(step("2. Pick what it may do first",
       h("div", { class: "meta" }, "You sign this again when it asks. It can ask for more later."),
-      h("h4", {}, "Documents"), ...documents.parts, h("h4", {}, "Email"), ...email.parts,
+      h("h4", {}, "Documents"), ...documents.parts, ...files.parts, h("h4", {}, "Email"), ...email.parts,
       h("label", { class: "field" }, "For how long", time)));
   }
   const go = button("Sign and make the connection string", () => {
@@ -568,10 +583,17 @@ async function renderConnect(el) {
       problem.textContent = `Pick whom it may email, and how many emails: 1 to ${c.max_emails}.`;
       return;
     }
-    const ops = [picked.length && c.ops.includes("read") ? "read" : null, writes.length ? "write" : null,
+    const creates = files.scope();
+    if (creates && (!Number.isInteger(creates.max) || creates.max < 1 || creates.max > c.max_creates)) {
+      problem.textContent = `Pick how many files it may add: 1 to ${c.max_creates}.`;
+      return;
+    }
+    const ops = [(picked.length || creates) && c.ops.includes("read") ? "read" : null,
+                 writes.length || creates ? "write" : null,
                  mail ? "send" : null].filter(Boolean);
     const access = { ops, objects: picked.map((p) => p.object), writes, budget: 0,
-                     expires_in: time ? Number(time.value) : 0, ...(mail || {}) };
+                     expires_in: time ? Number(time.value) : 0, ...(mail || {}),
+                     ...(creates ? { creates } : {}) };
     const target = ops.length ? JSON.stringify({ agent, access }) : agent;
     if (target.length > 7000) { problem.textContent = "That's too many documents to pick at once."; return; }
     act("invite_agent", target, `Connect ${agent}`, (res) => renderWaiting(el, res.invitation));

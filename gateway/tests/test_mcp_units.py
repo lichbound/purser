@@ -104,10 +104,41 @@ def test_authority_shows_everything_the_gateway_bounds():
     described = {"ops": ["http"], "objects": [], "recipients": [], "endpoints": [], "accounts": [], "writes": [],
                  "pins": {}, "max_recipients": None, "sends_left": 2, "reads_left": 7, "expires_in": 60.0,
                  "operations": [{"op": "github.issue.create", "origin": "https://api.github.com",
-                                 "limits": {"repos": ["me/x"]}}], "spend_left": {"usd": 500}, "status": "active"}
+                                 "limits": {"repos": ["me/x"]}}], "spend_left": {"usd": 500}, "status": "active",
+                 "creates": {"folder": "proj:src/", "left": 3}}
 
     class Described:
         def describe(self):
             return dict(described)
     shown = json.loads(PurserMCP(Described(), "t").call_tool("purser_authority", {})["content"][0]["text"])
     assert shown == described
+
+
+def test_a_long_document_is_read_in_parts_and_loses_nothing():
+    from types import SimpleNamespace
+    from purser_mcp.server import TEXT_LIMIT
+    text = "".join(f"line {i} \u00e9\n" for i in range(4000))
+
+    class Long:
+        def read(self, object, version=None):
+            return SimpleNamespace(data=text.encode(), version=version or 3)
+    s, got, start = PurserMCP(Long(), "t"), "", 0
+    while True:
+        part = json.loads(s.call_tool("read_document", {"object": "o", **({"start": start, "version": 3} if start else {})})
+                          ["content"][0]["text"])
+        assert part["characters"] == len(text) and len(part["text"]) <= TEXT_LIMIT and part["version"] == 3
+        got += part["text"]
+        if not part.get("truncated"):
+            break
+        start = part["next_start"]
+    assert got == text and len(text) > 2 * TEXT_LIMIT and "next_start" not in part
+
+
+def test_a_short_document_reads_as_before():
+    from types import SimpleNamespace
+
+    class Short:
+        def read(self, object, version=None):
+            return SimpleNamespace(data=b"hi", version=1)
+    r = PurserMCP(Short(), "t").call_tool("read_document", {"object": "o"})
+    assert json.loads(r["content"][0]["text"]) == {"object": "o", "version": 1, "text": "hi"}

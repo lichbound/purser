@@ -46,7 +46,7 @@ FEATURE_OF = {"status.get#idem": "status_by_idem", "handle.tree": "lineage_view"
               "effects.list": "lineage_view", "approval.status": "approval_status",
               "obj.write#idem": "write_idem", "handle.derive#idem": "command_idem",
               "agent.invite#idem": "command_idem", "approval.request#idem": "command_idem", "accounts": "accounts",
-              "root.request": "root_requests", "typed_operations": "typed_operations"}
+              "root.request": "root_requests", "obj.create": "object_create", "typed_operations": "typed_operations"}
 _ID_PART = re.compile(r"[A-Za-z0-9._-]{1,80}")
 STATUSES = {"accepted", "failed", "uncertain", "cancelled"}
 
@@ -366,6 +366,12 @@ class Client:
         self._need("obj.write#idem")
         r = self.call("obj.write", self._handle(handle), idem=_require_id(idem), object=object,
                       expect_version=expect_version, data=_b64(data))
+        return r["version"]
+
+    def create(self, object: str, data: bytes, *, idem: str, handle: str | None = None) -> int:
+        """Add a new file in the folder this grant names. Never replaces one: that is a Conflict."""
+        self._need("obj.create")
+        r = self.call("obj.create", self._handle(handle), idem=_require_id(idem), object=object, data=_b64(data))
         return r["version"]
 
     # ---- effects ---------------------------------------------------------

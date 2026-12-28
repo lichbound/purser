@@ -11,7 +11,7 @@ import json
 import math
 import secrets
 
-from . import display, http_tool, mail
+from . import display, http_tool, mail, mounts
 from . import operations as typed
 from .remote import PEER_NAME, root_message
 
@@ -141,7 +141,7 @@ class Requests:
 
     def scope(self, peer, person, given):
         allowed = {"ops", "objects", "recipients", "endpoints", "accounts", "writes",
-                   "pins", "expires_in", "budget", "max_recipients", "max_reads", "operations", "spend"}
+                   "pins", "expires_in", "budget", "max_recipients", "max_reads", "operations", "spend", "creates"}
         if not isinstance(given, dict) or set(given) - allowed or not {"ops", "expires_in", "budget"} <= set(given):
             self.deny(peer, "schema", "malformed")
         result = {}
@@ -176,6 +176,13 @@ class Requests:
             if type(reads) is not int or not 0 <= reads <= 9223372036854775807:
                 self.deny(peer, "schema", "malformed")
             result["max_reads"] = reads
+        if "creates" in given:  # optional (D32-C5); absent keeps the earlier fingerprint
+            c = given["creates"]
+            if (not isinstance(c, dict) or set(c) != {"folder", "max"} or mounts.folder_mount(c["folder"]) is None
+                    or type(c["max"]) is not int or not 1 <= c["max"] <= mounts.MAX_CREATES
+                    or "write" not in result["ops"]):
+                self.deny(peer, "schema", "malformed")
+            result["creates"] = {"folder": c["folder"], "max": c["max"]}
         writes, pins = given.get("writes"), given.get("pins", {})
         if (writes is not None and (not isinstance(writes, list)
                 or any(not isinstance(x, str) for x in writes) or not set(writes) <= set(result["objects"]))
@@ -204,6 +211,9 @@ class Requests:
         self.b._account_names(None, scope["accounts"], person, peer, "root.request")
         if self.basis(person, scope) is None:
             self.deny(peer)  # unknown, unowned or not shared: one answer (D31)
+        if (scope.get("creates") and "create_unowned_folder" not in self.b.vulns
+                and self.b.mounts.owner(mounts.folder_mount(scope["creates"]["folder"])) != person):
+            self.deny(peer)  # new files belong to the folder's owner, so only they may allow them (D32-C5)
         typed_endpoints = [ep for e in scope.get("operations", [])
                            for ep in typed.DEFINITIONS[e["op"]].endpoints(e["origin"], e["limits"])]
         if "envelope_unchecked" not in self.b.vulns and self.outside(
@@ -401,6 +411,7 @@ class Requests:
         mine = self.b.objects.mine(peer)
         level = {s["object"]: s["level"] for s in mine["received"]} | {o: "write" for o in mine["owned"]}
         return {"available": True, "ops": sorted(set(caps["ops"]) & {"read", "write", "send"}),
+                "folders": self.b.mounts.folders(peer), "max_creates": mounts.MAX_CREATES,
                 "max_seconds": caps["max_seconds"], "max_emails": caps["budgets"].get("send", 0),
                 "recipients": sorted(env[0]) if env else [],
                 "documents": [{"object": o, "level": level[o]} for o in sorted(level)],
@@ -482,6 +493,11 @@ class Requests:
         self.b._new_read_pool(gid, (), scope.get("max_reads"))
         self.b._new_typed(gid, scope.get("operations", []), (), scope.get("spend", {}))
         self.b.objects.record_basis(gid, self.basis(value["person"], scope))
+        creates = None
+        if scope.get("creates"):
+            creates = (scope["creates"]["folder"], "creates:" + gid)
+            self.b._new_pool(creates[1], scope["creates"]["max"])
+            self.b._new_creates(gid, creates)
         self.b.db.execute("INSERT INTO root_envelopes VALUES(?,?)", (gid, value["person"]))
         grant = root
         if value["requester"] != value["person"]:
@@ -489,6 +505,7 @@ class Requests:
                                          root.expires_at, None, root.max_recipients, root.endpoints,
                                          root.writes, root.pins, root.accounts,
                                          operations=scope.get("operations", []))
+            self.b._new_creates(grant.gid, creates)  # the same folder, and one count for both
         value.update(root=root.gid, grant=grant.gid)
 
     @locked
