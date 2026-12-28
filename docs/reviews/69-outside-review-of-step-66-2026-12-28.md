@@ -13,7 +13,7 @@
 
 **Finding 1** needs the old handle, which only the old agent had: another key can't fetch it (`requester_changed`). So it is chiefly the same agent, or whoever took its files, coming back under a new invitation with what Bob signed before Matt removed it. The hole is wider than removal: a session ended by the operator (`session.revoke`), then an invitation for that name, did the same, and had since invitations by portal in step 56. The fix is at redemption, so it covers both.
 
-**It touches a decision.** [D36-C1](../decisions.md#d36-c1)(4) left other people's grants to them. They still are while the name is unused; when a new agent takes it, the grant to that name ends, and the other person's own root stays. The alternative is to end them at removal. Matt has yet to confirm it.
+**It touches a decision.** [D36-C1](../decisions.md#d36-c1)(4) left other people's grants to them. They still are while the name is unused; when a new agent takes it, the grant to that name ends, and the other person's own root stays. **Matt chose this on 2026-12-28,** over ending them at removal.
 
 **Finding 2** had two more effects, fixed with it: the old invitation's code still answered a repeat, and the portal compared the new agent's first request with what the earlier person had picked.
 
