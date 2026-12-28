@@ -68,13 +68,39 @@ In a cloud container (Python 3.12, Bubblewrap 0.9), 2026-12-23, one full run of 
   passkey, a picked access, the string pasted into the real command, the request signed when the page opened it, the agent
   ready, then removed. No script errors. This was a one-off; no test in the repository drives the page's script.
 
-## On a VM, 2026-12-24
+## On a VM
 
-On `pursertrial`, at `50247d9`, without a phone so far: the service moved from step 65 and checked clean, `snapshot` made its
-folder, someone enrolled was refused before any question, mistyped addresses and no answer made no link and saved nothing,
-an unused link was offered again, and `connect` refused a bad string. Two messages were then made plainer: a mistyped address
-is named and asked for again, and a bad string's message no longer ends in two full stops. The phone's part (a passkey for
-someone new, connecting an agent and removing it) is still to do.
+On `pursertrial`, at `50247d9`. **Without a phone, 2026-12-24:** the service moved from step 65 and checked clean, `snapshot`
+made its folder, someone enrolled was refused before any question, mistyped addresses and no answer made no link and saved
+nothing, an unused link was offered again, and `connect` refused a bad string.
+
+**With Matt's phone, by 2026-12-28, every step worked:** a passkey for someone new, confirmed by its fingerprint; an agent
+connected with a picked document; its running MCP server refused before the signature and working about a second after it,
+with nobody asked again; documents and email outside the pick refused; the same string twice; removal, which stopped a running
+agent; and the name used again by a new agent, with the old key refused. `claude mcp add` took the printed line and Claude Code
+2.1.358 connected.
+
+What it found, all fixed since, in the cloud and not yet on the VM:
+
+| Found | Now |
+|---|---|
+| A second Claude Code window with the same agent only said `CONNECTION_CLOSED` | It connects, each answer says another program is using the agent, and it takes over when that one closes |
+| A removed agent's name couldn't be connected again on the same computer | `connect` asks the gateway; if the old agent is gone, its files are renamed `NAME.json.removed-…` and kept. A live agent's, or one a program still uses, are never moved |
+| After a removal, answers alternated between `unknown_session` and "the answer was lost" | The first call can still be lost if the removal lands while it is on its way. Otherwise it says each time that the agent was removed, and not to retry |
+| `connect` with a removed agent's string said it could still ask for access | It says the agent was removed, and to make a new string |
+| A refused `connect` left an unused key behind | It is deleted when the refusal is final |
+| On the phone, switching apps to paste the string paused the page, so the request was opened from the notice (the cause is likely, not checked) | Coming back to the page looks at once, and the page mentions the notice. Checked in Chromium with the page's timers stopped |
+| A mistyped address showed an internal error; a bad string's message ended in two full stops | Both are in plain words, and the address is asked for again |
+
+The agent's library now also checks, before it sends, whether the gateway closed its idle connection, and opens a new one. A
+request that was sent is still never sent again. Of the 1,938 gateway tests run once in the cloud after these fixes, one failed:
+it expected the first call after a listener's restart to fail, and now that call works. It was changed to say so. Three bugs
+planted in the new code were each caught. The page's change was checked only in Chromium, by hand. Rerunning the changed files
+also showed a race in step 65's listener tests, where a sandbox is stopped before it can say its channel ended; the tests
+now accept both.
+
+Not covered: a signed-in Claude Code using the tools, a really lost enrollment reply, email in a first access, an agent on
+another computer, the new person connecting an agent, and Ubuntu 24.04.
 
 ## Outside review, 2026-12-28
 
@@ -92,7 +118,9 @@ hasn't been run on the fixes.
 
 ## Limits
 
-- **Not yet on a real phone, or with a real MCP client.**
+- **One program at a time uses an agent on a computer,** because its saved operations are what keep a repeated call from
+  acting twice. Two Claude Code windows need two agents. The connector (slice 3) could share one between them.
+- **`claude mcp list` shows a removed agent as connected:** it only checks that the program starts.
 - **The page's download is this repository,** and needs git and Python's `cryptography`, on Linux or WSL. The connector
   (slice 3) replaces it.
 - **The string has to reach the agent's computer.** Someone who opens the page on a phone must send it there themselves; the

@@ -168,7 +168,27 @@ class RemoteTransport:
             raise ConnectionLost("the gateway's challenge isn't 32 bytes")
         self.seq = 0
 
+    def _gone(self) -> bool:
+        """Whether the gateway has closed this idle connection. Asked before a request is sent, so a
+        connection that ended in between isn't mistaken for a lost reply. Nothing is due on it, so
+        anything but silence ends it."""
+        try:
+            self.sock.setblocking(False)
+            self.sock.recv(1)
+            return True
+        except (ssl.SSLWantReadError, BlockingIOError):
+            return False
+        except (OSError, ValueError):
+            return True
+        finally:
+            try:
+                self.sock.settimeout(self.timeout)
+            except OSError:
+                pass
+
     def exchange(self, req: dict) -> dict:
+        if self.sock is not None and self._gone():
+            self.close()
         if self.sock is None:
             try:
                 self._open()

@@ -591,17 +591,21 @@ function renderWaiting(el, inv) {
         + "first connects as this agent, but gets nothing until you sign.")),
     step("3. Add it to your AI client", h("div", { class: "meta" },
       "The command prints the line to run for Claude Code, and the settings for other clients.")),
-    step(inv.access ? "4. Sign its access" : "4. Done when it connects", status),
+    step(inv.access ? "4. Sign its access" : "4. Done when it connects", status, inv.access && h("div", { class: "meta" },
+      "The request opens here. If you leave this page to paste the string, come back to it, or open the notice.")),
     button("Back to Agents", () => show("agents")));
   window.scrollTo(0, 0);
   const view = state.view;
-  let opened = false;
+  let opened = false, turn = 0, timer = null;
   const say = (...what) => status.replaceChildren(...what);
   const review = (item) => button("Review and sign", () => openDetail(item.approval), "primary");
   const look = async () => {
-    if (state.view !== view || !TOKEN) return;
+    if (state.view !== view || !TOKEN) { document.removeEventListener("visibilitychange", back); return; }
+    const mine = ++turn;  // a phone stops a page in the background, so coming back looks again at once
+    clearTimeout(timer);
     try {
       const { invitations, grants } = await get("/api/agents");
+      if (mine !== turn) return;
       const i = invitations.find((x) => x.invite === inv.invite) || { status: "expired" };
       if (i.status === "expired" || i.status === "removed") {
         say(h("p", {}, "This string has ended. If your agent never connected, make another."),
@@ -615,6 +619,7 @@ function renderWaiting(el, inv) {
         return;
       } else {
         const item = (await get("/api/pending")).pending.find((p) => p.first_access && (p.requested_by || [])[0] === inv.peer);
+        if (mine !== turn) return;
         if (!item) say(h("p", {}, `${inv.peer} is connected. Waiting for it to ask for its access...`));
         else if (item.first_access === "different") {
           say(h("p", { class: "warning" }, FIRST.different), button("See what it asks", () => openDetail(item.approval)));
@@ -624,8 +629,10 @@ function renderWaiting(el, inv) {
         }
       }
     } catch {}  // try again
-    setTimeout(look, 3000);
+    if (mine === turn) timer = setTimeout(look, 3000);
   };
+  const back = () => { if (!document.hidden) look(); };
+  document.addEventListener("visibilitychange", back);
   look();
 }
 

@@ -21,7 +21,7 @@ import re
 from pathlib import Path
 
 from . import wire
-from .client import Client, Identity, enroll, new_key
+from .client import GONE, Client, Denied, Identity, Malformed, PurserError, enroll, new_key
 
 PREFIX = "purser1."
 LIMIT = 16_000
@@ -84,6 +84,42 @@ def _key(path: Path, code: str) -> bytes:
     return key
 
 
+def _enrolled(identity: Identity, **how) -> bool:
+    """Whether the gateway still knows this identity's key."""
+    with Client.remote(identity, **how) as client:
+        try:
+            client.call("hello")
+        except PurserError as exc:
+            if exc.reason in GONE:
+                return False
+            raise
+    return True
+
+
+def _set_aside(state: Path, identity: Identity) -> None:
+    """Move a removed agent's identity and task states out of its name's way. Nothing is deleted, and
+    a program still using them is never moved out from under: it would write over the new agent's."""
+    aside = f"{state.name}.removed-{hashlib.sha256(identity.key).hexdigest()[:12]}"
+    files = [p for p in state.parent.iterdir() if p.name.startswith(state.name + ".access-")]
+    locks = []
+    try:
+        for path in files:
+            if path.name.endswith(".lock"):
+                import fcntl
+                locks.append(os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)))
+                try:
+                    fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    raise ValueError(f"a program is still running as the removed agent {identity.peer}; close it "
+                                     "(Claude Code, for example), then run this again with the same string") from None
+        for path in files:
+            os.rename(path, state.with_name(aside + path.name[len(state.name):]))
+        os.rename(state, state.with_name(aside))  # last: until then, a repeat finishes the move
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
 def connect(text: str, state: Path, *, timeout: float = 30.0, connector=None,
             vulnerabilities=()) -> tuple[Identity, dict | None]:
     """Enroll with a connection string and ask for its first access. Returns the identity saved at
@@ -99,12 +135,25 @@ def connect(text: str, state: Path, *, timeout: float = 30.0, connector=None,
     waiting = state.with_name(state.name + ".enrolling")
     if state.exists():  # an earlier run enrolled; anything else there is never overwritten
         identity = Identity.load(state)
-        if (identity.peer, identity.fingerprint, identity.first_access) != (given["peer"], pin, first):
-            raise ValueError(f"{state} already holds another identity")
-    else:
+        if (identity.peer, identity.fingerprint) != (given["peer"], pin):
+            raise ValueError(f"{state} already holds another identity, of another name or gateway. Use another name in "
+                             "the portal, or another file with --state")
+        ours = identity.first_access == first
+        if _enrolled(identity, timeout=timeout, connector=connector):
+            if not ours:
+                raise ValueError(f"{state} already holds another identity, and it is still connected")
+        elif ours and first:  # the pick names its invitation
+            raise ValueError("this string's agent was removed from Purser; make a new string in the portal")
+        else:  # an earlier agent of this name, removed since
+            _set_aside(state, identity)
+    if not state.exists():
         key = new_key() if "connect_key_unsaved" in vulnerabilities else _key(waiting, given["code"])
-        identity = enroll(given["address"], code=given["code"], fingerprint=pin, key=key, timeout=timeout,
-                          connector=connector)
+        try:
+            identity = enroll(given["address"], code=given["code"], fingerprint=pin, key=key, timeout=timeout,
+                              connector=connector)
+        except (Denied, Malformed):  # for good: this key will never be enrolled
+            waiting.unlink(missing_ok=True)
+            raise
         if identity.peer != given["peer"]:
             raise ValueError("the gateway enrolled another agent than the string names")
         identity.first_access = first

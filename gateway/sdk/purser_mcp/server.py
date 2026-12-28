@@ -26,7 +26,7 @@ import json
 import sys
 from typing import Any, Callable
 
-from purser_client import (AccessSession, Client, Identity, NotSent, PurserError, ReplyLost,
+from purser_client import (GONE, AccessInUse, AccessSession, Client, Identity, NotSent, PurserError, ReplyLost,
                            Unsupported, default_access_path, stable_id)
 from purser_client.access import VULNERABILITIES as ACCESS_VULNERABILITIES
 
@@ -187,12 +187,15 @@ class ToolError(Exception):
 
 
 class PurserMCP:
-    def __init__(self, client: Client, task: str, vulnerabilities=(), *, access=None):
+    def __init__(self, client: Client, task: str, vulnerabilities=(), *, access=None, open_access=None):
+        """`open_access` opens this task's state when `access` isn't given: tried at every tool call until
+        it works, since another window on this computer may hold it."""
         unknown = set(vulnerabilities) - VULNERABILITIES
         if unknown:
             raise ValueError(f"unknown vulnerabilities: {sorted(unknown)}")
         self.client, self.task = client, task
-        self.access = access
+        self.access, self.open_access = access, open_access
+        self.tasked = access is not None or open_access is not None
         self.vulns = frozenset(vulnerabilities)
         stable_id(task)  # the task name must be a valid ID part
         self.handlers: dict[str, Callable[[dict], Any]] = {
@@ -201,7 +204,7 @@ class PurserMCP:
             "call_operation": self._operation,
             "request_approval": self._request_approval, "approval_status": self._approval_status,
             "check_outcome": self._check_outcome}
-        if self.access is not None:
+        if self.tasked:
             self.handlers.update(request_access=self._request_access, access_status=self._access_status,
                                  adopt_access=self._adopt_access)
 
@@ -355,13 +358,24 @@ class PurserMCP:
         """A tools/call result. Refusals and lost replies are results the model can read."""
         if name not in self.handlers:
             raise LookupError(name)
-        if name != "purser_authority":  # which shows it
-            self._first_access()
         try:
+            if self.access is None and self.open_access is not None:
+                self.access = self.open_access()
+            if name != "purser_authority":  # which shows it
+                self._first_access()
             payload = self.handlers[name](args or {})
             text, is_error = json.dumps(payload, indent=1), False
+        except AccessInUse:
+            text, is_error = json.dumps({"in_use": True, "meaning":
+                "Nothing was sent. Another program on this computer is using this Purser agent, such as another "
+                "Claude Code window, and only one can at a time. Tell the person: close the other one and repeat this "
+                "call, or connect a second agent in the Purser portal for this window."}), True
         except PurserError as exc:
-            text, is_error = json.dumps({"refused": exc.code, "reason": exc.reason}), True
+            shown = {"refused": exc.code, "reason": exc.reason}
+            if exc.reason in GONE:
+                shown["meaning"] = ("Purser no longer knows this agent: a person removed it, or connected a new one under "
+                                    "its name. Don't retry. A person can connect it again from the Purser portal.")
+            text, is_error = json.dumps(shown), True
         except ReplyLost:
             text, is_error = json.dumps({"reply_lost": True, "meaning":
                 "Sent, but the answer was lost. Repeat the identical call: it returns the first "
@@ -390,11 +404,11 @@ class PurserMCP:
                               "adopt_access explicitly selects it for future work. Existing "
                               "operations keep their original authority, even after expiry or "
                               "revocation; never redo uncertain work under a fresh request."
-                              if self.access is not None else "")}
+                              if self.tasked else "")}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": TOOLS + (ACCESS_TOOLS if self.access is not None else [])}
+                result = {"tools": TOOLS + (ACCESS_TOOLS if self.tasked else [])}
             elif method == "tools/call":
                 try:
                     result = self.call_tool(params.get("name"), params.get("arguments") or {})
@@ -441,7 +455,18 @@ def main(argv=None) -> int:
     identity = Identity.load(args.identity)
     path = args.access_state or default_access_path(args.identity, args.task)
     with Client.remote(identity) as client:
-        with AccessSession(client, identity, path, args.task,
-                           vulnerabilities=set(vulns) & ACCESS_VULNERABILITIES) as access:
-            PurserMCP(client, args.task, vulns, access=access).serve()
+        def open_access():
+            return AccessSession(client, identity, path, args.task,
+                                 vulnerabilities=set(vulns) & ACCESS_VULNERABILITIES)
+        try:
+            access = open_access()
+        except AccessInUse as exc:  # say so in each answer: a client shows nothing of a server that exits
+            print(f"purser_mcp: {exc}", file=sys.stderr)
+            access = None
+        server = PurserMCP(client, args.task, vulns, access=access, open_access=open_access)
+        try:
+            server.serve()
+        finally:
+            if server.access is not None:
+                server.access.close()
     return 0

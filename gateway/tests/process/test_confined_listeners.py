@@ -54,7 +54,10 @@ class Taken(Running):
 
     def order(self, conn, **order):
         send_frame(conn, order)
-        return recv_frame(conn)
+        try:
+            return recv_frame(conn)
+        except (EOFError, ConnectionResetError):  # stopped before it could say its channel had ended
+            return {"ended": True}
 
     def attacker(self):
         return socket.create_connection(("127.0.0.1", self.port()), 10)
@@ -255,8 +258,7 @@ def test_a_killed_listener_comes_back_and_nothing_is_lost(start):
         [pid] = front_processes(s, module)
         os.kill(pid, 9)
     assert tab.get("/api/me").json()["person"] == "matt"  # waits on the open port; the session is the gateway's
-    with pytest.raises(Exception):
-        agent.read("obj-notes")  # its connection is gone, and nothing is sent again for it
+    assert agent.read("obj-notes").data == b"notes"  # it sees its idle connection is gone before it sends, and reconnects
     with Client.remote(identity) as again:
         assert again.read("obj-notes").data == b"notes"
     for front in FRONTS:

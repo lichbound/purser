@@ -41,7 +41,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "sdk")]
 
 from purser_client.connect import parse as parse_connection  # noqa: E402
-from purser_client import (CertificateRefused, Client, Identity, NotSent, PurserError,  # noqa: E402
+from purser_client import (GONE, CertificateRefused, Client, Identity, NotSent, PurserError,  # noqa: E402
                            ReplyLost, Unavailable, connect as sdk_connect, enroll as sdk_enroll)
 
 DEFAULT_STATE = Path("purser-agent.json")
@@ -109,6 +109,8 @@ def connect(text: str | None, state: Path | None) -> None:
     except Unavailable as exc:
         sys.exit(f"Not finished: the gateway can't do this now ({exc}). In a few minutes, {again}.")
     except PurserError as exc:
+        if exc.reason in GONE:
+            sys.exit("Not connected: this agent was removed from Purser. Make a new string in the portal.")
         if state is not None and state.exists():
             sys.exit(f"Enrolled as {peer}, but the gateway refused the access you picked ({exc}). "
                      "The agent can still ask for access itself.")

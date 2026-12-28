@@ -133,3 +133,50 @@ def test_a_connection_that_never_opened_is_not_sent():
     t = wire.RemoteTransport(f"127.0.0.1:{port}", "ab" * 32, "agent", b"k" * 32, timeout=2)
     with pytest.raises(NotSent):
         Client(t, "h_x").send("r", b"x", idem="op-1")
+
+
+@pytest.mark.parametrize("closed", ["idle", "after the request"])
+def test_only_a_connection_that_ended_before_the_request_is_replaced(monkeypatch, closed):
+    """A request that was sent is never sent again; one that wasn't goes out once, on a new connection."""
+    import socket
+    import threading
+
+    from purser_client import ReplyLost
+    got = []
+
+    def gateway(sock, first):
+        wire.send_frame(sock, {"challenge": base64.b64encode(b"c" * 32).decode()})
+        while True:
+            try:
+                frame = wire.recv_frame(sock)
+            except (OSError, ValueError):
+                return
+            got.append(json.loads(frame["req"])["id"])
+            if closed == "after the request" and len(got) == 2:
+                sock.close()  # read, and never answered
+                return
+            wire.send_frame(sock, {"re": got[-1], "ok": True, "result": {}})
+            if closed == "idle" and first:
+                sock.close()
+                return
+
+    opened = []
+
+    def connect(*a, **kw):
+        ours, theirs = socket.socketpair()
+        ours.settimeout(5)
+        opened.append(threading.Thread(target=gateway, args=(theirs, not opened), daemon=True))
+        opened[-1].start()
+        return ours
+
+    monkeypatch.setattr(wire, "pinned_connect", connect)
+    client = Client(wire.RemoteTransport("x:1", "ab" * 32, "agent", b"k" * 32))
+    client.call("hello")
+    if closed == "idle":
+        opened[0].join(5)
+        client.call("hello")
+        assert len(got) == 2 and len(opened) == 2
+        return
+    with pytest.raises(ReplyLost):
+        client.call("hello")
+    assert len(got) == 2 and len(opened) == 1

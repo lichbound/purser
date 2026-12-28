@@ -28,6 +28,10 @@ VULNERABILITIES = frozenset({
 })
 
 
+class AccessInUse(ValueError):
+    """Another process holds this task's state. It's free again when that process ends."""
+
+
 def default_access_path(identity_path, task):
     stable_id(task)
     path = Path(identity_path)
@@ -105,7 +109,7 @@ class AccessSession:
             import fcntl
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise ValueError("access state is already in use by another process") from exc
+            raise AccessInUse("access state is already in use by another process") from exc
 
     def close(self):
         if self.lock is not None:

@@ -1,6 +1,7 @@
 """D36 slice 2 (step 66) in one process: a picked first access, enrollment that survives a lost reply,
 and a person removing their own agent. Synthetic keys and documents; a database file."""
 import base64
+import fcntl
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from test_agent_invite import act, live_roots, reason
 from test_root_requests import ask, decide, office
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
-from purser_client import AccessSession, ReplyLost, Unavailable  # noqa: E402
+from purser_client import AccessSession, ReplyLost, Unavailable, default_access_path  # noqa: E402
 from purser_client import connect as connect_with  # noqa: E402
 from purser_client.connect import parse  # noqa: E402
 
@@ -401,6 +402,7 @@ class Gateway:
 
     def __init__(self, monkeypatch, lose=0, lose_request=0):
         self.lose, self.lose_request, self.key, self.asked = lose, lose_request, None, []
+        self.removed = False
         monkeypatch.setattr(connecting, "enroll", self.enroll)
         monkeypatch.setattr(connecting.Client, "remote", classmethod(lambda cls, identity, **kw: self.client()))
 
@@ -420,6 +422,11 @@ class Gateway:
         class C:
             __enter__ = lambda c: c
             __exit__ = lambda c, *exc: None
+
+            def call(c, op):
+                from purser_client import Denied
+                if gateway.removed:
+                    raise Denied("denied", "unknown_session")
 
             def request_root(c, person, scope, *, idem):
                 gateway.asked.append((person, scope, idem))
@@ -465,6 +472,48 @@ def test_a_new_string_gets_a_new_key_and_an_identity_is_never_replaced(tmp_path,
     with pytest.raises(ValueError, match="another identity"):
         connect_with(string(invite="i-9"), state)
     assert state.read_bytes() == kept
+
+
+def test_a_removed_agents_name_connects_again_on_the_same_computer(tmp_path, monkeypatch):
+    gateway, state = Gateway(monkeypatch), tmp_path / "a.json"
+    connect_with(string(), state)
+    old = state.read_bytes()
+    task = default_access_path(state, "t")
+    task.write_text("the old task's")
+    lock = task.with_name(task.name + ".lock")
+    lock.touch(mode=0o600)
+    gateway.removed = True
+    with pytest.raises(ValueError, match="was removed from Purser"):  # its own string can't bring it back
+        connect_with(string(), state)
+    assert state.read_bytes() == old
+    gateway.key = None
+    fresh = string(code="pi_another", invite="i-8")
+    with open(lock) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="still running as the removed agent"):
+            connect_with(fresh, state)
+        assert state.read_bytes() == old and task.exists()
+    connect_with(fresh, state)
+    assert state.read_bytes() != old and not task.exists()
+    [aside] = [p for p in tmp_path.iterdir() if p.read_bytes() == old]  # kept, with its tasks' states beside it
+    assert default_access_path(aside, "t").read_text() == "the old task's"
+
+
+def test_a_removed_agent_without_a_pick_can_be_replaced_too(tmp_path, monkeypatch):
+    gateway, state = Gateway(monkeypatch), tmp_path / "a.json"
+    connect_with(string(access=None), state)
+    connect_with(string(access=None), state)  # a repeat
+    first, gateway.key, gateway.removed = gateway.key, None, True
+    connect_with(string(code="pi_another", invite="i-8", access=None), state)
+    assert gateway.key != first
+
+
+def test_a_refused_code_leaves_no_key_behind(tmp_path, monkeypatch):
+    gateway, state = Gateway(monkeypatch), tmp_path / "a.json"
+    gateway.key = b"someone else's"
+    with pytest.raises(Exception, match="invite_closed"):
+        connect_with(string(), state)
+    assert list(tmp_path.iterdir()) == []
 
 
 # ---- the agent takes up its first access once it's signed ----------------------------------

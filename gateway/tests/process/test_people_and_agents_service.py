@@ -95,8 +95,11 @@ def test_one_string_connects_an_agent_that_works_once_its_access_is_signed_and_c
         # The person removes it, from the portal, with a signature.
         begin, finish = act(tab, p, "remove_agent", NAME)
         assert NAME in begin["display"] and finish.status == 200, finish.body
-        _, bad = agent.tool("read_document", object="obj-plan")
-        assert bad
+        for _ in range(4):  # said every time, never as a lost answer
+            refused, bad = agent.tool("read_document", object="obj-plan")
+            assert bad and refused["reason"] == "unknown_session" and "removed it" in refused["meaning"]
+        r, _ = connect(tmp_path, inv["connection"])
+        assert r.returncode != 0 and "was removed from Purser" in r.stderr and "can still ask" not in r.stderr
     finally:
         agent.close()
     with Client.remote(Identity.load(state)) as client:
@@ -106,6 +109,39 @@ def test_one_string_connects_an_agent_that_works_once_its_access_is_signed_and_c
     assert listed["grants"] == [] and listed["invitations"][0]["status"] == "removed"
     with sqlite3.connect(s.state / "broker.db") as db:
         assert db.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+    # The same name again, on the same computer.
+    old = state.read_bytes()
+    begin, finish = act(tab, p, "invite_agent", NAME)
+    r, _ = connect(tmp_path, finish.json()["invitation"]["connection"])
+    assert r.returncode == 0, r.stderr
+    assert state.read_bytes() != old
+    with Client.remote(Identity.load(state)) as client:
+        assert client.call("hello")
+
+
+def test_a_second_window_says_why_it_cant_and_takes_over_when_the_first_closes(home, tmp_path):
+    s = home.start()
+    tab, p, _ = first_device(home, s)
+    begin, finish = act(tab, p, "invite_agent", NAME)
+    r, state = connect(tmp_path, finish.json()["invitation"]["connection"])
+    first = McpClient(state, task=NAME)
+    try:
+        assert not first.tool("purser_authority")[1]
+        second = McpClient(state, task=NAME)
+        try:
+            assert "adopt_access" in {t["name"] for t in second.rpc("tools/list")["result"]["tools"]}
+            said, bad = second.tool("purser_authority")
+            assert bad and said["in_use"] and "Another program" in said["meaning"]
+            first.close()
+            assert not second.tool("purser_authority")[1]
+            third = McpClient(state, task=NAME)
+            assert third.tool("purser_authority")[0]["in_use"]
+            third.close()
+        finally:
+            second.close()
+    finally:
+        if first.proc.poll() is None:
+            first.close()
 
 
 def test_removing_closes_the_agents_open_connection(home, tmp_path):

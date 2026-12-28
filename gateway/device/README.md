@@ -140,7 +140,7 @@ Each line is an operation and its arguments as JSON. For example:
 - `handle.describe {}`
 - `obj.read {"object": "obj-taxes"}`, which is refused because it's out of scope.
 
-An agent a person connects from the portal ("Connect an agent") gets one string instead (step 66). Run `python3 purser_agent.py connect` and paste it. That makes the agent's key, enrolls it as `~/.purser-agent/NAME.json`, asks for the access picked in the portal, and prints the line that adds Purser to Claude Code or another MCP client. If it is interrupted or a reply is lost, run it again with the same string within its 10 minutes.
+An agent a person connects from the portal ("Connect an agent") gets one string instead (step 66). Run `python3 purser_agent.py connect` and paste it. That makes the agent's key, enrolls it as `~/.purser-agent/NAME.json`, asks for the access picked in the portal, and prints the line that adds Purser to Claude Code or another MCP client. If it is interrupted or a reply is lost, run it again with the same string within its 10 minutes. If an earlier agent of that name was removed in the portal, its files here are renamed, not deleted, to make room.
 
 The same invitation as JSON still works: save it and run `python3 purser_agent.py --state NAME.json enroll --invitation invitation.json`. Such an agent starts with no operations and asks the person for its scope. `enroll` never overwrites an existing identity file.
 

@@ -29,12 +29,12 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 > - **Next, in order:**
 >   1. **D36 slice 1 (W14):** the [VM trial](gateway/reports/gateway-64-setup.md#vm-trial-2026-12-23) passed; tagged `v0.64.0`.
 >   2. **Step 65 (W13(c)):** on `main`, run on the VM and in WSL; tagged `v0.65.0`.
->   3. **D36 slice 2 (W14):** built as step 66; the phone's part of its VM trial, then `main`. Slice 3 is the terminal connector.
+>   3. **D36 slice 2 (W14):** built as step 66; its VM trial passed, phone included; the fixes from it and from the review wait for a push, then `main`. Slice 3 is the terminal connector.
 >   4. **W01:** an independent review of steps 52–66 and slices 10–13, best done before W06.
 >   5. **On the VM (Matt's hands, or a session there):** nothing waiting: the clock [confirmed itself](gateway/reports/followup-2026-12-23-clock.md#on-a-real-vm-2026-12-23) after real reboots, and the W12(a) run [passed on 2026-12-23](Orchestrator/reports/slice-13.md#vm-results-2026-12-23).
 >   6. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
 > - **Decisions:** [D32-C4](docs/decisions.md#d32-c4): step 62's two connection behaviours confirmed. [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
-> - **Waiting on Matt:** the phone's part of step 66's trial; confirming [D36-C1](docs/decisions.md#d36-c1).
+> - **Waiting on Matt:** pushing step 66's fixes, then `main`; confirming the rest of [D36-C1](docs/decisions.md#d36-c1).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.

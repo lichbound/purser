@@ -64,6 +64,9 @@ class Denied(PurserError):
     for another effect (`replay_mismatch`), and the like."""
 
 
+GONE = frozenset({"unknown_session", "bad_proof"})  # the gateway no longer knows this agent's key
+
+
 class Conflict(PurserError):
     """A document's version moved (or a write's ID was reused for another write)."""
 
@@ -288,6 +291,8 @@ class Client:
         if reply["ok"]:
             return reply.get("result", {})
         error = reply.get("error", {})
+        if error.get("reason") in GONE:  # the gateway soon drops a connection that never signed in
+            self.transport.close()
         raise _ERRORS.get(error.get("code"), PurserError)(
             error.get("code", "error"), error.get("reason", ""), error.get("decision"),
             error.get("detail", ""))

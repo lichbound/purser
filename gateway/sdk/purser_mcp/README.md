@@ -46,6 +46,10 @@ exactly it and it is active, so the tools work without anyone being asked again.
 while the task has adopted nothing, and never renews it: afterwards the steps above apply.
 `purser_authority` shows it while it waits, or if it was declined or ran out.
 
+**One program at a time.** A task's state has one writer. A second server for the same identity and task
+still starts, but each call answers `in_use` and sends nothing until the first one ends. For two windows
+at once, connect two agents.
+
 Requests belong to this identity and task; another task cannot adopt them.
 
 Before each mutation, its operation ID is durably bound to a handle. Identical
