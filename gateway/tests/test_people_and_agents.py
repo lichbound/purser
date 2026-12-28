@@ -286,6 +286,74 @@ def test_the_name_can_be_used_again_with_nothing_of_the_old_agents(tmp_path):
     assert [i["status"] for i in b.agents_mine("matt")["invitations"]] == ["removed", "redeemed"]
 
 
+def bob_signs(b, keys, idem="for-bob"):
+    """The handle of a grant bob signs for agent-1."""
+    scope = {"ops": ["send"], "recipients": ["recipient@example.test"], "budget": 1, "expires_in": 600}
+    rid = ask(b, scope, requester="agent-1", person="bob", idem=idem)
+    value = b.root_requests.row("bob", rid, person=True)
+    digest = display.digest(value["display"])
+    b.root_requests.decide("bob", rid, True, digest, keys["bob"].sign(root_message(rid, value["fingerprint"], digest, True)))
+    return b.root_requests.status("agent-1", rid)["handle"]
+
+
+@pytest.mark.parametrize("ended_by", ["remove_agent", "operator"])
+@pytest.mark.parametrize("same_key", [False, True], ids=["new-key", "same-key"])
+@pytest.mark.parametrize("vulns", [(), ("reused_name_keeps_grants",)], ids=["real", "reused_name_keeps_grants"])
+def test_a_new_agent_of_that_name_cant_use_what_another_person_signed_for_the_old_one(tmp_path, vulns, same_key, ended_by):
+    b, keys = office(tmp_path, vulns=vulns)
+    key, _, _ = join(b, keys)
+    old = bob_signs(b, keys)
+    roots = set(live_roots(b, "bob"))
+    if ended_by == "operator":
+        b.revoke_session("agent-1")
+        b._peers.discard("agent-1")  # as a restart would
+    else:
+        act(b, keys, "remove_agent", "agent-1")
+    assert b.describe("agent-1", old)["status"] == "active"  # bob's, until the name is used again
+    b.redeem_invite(invite(b, keys)["code"], key if same_key else os.urandom(32))
+    if vulns:
+        assert b.describe("agent-1", old)["status"] == "active"
+        return
+    assert reason(b._grant_for, "agent-1", old, "send") == "revoked"
+    assert set(live_roots(b, "bob")) == roots  # bob's own root is still bob's
+    assert b.agents_mine("bob")["grants"] == []
+    assert any(e["kind"] == "revoke" and e.get("why") == "name_reused" for e in b.journal.entries)
+    assert b._grant_for("agent-1", bob_signs(b, keys, "again"), "send")  # and bob can sign for the new one
+
+
+@pytest.mark.parametrize("ended_by", ["remove_agent", "operator"])
+@pytest.mark.parametrize("vulns", [(), ("old_invite_owns_agent",)], ids=["real", "old_invite_owns_agent"])
+def test_an_old_invitation_gives_no_say_over_a_later_agent_with_the_same_key(tmp_path, vulns, ended_by):
+    b, keys = office(tmp_path, vulns=vulns)
+    key, _, old = join(b, keys)
+    if ended_by == "operator":
+        b.revoke_session("agent-1")
+        b._peers.discard("agent-1")
+    else:
+        act(b, keys, "remove_agent", "agent-1")
+    inv = act(b, keys, "invite_agent", "agent-1", person="bob")["invitation"]
+    handle = b.redeem_invite(inv["code"], key)["handle"]
+    status = {p: [i["status"] for i in b.agents_mine(p)["invitations"]] for p in ("matt", "bob")}
+    if vulns:
+        assert status["matt"] == ["redeemed"] and b._agent_of("matt", "agent-1")
+        return
+    assert status == {"matt": ["removed"], "bob": ["redeemed"]}
+    assert reason(b.redeem_invite, old["code"], key) == "invite_closed"  # nor does its code answer again
+    assert b.redeem_invite(inv["code"], key)["handle"] == handle
+    assert marks(b, ask(b, PICK, requester="agent-1")) is None  # nor matt's pick count for bob's agent
+    assert reason(b.person_challenge, "matt", "remove_agent", "agent-1") == "unknown_agent"
+    act(b, keys, "remove_agent", "agent-1", person="bob")
+    assert "agent-1" not in sessions(b)
+
+
+def test_an_operators_agent_with_an_invited_agents_old_key_is_the_operators(tmp_path):
+    b, keys = office(tmp_path)
+    key, _, _ = join(b, keys)
+    b.revoke_session("agent-1")
+    b.register_session("agent-1", key)
+    assert reason(b.person_challenge, "matt", "remove_agent", "agent-1") == "unknown_agent"
+
+
 def test_removal_is_journaled_and_survives_a_restart(tmp_path):
     b, keys = office(tmp_path)
     join(b, keys)

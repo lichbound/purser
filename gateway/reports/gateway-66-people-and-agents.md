@@ -28,7 +28,8 @@ The two signatures stay separate: a stolen string is worth nothing until the per
 invitation lasts, so the same command finishes the job.
 
 **Removing an agent** (D36(7)). A signed action ends the agent's session, everything this person signed for it and its
-waiting requests, and closes its connection. Its name can be used again.
+waiting requests, and closes its connection. Its name can be used again. What someone else signed for it stops working, and
+ends if a new agent takes the name.
 
 **Snapshots.** `purser-admin snapshot ~/.purser/snapshots/X` failed with `no_parent` on a new install. It now makes that one
 folder.
@@ -41,6 +42,8 @@ folder.
 | `remove_any_agent` | only the person who admitted an agent removes it | Bob removes Matt's |
 | `remove_keeps_session` | removing ends the session | the agent still has one |
 | `remove_keeps_grants` | removing ends what was signed | the agent still reads |
+| `reused_name_keeps_grants` | a new agent gets nothing an earlier one of its name held | it uses what Bob signed for the old one |
+| `old_invite_owns_agent` | only the invitation that made the session says who admitted it | Matt's old one makes Bob's agent his |
 | `first_access_unmarked` | a different first request is pointed out | it is shown as what was picked |
 | `connect_key_unsaved` (SDK) | the key is saved first | a lost reply strands the agent |
 
@@ -72,6 +75,20 @@ folder, someone enrolled was refused before any question, mistyped addresses and
 an unused link was offered again, and `connect` refused a bad string. Two messages were then made plainer: a mistyped address
 is named and asked for again, and a bad string's message no longer ends in two full stops. The phone's part (a passkey for
 someone new, connecting an agent and removing it) is still to do.
+
+## Outside review, 2026-12-28
+
+A reviewer from another model family read `4a9a1b2..50247d9` and found two defects. Both were reproduced here and fixed
+([review 69](../../docs/reviews/69-outside-review-of-step-66-2026-12-28.md)):
+
+1. **A new agent could use what another person had signed for an earlier agent of the same name,** if it had the old handle.
+   Those grants now end when the name is taken.
+2. **With the old session key, an agent Bob admitted counted as Matt's,** if Matt had once admitted it. Matt could remove it
+   and Bob couldn't. An invitation now stops counting when its session ends.
+
+One full gateway run in the cloud after the fixes: 1,933 passed and one failed, a vulnerable control that the new rule had
+closed (`invite_claims_names`). The rule now steps aside in that build, and the files it touches pass. The WSL checkpoint
+hasn't been run on the fixes.
 
 ## Limits
 

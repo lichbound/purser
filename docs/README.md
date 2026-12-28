@@ -158,6 +158,7 @@ These extend the current-access claim and remain outside the baseline service ex
 | [65-purser-bosun-deep-review-2026-10-17.md](reviews/65-purser-bosun-deep-review-2026-10-17.md) | Five reproduced implementation findings, isolated baseline results, agent gateway suitability, practical applications, OS integration, and recommended next components |
 | [67-status-uses-and-capabilities-review-2026-11-10.md](reviews/67-status-uses-and-capabilities-review-2026-11-10.md) | Read-only review at step 41: current state, sequencing before cutover, unregistered gaps, usefulness, usage scenarios and fitting tools; recommendations remain proposed |
 | [68-copilot-review-and-triage-2026-12-23.md](reviews/68-copilot-review-and-triage-2026-12-23.md) | An outside review from Copilot (model unknown) at `v0.62.0`, as received, with each claim checked: no new defect; what moving the portal to its own process would and wouldn't protect; recommendations remain proposed |
+| [69-outside-review-of-step-66-2026-12-28.md](reviews/69-outside-review-of-step-66-2026-12-28.md) | An outside review of step 66 by another model family, as received, with each finding reproduced and its fix. Two defects, both fixed |
 
 Review 15 is no longer present in the project. Its existing response is retained in [note 07](decisions.md).
 
