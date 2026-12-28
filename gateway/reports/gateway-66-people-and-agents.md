@@ -80,7 +80,7 @@ with nobody asked again; documents and email outside the pick refused; the same 
 agent; and the name used again by a new agent, with the old key refused. `claude mcp add` took the printed line and Claude Code
 2.1.358 connected.
 
-What it found, all fixed since, in the cloud and not yet on the VM:
+What it found, all fixed since and [run again](#re-check-2026-12-28):
 
 | Found | Now |
 |---|---|
@@ -102,6 +102,19 @@ now accept both.
 Not covered: a signed-in Claude Code using the tools, a really lost enrollment reply, email in a first access, an agent on
 another computer, the new person connecting an agent, and Ubuntu 24.04.
 
+### Re-check, 2026-12-28
+
+At `f9f0477`, with every fix above and those from the review. **It passed.**
+
+- **WSL checkpoint:** **1,940 gateway** and **422 Bosun tests**, the TPM round trip, and the flake-prone files three times.
+- **On the VM:** a second program answered `in_use` and worked once the first ended; an agent removed from the phone while it
+  read once a second went straight to `unknown_session` with the plain meaning; its string said it was removed; a new agent of
+  that name connected on the same computer once the old program was closed, with the old files kept; a refused `connect` left
+  no key; a mistyped address was asked again.
+- **On the phone,** a screenshot shows the request open over the Agents page, saying it is what was picked, with the notice not
+  yet opened. The page seems to have opened it by itself.
+- The review's two findings were covered by their tests, not tried by hand on the VM.
+
 ## Outside review, 2026-12-28
 
 A reviewer from another model family read `4a9a1b2..50247d9` and found two defects. Both were reproduced here and fixed
@@ -113,8 +126,7 @@ A reviewer from another model family read `4a9a1b2..50247d9` and found two defec
    and Bob couldn't. An invitation now stops counting when its session ends.
 
 One full gateway run in the cloud after the fixes: 1,933 passed and one failed, a vulnerable control that the new rule had
-closed (`invite_claims_names`). The rule now steps aside in that build, and the files it touches pass. The WSL checkpoint
-hasn't been run on the fixes.
+closed (`invite_claims_names`). The rule now steps aside in that build. The WSL checkpoint has [passed since](#re-check-2026-12-28).
 
 ## Limits
 

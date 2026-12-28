@@ -20,7 +20,7 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 
 > **Handoff — replace this block each session; don't append.** Details are in [STATUS.md](STATUS.md).
 >
-> - **Where things stand (2026-12-28):** gateway through [step 66](gateway/reports/gateway-66-people-and-agents.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.65.0` ([RELEASES.md](RELEASES.md)). Steps 63 to 65 are on `main`. Step 65 passed [on the VM](gateway/reports/gateway-65-confined-listeners.md#on-a-vm-2026-12-23) and in WSL. Step 66 (`v0.66.0`) is on the branch `d36-people-and-agents`.
+> - **Where things stand (2026-12-28):** gateway through [step 66](gateway/reports/gateway-66-people-and-agents.md), Bosun through [slice 13](Orchestrator/reports/slice-13.md); schema **13**, wire protocol 1. Tagged through `v0.65.0` ([RELEASES.md](RELEASES.md)). Steps 63 to 66 are on `main`. Step 65 passed [on the VM](gateway/reports/gateway-65-confined-listeners.md#on-a-vm-2026-12-23) and in WSL. Step 66 (`v0.66.0`) passed both too, and waits for its tag.
 > - **Last session:** [step 66](gateway/reports/gateway-66-people-and-agents.md), D36 slice 2: one command gives a person access, one page connects an agent with the access they pick, and a person can remove their own agent ([D36-C1](docs/decisions.md#d36-c1)). Then an [outside review of it](docs/reviews/69-outside-review-of-step-66-2026-12-28.md): two defects, both fixed.
 > - **Before that:** [step 65](gateway/reports/gateway-65-confined-listeners.md): the portal's web server and the agents' listener each run in a sandbox of their own ([D33-C6](docs/decisions.md#d33-c6), [D33-C7](docs/decisions.md#d33-c7)).
 > - **Before it:** [D36](docs/decisions.md#d36), simple setup and access for end users, and its first slice: private networks only ([step 63](gateway/reports/gateway-63-private-networks.md)) and `purser-admin setup` ([step 64](gateway/reports/gateway-64-setup.md)). Then [review 68](docs/reviews/68-copilot-review-and-triage-2026-12-23.md), and step 65's design approved. Then the [clock after a restart](gateway/reports/followup-2026-12-23-clock.md): `purser-admin clock confirm`, found missing by the VM run, and going on without it when network time agrees ([D7-C2](docs/decisions.md#d7-c2)).
@@ -29,12 +29,12 @@ A purser is a ship's officer who keeps the accounts and pays out only what's aut
 > - **Next, in order:**
 >   1. **D36 slice 1 (W14):** the [VM trial](gateway/reports/gateway-64-setup.md#vm-trial-2026-12-23) passed; tagged `v0.64.0`.
 >   2. **Step 65 (W13(c)):** on `main`, run on the VM and in WSL; tagged `v0.65.0`.
->   3. **D36 slice 2 (W14):** built as step 66; its VM trial passed, phone included; the fixes from it and from the review wait for a push, then `main`. Slice 3 is the terminal connector.
+>   3. **D36 slice 2 (W14):** built as step 66, on `main`; its VM trial passed, phone included. The `v0.66.0` tag remains. Slice 3 is the terminal connector.
 >   4. **W01:** an independent review of steps 52–66 and slices 10–13, best done before W06.
 >   5. **On the VM (Matt's hands, or a session there):** nothing waiting: the clock [confirmed itself](gateway/reports/followup-2026-12-23-clock.md#on-a-real-vm-2026-12-23) after real reboots, and the W12(a) run [passed on 2026-12-23](Orchestrator/reports/slice-13.md#vm-results-2026-12-23).
 >   6. **W11:** ask Matt to close it. **W10** and **W02**: the remaining phone and hardware checks. **W09:** an outside human review.
 > - **Decisions:** [D32-C4](docs/decisions.md#d32-c4): step 62's two connection behaviours confirmed. [D35-C7](docs/decisions.md#d35-c7) and [D35-C8](docs/decisions.md#d35-c8): W12(a) is a gateway operator command, its design approved 2026-12-12. Matt has a domain if internet-facing tests are ever wanted; that would amend D33(2).
-> - **Waiting on Matt:** pushing step 66's fixes, then `main`; confirming the rest of [D36-C1](docs/decisions.md#d36-c1).
+> - **Waiting on Matt:** the `v0.66.0` tag; confirming the rest of [D36-C1](docs/decisions.md#d36-c1).
 > - **Live service:** not inspected, upgraded or configured with a portal. No real private files or system settings touched. The VM is disposable test state.
 >
 > Keep SPEC.md and gateway/protocol.md exact. Never read real credential/identity files or change the live service during tests.
